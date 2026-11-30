@@ -107,8 +107,8 @@ function announceAttach(ctx, who, key) {
     userId: who.userId,
     title: `Approval key attached: ${key.name} ${short}`,
     body: `The approval key **${plainText(key.name)}** (fingerprint \`${short}\`) was attached to **${device}**, signed by the key itself.`
-      + ` That device signed in${signedIn}; the app attaches its key to a new sign-in only when you first approve something there, which is why you hear about it now.`
-      + ' It now approves dangerous actions from that device. If you did not sign in on that device, remove the key and change your password.',
+      + ` That device signed in${signedIn}; the app attaches its key to a new sign-in when you first approve something there or re-attach the key in Settings, so this can come days after the sign-in.`
+      + ' It now approves dangerous actions from that device. If you did not sign in, approve or re-attach anything on that device, remove the key and change your password.',
     idemKey: `approval-key:attached:${key.key_id}:${who.deviceId}`,
     push: true,
   })

@@ -546,7 +546,7 @@ test('attach: a new sign-in re-attaches its key; the old device row then gets wr
   // first approval after a sign-in, which may be days later.
   const signedInAt = s.db.prepare('SELECT created_at FROM devices WHERE id=?').get(again.deviceId).created_at
   const stamp = `${new Date(signedInAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`
-  assert.match(attached.body, new RegExp(`That device signed in at ${stamp}; the app attaches its key to a new sign-in only when you first approve something there`))
+  assert.match(attached.body, new RegExp(`That device signed in at ${stamp}; the app attaches its key to a new sign-in when you first approve something there or re-attach the key in Settings`))
   const replay = await s.http('/approval-keys/attach', { method: 'POST', token: again.token, body: { approval } })
   assert.deepEqual(replay.json, { error: 'approval_invalid', reason: 'nonce' })
 
