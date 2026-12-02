@@ -440,7 +440,7 @@ the machine-checkable version of this page.
   still would lose its frames), a format the journal does not downscale
   (SVG, HEIC, PDF, …), a file that does not decode, anything that is not an
   `image/*`, an attachment of a mission shared from another journal, and
-  every blob when the journal runs without the optional `sharp` package. So
+  every blob when the journal's `sharp` package is missing or will not load. So
   a client can always ask for the preview of an image and draw whatever
   comes back; a 404 means what it means on `GET /media/:id`, or an older
   journal without the route, and a client then fetches the blob itself.

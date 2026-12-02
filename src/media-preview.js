@@ -26,8 +26,9 @@ import crypto from 'node:crypto'
 // animated, whose frames a still would lose) or that cannot be decoded has
 // none, and the route serves the original in its place.
 //
-// `sharp` is an optional dependency. Without it nothing is made and the
-// route always serves the original, which is what every client got before.
+// `sharp` is loaded on first use. Where it is missing or will not load (a
+// platform without its prebuilt binary), nothing is made and the route
+// always serves the original, which is what every client got before.
 
 // The longer side of a preview, in pixels: a 280-point box on a 3x screen
 // is 840, with some room for a wider box on a large screen.
