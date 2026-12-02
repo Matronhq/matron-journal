@@ -429,6 +429,26 @@ the machine-checkable version of this page.
   is older than `MATRON_ORPHAN_BLOB_GRACE_HOURS`. It is off unless that is set
   to a positive integer; use a week (168) or more, since a client outbox can
   resend a pending attachment after a long offline spell.
+- `GET /media/:id/preview` (Bearer) -> a small copy of an image blob for
+  drawing inline: a WebP at most 1024 pixels on its longer side, upright by
+  its EXIF orientation, answered with `Content-Type: image/webp` and
+  `X-Matron-Preview: downscaled`. Everything else about the answer (the read
+  rule, the 404s, the caching and safety headers) is `GET /media/:id`'s.
+  When the blob has no preview the route answers the blob itself, with its
+  own Content-Type and `X-Matron-Preview: original`: an image already at or
+  under 1024 pixels on both sides and 256 KB, an animated GIF or WebP (a
+  still would lose its frames), a format the journal does not downscale
+  (SVG, HEIC, PDF, …), a file that does not decode, anything that is not an
+  `image/*`, an attachment of a mission shared from another journal, and
+  every blob when the journal's `sharp` package is missing or will not load. So
+  a client can always ask for the preview of an image and draw whatever
+  comes back; a 404 means what it means on `GET /media/:id`, or an older
+  journal without the route, and a client then fetches the blob itself.
+  The journal makes the preview in the background straight after an image
+  upload, and on demand when it is asked for and missing (an image uploaded
+  before the route existed). A preview is a cache of its blob: it has no
+  row, counts against no quota, and the retention pass deletes it once its
+  blob is gone. Files: `<media root>/previews/<id[0:2]>/<id>.webp`.
 - `GET /help` (Bearer, any authenticated device) -> `text/markdown`. A
   hand-maintained digest of this API surface (`src/help.js`), aimed at agent
   callers that arrive with a token and no repo checkout — it names the
