@@ -1098,7 +1098,7 @@ export function startServer({
             if (ownsFcmClient) resolvedFcmClient.close()
             // The transcription queue touches the DB between awaits: abort its
             // child and let it drain before the handle closes.
-            const transcriptionDone = Promise.all([itemTranscription.close(), blobTranscripts.close(), mediaPreviews.idle()])
+            const transcriptionDone = Promise.all([itemTranscription.close(), blobTranscripts.close()])
             // semanticInFlight: whichever reindex pass (initial or periodic)
             // is running right now — runVectorIndexer's own shouldStop only
             // re-checks between batches, so a pass already inside an awaited
@@ -1117,7 +1117,9 @@ export function startServer({
             idleSweep.unref()
             const hardCut = setTimeout(() => server.closeAllConnections(), hardCutMs)
             hardCut.unref()
-            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone]).then(() => { db.close(); r() }) })
+            // Previews are waited for here, once no request is left to start one
+            // (an upload still arriving when shutdown began schedules its own).
+            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone, mediaPreviews.idle()]).then(() => { db.close(); r() }) })
           }
           const open = closeCode === undefined ? [] : [...wss.clients].filter((c) => c.readyState === 1)
           if (!open.length) { finish(); return }

@@ -47,8 +47,12 @@ const MAX_CONCURRENT = 2
 const MAX_INPUT_PIXELS = 100_000_000
 // Ids the journal tried and could not make a preview for, remembered so a
 // thread that shows the same broken image is not decoded again on every
-// open. Bounded; a restart forgets them, which is harmless.
+// open. Bounded; a restart forgets them, which is harmless. An image that
+// cannot be decoded, or has no use for a preview, is remembered for good;
+// a disk error (full, unwritable) only for RETRY_AFTER_MS, so previews come
+// back once the disk does.
 const MAX_REMEMBERED_FAILURES = 2000
+const RETRY_AFTER_MS = 10 * 60 * 1000
 
 // Formats the journal makes previews of. Others (SVG, PDF, TIFF, HEIC, which
 // the stock sharp build cannot decode) are served as they are.
@@ -85,16 +89,25 @@ async function defaultLoadSharp() {
   }
 }
 
-export function makeMediaPreviews({ mediaDir, loadSharp = defaultLoadSharp, maxConcurrent = MAX_CONCURRENT, log = console } = {}) {
+export function makeMediaPreviews({ mediaDir, loadSharp = defaultLoadSharp, maxConcurrent = MAX_CONCURRENT, log = console, now = Date.now } = {}) {
   let sharpPromise = null
   const sharp = () => (sharpPromise ??= loadSharp().then((s) => {
     if (!s) log.log?.('media previews off: sharp is not installed — images are served at full size')
     return s
   }))
-  const failed = new Set()
-  const remember = (id) => {
-    failed.add(id)
-    if (failed.size > MAX_REMEMBERED_FAILURES) failed.delete(failed.values().next().value)
+  // id -> when it may be tried again (Infinity: never).
+  const failed = new Map()
+  const remember = (id, until = Infinity) => {
+    failed.delete(id)
+    failed.set(id, until)
+    if (failed.size > MAX_REMEMBERED_FAILURES) failed.delete(failed.keys().next().value)
+  }
+  const gaveUp = (id) => {
+    const until = failed.get(id)
+    if (until === undefined) return false
+    if (now() < until) return true
+    failed.delete(id)
+    return false
   }
   const inFlight = new Map()
   let running = 0
@@ -141,7 +154,8 @@ export function makeMediaPreviews({ mediaDir, loadSharp = defaultLoadSharp, maxC
         throw e
       }
     } catch (e) {
-      remember(blob.id)
+      // A filesystem error carries an errno code; a decode error does not.
+      remember(blob.id, typeof e?.code === 'string' ? now() + RETRY_AFTER_MS : Infinity)
       log.warn?.(`media: no preview for blob ${blob.id} (${mediaType(blob.content_type)}): ${e?.message ?? e}`)
       return null
     } finally {
@@ -152,7 +166,7 @@ export function makeMediaPreviews({ mediaDir, loadSharp = defaultLoadSharp, maxC
   // The preview's path, made now if it is missing, or null when the blob
   // has none (the caller serves the original). Never throws.
   async function ensure(blob) {
-    if (!wantsPreview(blob) || failed.has(blob.id)) return null
+    if (!wantsPreview(blob) || gaveUp(blob.id)) return null
     const out = previewPath(mediaDir, blob.id)
     if (fs.existsSync(out)) return out
     let pending = inFlight.get(blob.id)

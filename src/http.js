@@ -1427,7 +1427,12 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // An attachment of a mission shared from another journal: its bytes
         // come from there on first read (src/federation-media.js). Its
         // preview is the file itself.
-        if (!blob && federationMedia && await federationMedia.serve(req, res, who, mm[1])) return
+        if (!blob && federationMedia) {
+          // Served whole from the owner's journal: no preview of it here.
+          if (wantPreview) res.setHeader('x-matron-preview', 'original')
+          if (await federationMedia.serve(req, res, who, mm[1])) return
+          if (wantPreview && !res.headersSent) res.removeHeader('x-matron-preview')
+        }
         if (!blob) return json(res, 404, { error: 'not_found' })
         // An inbound source's file (src/inbound-files.js) is for the user's
         // own apps, like the conversation it is shown in: never an agent.

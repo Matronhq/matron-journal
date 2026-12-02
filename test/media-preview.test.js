@@ -152,6 +152,37 @@ test('without sharp nothing is made and the caller serves the original', async (
   assert.equal(lines.length, 1)
 })
 
+test('a disk error is tried again after a while; an undecodable image is not', async (t) => {
+  const dir = tmpDir()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const diskPath = path.join(dir, 'big')
+  fs.writeFileSync(diskPath, await noisePng(1200, 900))
+  // The previews dir is a file: mkdir fails with ENOTDIR, as on a full or
+  // broken disk.
+  const mediaDir = path.join(dir, 'media')
+  fs.mkdirSync(mediaDir)
+  fs.writeFileSync(path.join(mediaDir, 'previews'), '')
+  let clock = 1_000_000
+  const quiet = { warn() {}, log() {} }
+  const previews = makeMediaPreviews({ mediaDir, log: quiet, now: () => clock })
+  const blob = { id: 'aa' + '1'.repeat(30), content_type: 'image/png', size: fs.statSync(diskPath).size, width: 1200, height: 900, disk_path: diskPath }
+  assert.equal(await previews.ensure(blob), null)
+  fs.rmSync(path.join(mediaDir, 'previews'))
+  assert.equal(await previews.ensure(blob), null, 'not straight away')
+  clock += 11 * 60 * 1000
+  assert.equal(await previews.ensure(blob), previewPath(mediaDir, blob.id), 'once the wait is over')
+
+  const junkPath = path.join(dir, 'junk')
+  fs.writeFileSync(junkPath, crypto.randomBytes(400 * 1024))
+  const junk = { id: 'bb' + '1'.repeat(30), content_type: 'image/png', size: 400 * 1024, width: 0, height: 0, disk_path: junkPath }
+  let decodes = 0
+  const counting = makeMediaPreviews({ mediaDir, log: quiet, now: () => clock, loadSharp: async () => (...a) => { decodes += 1; return sharp(...a) } })
+  assert.equal(await counting.ensure(junk), null)
+  clock += 24 * 3600 * 1000
+  assert.equal(await counting.ensure(junk), null)
+  assert.equal(decodes, 1)
+})
+
 test('concurrent asks for one preview make it once', async (t) => {
   const dir = tmpDir()
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
