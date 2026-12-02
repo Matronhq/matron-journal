@@ -3426,9 +3426,18 @@ Coordinator conversation, else the People conversation, when the write
 named none): kind `question`, awaiting the user, top of the open list, label
 `consent`, `consent: 'memory'`, `actions` `['Save it', 'Decline']` for a save
 and `['Delete it', 'Keep it']` for a delete. Its body names the proposing box
-and conversation, the memory's name, scope and type, the proposed
-description and body, and for an update the current description beside it;
-a delete shows the memory as it stands. The scope and type shown for a save
+and conversation, the memory's name, scope, type and tier, and the proposed
+description and body. For an update it leads with one line saying what the
+approval changes (only a scope, type or tier change is named with its old
+and new value, e.g. "Only the scope changes: global → repo:desk"); shows an
+unchanged description once, marked unchanged, and a changed one beside the
+current; says "Body: unchanged" for an unchanged body (and says so when only
+line endings or control characters differ, which the card cannot show);
+and shows a changed
+body as a fenced `diff` block (`+ ` added, `- ` removed, two lines of context,
+longer unchanged runs folded to `@@ N unchanged lines @@`), followed by the
+whole proposed body when part of it was folded (`src/line-diff.js`). A
+delete shows the memory as it stands. The scope and type shown for a save
 are the ones it will have: the proposed value, else the memory's at that
 moment, else the default — fixed and stored when the proposal is recorded,
 and applied as stored. The proposal also records which memory it was made
