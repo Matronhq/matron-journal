@@ -93,20 +93,24 @@ export function fencedBlock(text) {
 // agent's text can start a fence; the fence is still longer than any run of
 // backticks inside.
 const DIFF_CONTEXT = 2
+const INVISIBLE_ONLY = '**Body:** the text reads the same; only line endings or invisible control characters change.'
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 export function fencedDiff(ops) {
-  const text = ops.map((o) => (o.op === '@' ? `@@ ${plural(o.count, 'unchanged line')} @@` : `${o.op} ${o.text}`.trimEnd())).join('\n')
+  const text = ops.map((o) => (o.op === '@' ? `@@ ${plural(o.count, 'unchanged line')} @@` : `${o.op} ${o.text}`)).join('\n')
   const longest = Math.max(0, ...(text.match(/`+/g) || []).map((run) => run.length))
   const fence = '`'.repeat(Math.max(3, longest + 1))
   return `${fence}diff\n${text}\n${fence}`
 }
 
-// The body part of an update's card: one line when the body is unchanged,
-// the body as proposed when the memory has none, else the diff, followed by
-// the whole proposed body when the diff folded part of it away.
+// The body part of an update's card: one line when the body is unchanged
+// (or differs only in what the card cannot show: line endings and control
+// characters), the body as proposed when the memory has none, else the
+// diff, followed by the whole proposed body when the diff folded part of
+// it away.
 export function bodyChange(before, after) {
   if (before === after) return ['**Body:** unchanged.']
+  if (cleanText(before) === cleanText(after)) return [INVISIBLE_ONLY]
   if (!before) return ['**Proposed body** (the memory has none now):', '', fencedBlock(after)]
   const { ops, added, removed } = lineDiff(cleanText(before), cleanText(after))
   const { ops: shown, folded } = foldDiff(ops, DIFF_CONTEXT)
@@ -124,7 +128,8 @@ export function changeSummary(p, current, { tier, topic }) {
   if (tier !== current.tier || topic !== current.topic) meta.push(['tier', tierLine(current.tier, current.topic), tierLine(tier, topic)])
   const text = []
   if (p.description !== current.description) text.push('the description')
-  if ((p.body ?? '') !== (current.body ?? '')) text.push('the body')
+  const [was, now] = [current.body ?? '', p.body ?? '']
+  if (was !== now) text.push(cleanText(was) === cleanText(now) ? 'the body\'s line endings or control characters' : 'the body')
   const and = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`)
   if (!meta.length && !text.length) return '**Nothing changes:** this matches the memory as it stands.'
   if (!text.length) {

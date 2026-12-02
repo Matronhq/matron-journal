@@ -3431,7 +3431,9 @@ description and body. For an update it leads with one line saying what the
 approval changes (only a scope, type or tier change is named with its old
 and new value, e.g. "Only the scope changes: global → repo:desk"); shows an
 unchanged description once, marked unchanged, and a changed one beside the
-current; says "Body: unchanged" for an unchanged body; and shows a changed
+current; says "Body: unchanged" for an unchanged body (and says so when only
+line endings or control characters differ, which the card cannot show);
+and shows a changed
 body as a fenced `diff` block (`+ ` added, `- ` removed, two lines of context,
 longer unchanged runs folded to `@@ N unchanged lines @@`), followed by the
 whole proposed body when part of it was folded (`src/line-diff.js`). A

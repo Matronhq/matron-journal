@@ -63,7 +63,7 @@ test('a body edit shows a folded diff, then the whole proposed body', () => {
   const body = card({}, { scope: 'repo:desk', body: `${BODY}\n\n**Scope:** repo:desk.` })
   assert.match(body, /\*\*What changes:\*\* the scope \(global → repo:desk\) and the body\./)
   assert.match(body, /\*\*Body changes\*\* \(2 lines added, 0 removed\):/)
-  assert.ok(body.includes('```diff\n@@ 6 unchanged lines @@\n  six\n  seven\n+\n+ **Scope:** repo:desk.\n```'), body)
+  assert.ok(body.includes('```diff\n@@ 6 unchanged lines @@\n  six\n  seven\n+ \n+ **Scope:** repo:desk.\n```'), body)
   assert.match(body, /\*\*The whole proposed body:\*\*\n\n```\n\*\*Why:\*\* one/)
 })
 
@@ -78,6 +78,17 @@ test('a changed description shows both; a body added to an empty one is shown wh
   const body = card({ body: '' }, { description: 'The new rule.', body: 'Why: x' })
   assert.match(body, /\*\*Proposed description:\*\*\n\n```\nThe new rule\.\n```\n\n\*\*Current description:\*\*\n\n```\nThe rule\.\n```/)
   assert.match(body, /\*\*Proposed body\*\* \(the memory has none now\):\n\n```\nWhy: x\n```/)
+})
+
+test('a body that differs only in line endings says so instead of an empty diff', () => {
+  const body = card({ body: 'a\nb' }, { body: 'a\r\nb' })
+  assert.match(body, /\*\*What changes:\*\* the body's line endings or control characters\./)
+  assert.match(body, /\*\*Body:\*\* the text reads the same; only line endings or invisible control characters change\./)
+  assert.doesNotMatch(body, /```diff/)
+})
+
+test('trailing spaces stay on a diff line', () => {
+  assert.ok(card({ body: 'a\nb' }, { body: 'a\nb  ' }).includes('```diff\n  a\n- b\n+ b  \n```'))
 })
 
 test('a proposal that matches the memory says nothing changes', () => {
