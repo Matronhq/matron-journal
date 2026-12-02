@@ -50,10 +50,13 @@ const MAX_CONCURRENT = 2
 const MAX_INPUT_PIXELS = 100_000_000
 // Ids the journal tried and could not make a preview for, remembered so a
 // thread that shows the same broken image is not decoded again on every
-// open. Bounded; a restart forgets them, which is harmless. An image that
-// cannot be decoded, or has no use for a preview, is remembered for good;
-// a disk error (full, unwritable) only for RETRY_AFTER_MS, so previews come
-// back once the disk does.
+// open. Bounded; a restart forgets them, which is harmless. An image with
+// no use for a preview (animated, or no smaller as a preview) is remembered
+// for good. A failure is remembered only for RETRY_AFTER_MS: sharp reports
+// a full or unwritable disk the same way as a file it cannot decode, as an
+// Error with no errno code, so the two cannot be told apart, and previews
+// must come back once the disk does. Retrying a broken image every few
+// minutes costs one failed decode.
 const MAX_REMEMBERED_FAILURES = 2000
 const RETRY_AFTER_MS = 10 * 60 * 1000
 
@@ -157,8 +160,7 @@ export function makeMediaPreviews({ mediaDir, loadSharp = defaultLoadSharp, maxC
         throw e
       }
     } catch (e) {
-      // A filesystem error carries an errno code; a decode error does not.
-      remember(blob.id, typeof e?.code === 'string' ? now() + RETRY_AFTER_MS : Infinity)
+      remember(blob.id, now() + RETRY_AFTER_MS)
       log.warn?.(`media: no preview for blob ${blob.id} (${mediaType(blob.content_type)}): ${e?.message ?? e}`)
       return null
     } finally {
