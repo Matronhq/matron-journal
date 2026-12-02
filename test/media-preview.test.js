@@ -152,7 +152,7 @@ test('without sharp nothing is made and the caller serves the original', async (
   assert.equal(lines.length, 1)
 })
 
-test('a disk error is tried again after a while; an undecodable image is not', async (t) => {
+test('a failed preview is tried again after a while, not straight away', async (t) => {
   const dir = tmpDir()
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const diskPath = path.join(dir, 'big')
@@ -172,15 +172,39 @@ test('a disk error is tried again after a while; an undecodable image is not', a
   clock += 11 * 60 * 1000
   assert.equal(await previews.ensure(blob), previewPath(mediaDir, blob.id), 'once the wait is over')
 
+  // sharp reports a failed write as an Error with no errno code, like a
+  // decode error: it is tried again too.
+  const other = { ...blob, id: 'cc' + '1'.repeat(30) }
+  let writes = 0
+  const failingWrite = async () => (file, opts) => {
+    const real = sharp(file, opts)
+    const toFile = real.toFile.bind(real)
+    real.toFile = async (out) => {
+      writes += 1
+      if (writes === 1) throw new Error('vips: write failed')
+      return toFile(out)
+    }
+    return real
+  }
+  const flaky = makeMediaPreviews({ mediaDir, log: quiet, now: () => clock, loadSharp: failingWrite })
+  assert.equal(await flaky.ensure(other), null)
+  assert.equal(await flaky.ensure(other), null, 'not straight away')
+  clock += 11 * 60 * 1000
+  assert.equal(await flaky.ensure(other), previewPath(mediaDir, other.id))
+  assert.equal(writes, 2)
+
+  // An undecodable file is tried again only after the wait.
   const junkPath = path.join(dir, 'junk')
   fs.writeFileSync(junkPath, crypto.randomBytes(400 * 1024))
   const junk = { id: 'bb' + '1'.repeat(30), content_type: 'image/png', size: 400 * 1024, width: 0, height: 0, disk_path: junkPath }
   let decodes = 0
   const counting = makeMediaPreviews({ mediaDir, log: quiet, now: () => clock, loadSharp: async () => (...a) => { decodes += 1; return sharp(...a) } })
   assert.equal(await counting.ensure(junk), null)
-  clock += 24 * 3600 * 1000
   assert.equal(await counting.ensure(junk), null)
   assert.equal(decodes, 1)
+  clock += 11 * 60 * 1000
+  assert.equal(await counting.ensure(junk), null)
+  assert.equal(decodes, 2)
 })
 
 test('concurrent asks for one preview make it once', async (t) => {

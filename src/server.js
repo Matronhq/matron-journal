@@ -285,7 +285,7 @@ export function resolveReapPcts({ mediaReapHighPct, mediaReapLowPct } = {}) {
 // once, here, at boot. The transfer-expiry pass (runExpireTransfers) runs
 // LAST and unconditionally — see the comment at its call site below.
 // Returns the interval handle (for close()).
-function scheduleRetention(db, { mediaDir, hub, retentionDays, retentionIntervalMs, retentionInitialDelayMs, toolLogTtlHours, voiceNoteTtlDays, mediaReapHighPct, mediaReapLowPct, mediaUserQuotaBytes, deviceRetention, orphanBlobGraceHours }) {
+function scheduleRetention(db, { mediaDir, mediaPreviews = null, hub, retentionDays, retentionIntervalMs, retentionInitialDelayMs, toolLogTtlHours, voiceNoteTtlDays, mediaReapHighPct, mediaReapLowPct, mediaUserQuotaBytes, deviceRetention, orphanBlobGraceHours }) {
   const days = resolveRetentionDays(retentionDays)
   const ttlHours = resolveToolLogTtlHours(toolLogTtlHours)
   const voiceDays = resolveVoiceNoteTtlDays(voiceNoteTtlDays)
@@ -304,7 +304,9 @@ function scheduleRetention(db, { mediaDir, hub, retentionDays, retentionInterval
   // One pass, as a generator: `yield*` hands the heavy passes' own yields
   // through, and a bare `yield` between passes gives the loop a turn there
   // too. See drainAsync in retention.js for why.
-  function* pass() {
+  // `canWait`: driven by drainAsync, which waits for the promises a pass
+  // yields (the media reaper making previews); drainSync cannot.
+  function* pass(canWait) {
     if (deviceRules !== null) {
       try {
         const r = runExpireDeviceContent(db, { rules: deviceRules })
@@ -348,7 +350,10 @@ function scheduleRetention(db, { mediaDir, hub, retentionDays, retentionInterval
     }
     if (reapPcts !== null) {
       try {
-        const r = yield* reapMediaPass(db, { quotaBytes: mediaUserQuotaBytes, highPct: reapPcts.highPct, lowPct: reapPcts.lowPct })
+        const r = yield* reapMediaPass(db, {
+          quotaBytes: mediaUserQuotaBytes, highPct: reapPcts.highPct, lowPct: reapPcts.lowPct, mediaDir,
+          ensurePreview: canWait && mediaPreviews ? (blob) => mediaPreviews.ensure(blob) : null,
+        })
         if (r.reaped > 0) console.log(`retention: reaped ${r.reaped} attachment blob(s), ${r.bytesFreed} bytes, from user(s) over ${reapPcts.highPct}% of the media quota`)
       } catch (err) {
         console.error('retention: media reap run failed', err)
@@ -408,7 +413,7 @@ function scheduleRetention(db, { mediaDir, hub, retentionDays, retentionInterval
     const start = performance.now()
     let longest = 0
     try {
-      await drainAsync(pass(), { shouldStop: () => stopped, onSlice: (ms) => { if (ms > longest) longest = ms } })
+      await drainAsync(pass(true), { shouldStop: () => stopped, onSlice: (ms) => { if (ms > longest) longest = ms } })
     } catch (err) {
       console.error('retention: pass failed', err)
     } finally {
@@ -423,7 +428,7 @@ function scheduleRetention(db, { mediaDir, hub, retentionDays, retentionInterval
     firstTimer = setTimeout(runAsync, initialDelay)
     firstTimer.unref()
   } else {
-    drainSync(pass())
+    drainSync(pass(false))
   }
   const interval = setInterval(runAsync, retentionIntervalMs ?? RETENTION_INTERVAL_MS)
   interval.unref()
@@ -926,7 +931,7 @@ export function startServer({
     server.listen(port, bind, () => {
       const startDelay = cancellableDelay(backgroundDelayMs)
       retentionInterval = scheduleRetention(db, {
-        mediaDir: resolvedMediaDir, hub, retentionDays, retentionIntervalMs, retentionInitialDelayMs, toolLogTtlHours, voiceNoteTtlDays,
+        mediaDir: resolvedMediaDir, mediaPreviews, hub, retentionDays, retentionIntervalMs, retentionInitialDelayMs, toolLogTtlHours, voiceNoteTtlDays,
         mediaReapHighPct, mediaReapLowPct, mediaUserQuotaBytes: resolvedMediaUserQuotaBytes, deviceRetention,
         orphanBlobGraceHours,
       })

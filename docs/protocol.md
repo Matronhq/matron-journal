@@ -411,7 +411,12 @@ the machine-checkable version of this page.
   candidates alongside chat ones, ordered by the age of the blob's oldest
   reference; a reaped entry is rewritten in place with every field kept
   (`blob_ref` included) plus `expired: true`, and the item's `updated_at` is
-  not bumped. Never reaped: `tool_output` blobs and uploads under 24 h old
+  not bumped. An item-thread image keeps its preview (see
+  `GET /media/:id/preview` below): the reaper makes any missing preview
+  before deleting the original, and the entry gains `preview_kept: true`.
+  A kept preview counts in the owner's quota; when deleting every original
+  is not enough, the kept previews go last, oldest first, and their entries
+  lose `preview_kept`. An image only chat events name keeps nothing. Never reaped: `tool_output` blobs and uploads under 24 h old
   (in flight between `POST /media` and the send or comment that attaches
   them). When those alone keep the user above the low-water mark the pass
   refuses and logs the floor broken down by kind, deleting nothing. Attachment events
@@ -449,6 +454,11 @@ the machine-checkable version of this page.
   before the route existed). A preview is a cache of its blob: it has no
   row, counts against no quota, and the retention pass deletes it once its
   blob is gone. Files: `<media root>/previews/<id[0:2]>/<id>.webp`.
+  The exception is a preview the media reaper kept for an item thread (an
+  entry with `expired: true, preview_kept: true`): the route still answers
+  it, `downscaled`, under the same read rule, while `GET /media/:id` is a
+  404 because the original is gone. A client draws it inline and has no
+  larger copy to open.
 - `GET /help` (Bearer, any authenticated device) -> `text/markdown`. A
   hand-maintained digest of this API surface (`src/help.js`), aimed at agent
   callers that arrive with a token and no repo checkout — it names the

@@ -17,7 +17,10 @@ import crypto from 'node:crypto'
 // <mediaDir>/previews/<id[0:2]>/<id>.webp, beside the blobs but outside
 // their two-hex shard directories, so nothing that walks the blob store
 // mistakes one for a blob. sweepPreviewsPass deletes the previews whose blob
-// is gone (reaped, expired, deleted with its account).
+// is gone (reaped, expired, deleted with its account), except those the
+// media reaper kept for an item thread (kept_previews, src/retention.js):
+// a kept preview is the only copy left of its picture, so it has a row and
+// counts in the quota like a blob.
 //
 // It is made in the background after an image upload (schedule), so it is
 // usually ready before anyone asks, and on demand when it is asked for and
@@ -47,10 +50,13 @@ const MAX_CONCURRENT = 2
 const MAX_INPUT_PIXELS = 100_000_000
 // Ids the journal tried and could not make a preview for, remembered so a
 // thread that shows the same broken image is not decoded again on every
-// open. Bounded; a restart forgets them, which is harmless. An image that
-// cannot be decoded, or has no use for a preview, is remembered for good;
-// a disk error (full, unwritable) only for RETRY_AFTER_MS, so previews come
-// back once the disk does.
+// open. Bounded; a restart forgets them, which is harmless. An image with
+// no use for a preview (animated, or no smaller as a preview) is remembered
+// for good. A failure is remembered only for RETRY_AFTER_MS: sharp reports
+// a full or unwritable disk the same way as a file it cannot decode, as an
+// Error with no errno code, so the two cannot be told apart, and previews
+// must come back once the disk does. Retrying a broken image every few
+// minutes costs one failed decode.
 const MAX_REMEMBERED_FAILURES = 2000
 const RETRY_AFTER_MS = 10 * 60 * 1000
 
@@ -154,8 +160,7 @@ export function makeMediaPreviews({ mediaDir, loadSharp = defaultLoadSharp, maxC
         throw e
       }
     } catch (e) {
-      // A filesystem error carries an errno code; a decode error does not.
-      remember(blob.id, typeof e?.code === 'string' ? now() + RETRY_AFTER_MS : Infinity)
+      remember(blob.id, now() + RETRY_AFTER_MS)
       log.warn?.(`media: no preview for blob ${blob.id} (${mediaType(blob.content_type)}): ${e?.message ?? e}`)
       return null
     } finally {
@@ -203,6 +208,8 @@ export function* sweepPreviewsPass(db, { mediaDir, now = Date.now(), tmpGraceMs 
     return { removed }
   }
   const exists = db.prepare('SELECT 1 FROM blobs WHERE id=?')
+  // The preview of a picture the reaper deleted, kept for its item thread.
+  const kept = db.prepare('SELECT 1 FROM kept_previews WHERE id=?')
   for (const shard of shards) {
     if (!shard.isDirectory() || !/^[0-9a-f]{2}$/.test(shard.name)) continue
     const dir = path.join(root, shard.name)
@@ -214,7 +221,8 @@ export function* sweepPreviewsPass(db, { mediaDir, now = Date.now(), tmpGraceMs 
       if (name.endsWith('.tmp')) {
         try { gone = now - fs.statSync(file).mtimeMs > tmpGraceMs } catch { continue }
       } else if (name.endsWith('.webp')) {
-        gone = !exists.get(name.slice(0, -'.webp'.length))
+        const id = name.slice(0, -'.webp'.length)
+        gone = !exists.get(id) && !kept.get(id)
       }
       if (!gone) continue
       try {
