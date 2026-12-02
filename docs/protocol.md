@@ -3254,14 +3254,25 @@ memories are stored and shown in the apps only.
   on create, kept when omitted on update.
 - `scope`: who the memory is for — `global` (every session; what every
   memory was before the column existed, and the default on create),
-  `coordinator` (the user's Coordinator only) or `repo:<name>` (sessions
+  `coordinator` (the user's Coordinator only), `repo:<name>` (sessions
   whose working directory is a checkout of that repo; `<name>` is the bare
   repo name, `^[A-Za-z0-9_.-]+$`, the `name` segment of the canonical
-  `host/org/name` a bridge reports on `convo_upsert`). At most 128
-  characters. Kept when omitted on update. The journal stores and shows
-  it; the **bridge** does the matching at spawn (global always, the repo
-  scope of the session's workdir, `coordinator` for the Coordinator) and
-  the Coordinator's `memory_list` sees every scope.
+  `host/org/name` a bridge reports on `convo_upsert`) or `box:<name>`
+  (sessions on the agent device of that name, same characters: for a box
+  whose sessions have no repo of their own, such as a desk; a device whose
+  name has other characters cannot be named). A scope may **list** up to 8
+  of these forms, comma-separated with no spaces
+  (`repo:web-app,repo:infra`): the memory is for every session any of them
+  names. `global` stands alone, a form is listed once (repo and box names
+  compare case-insensitively), and each name is at most 123 characters;
+  the whole scope is at most 512. Kept when omitted on update. The journal
+  stores and shows it; the **bridge** does the matching at spawn (global
+  always, the repo scope of the session's workdir, the box scope of its own
+  device, `coordinator` for the Coordinator) and the Coordinator's
+  `memory_list` sees every scope. A bridge without the box and list update
+  leaves a `box:` or listed scope out of an ordinary session (a scope it
+  does not recognise), so such a memory reaches only the Coordinator until
+  the bridge is updated.
 - `tier`: how a session is given the memory — `always` (listed in full,
   name and description, in every session of its scope; what every memory
   was before the column existed, and the default on create) or
@@ -3293,7 +3304,7 @@ memories are stored and shown in the apps only.
 | `GET /memories` | | 200 `{memories:[…]}` ordered by `name` (≤200 rows, no paging) |
 | `GET /memories/:key` | `:key` = `me_…` or the name | 200 `{memory}`; 404 |
 | `POST /memories/recall` | `{text, mode?, scopes?, tier?, exclude?, limit?, min_score?, min_z?}` | 200 `{memories:[{…memory, score, why}], semantic}` (see *Recall* below); 400 |
-| `PUT /memories/:name` | `{description, body?, type?, scope?, tier?, topic?, convo_id?, causes?}` | 201 `{memory}` created / 200 `{memory}` updated; **202** `{pending:'owner', proposal, item}` when an agent's write waits for the user (*Memory proposals* below); 400 `bad_request` (a `scope` outside the three forms, or unusable `causes`, included); 409 `too_many`; 409 `conflict` `blocked_by:'too_many_asks'` (too many proposals waiting); 404 |
+| `PUT /memories/:name` | `{description, body?, type?, scope?, tier?, topic?, convo_id?, causes?}` | 201 `{memory}` created / 200 `{memory}` updated; **202** `{pending:'owner', proposal, item}` when an agent's write waits for the user (*Memory proposals* below); 400 `bad_request` (a `scope` outside the forms above, or unusable `causes`, included); 409 `too_many`; 409 `conflict` `blocked_by:'too_many_asks'` (too many proposals waiting); 404 |
 | `DELETE /memories/:key` | agents may send `{convo_id?, causes?}` | 200 `{memory}` (the deleted row); **202** as for `PUT`; 400; 404 |
 
 ### Recall
@@ -3314,7 +3325,8 @@ most pairs of texts alike, so a fixed floor alone either misses real
 matches or lets in near-misses. With fewer than 20 memories the floor
 alone applies. A memory's `topic` leads its search text, so a topic that
 names the situation (`booking couriers`) helps it be found. Filters: `scopes` (the session's
-audience, up to 20 scope strings), `tier`, and `exclude` (names already
+audience, up to 20 scope strings; a memory passes when any form in its
+scope is one of them, repo and box names compared case-insensitively), `tier`, and `exclude` (names already
 given to the session, up to 200). `limit` is 1–10, default 3. `semantic`
 reports the vector index: `ready`, `indexing` or `off`; while it is not
 ready, `auto` recalls nothing. The embedding model runs in the journal's
