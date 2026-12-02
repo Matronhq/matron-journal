@@ -17,7 +17,10 @@ import crypto from 'node:crypto'
 // <mediaDir>/previews/<id[0:2]>/<id>.webp, beside the blobs but outside
 // their two-hex shard directories, so nothing that walks the blob store
 // mistakes one for a blob. sweepPreviewsPass deletes the previews whose blob
-// is gone (reaped, expired, deleted with its account).
+// is gone (reaped, expired, deleted with its account), except those the
+// media reaper kept for an item thread (kept_previews, src/retention.js):
+// a kept preview is the only copy left of its picture, so it has a row and
+// counts in the quota like a blob.
 //
 // It is made in the background after an image upload (schedule), so it is
 // usually ready before anyone asks, and on demand when it is asked for and
@@ -203,6 +206,8 @@ export function* sweepPreviewsPass(db, { mediaDir, now = Date.now(), tmpGraceMs 
     return { removed }
   }
   const exists = db.prepare('SELECT 1 FROM blobs WHERE id=?')
+  // The preview of a picture the reaper deleted, kept for its item thread.
+  const kept = db.prepare('SELECT 1 FROM kept_previews WHERE id=?')
   for (const shard of shards) {
     if (!shard.isDirectory() || !/^[0-9a-f]{2}$/.test(shard.name)) continue
     const dir = path.join(root, shard.name)
@@ -214,7 +219,8 @@ export function* sweepPreviewsPass(db, { mediaDir, now = Date.now(), tmpGraceMs 
       if (name.endsWith('.tmp')) {
         try { gone = now - fs.statSync(file).mtimeMs > tmpGraceMs } catch { continue }
       } else if (name.endsWith('.webp')) {
-        gone = !exists.get(name.slice(0, -'.webp'.length))
+        const id = name.slice(0, -'.webp'.length)
+        gone = !exists.get(id) && !kept.get(id)
       }
       if (!gone) continue
       try {

@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { checkPassword, makeRateLimiter, makeKeyedQueue, authToken, clientIdleExpired, preparePasswordChange, applyPasswordChange, revokeOwnedDevice, signOutOwnedDevice, renameOwnedDevice, setOwnedDeviceTag, createAgent, createClientDevice, authorizeAgentWrite } from './auth.js'
 import { snapshot, messagesBefore, messagesAround, messagesAroundIndexed, toEventShape, isClientOnlyEvent, MESSAGE_TYPES_SQL, byLastMessageThenId } from './journal.js'
-import { insertBlob, getBlob, setApnsRegistration, setWebPushSubscription, clearWebPushSubscription, setFcmRegistration, clearFcmRegistration, listDevices, userBlobBytes, isPrivateDevice, deviceStatuses, setDeviceProtected, deviceLocked } from './db.js'
+import { insertBlob, getBlob, getKeptPreview, setApnsRegistration, setWebPushSubscription, clearWebPushSubscription, setFcmRegistration, clearFcmRegistration, listDevices, userBlobBytes, isPrivateDevice, deviceStatuses, setDeviceProtected, deviceLocked } from './db.js'
 import { receiveBlob } from './media.js'
-import { PREVIEW_CONTENT_TYPE } from './media-preview.js'
+import { PREVIEW_CONTENT_TYPE, previewPath } from './media-preview.js'
 import { readBlobTranscript, isTranscribableType, transcriptWaitS } from './blob-transcripts.js'
 import { imageSizeFromFile } from './image-size.js'
 import { buildMetrics } from './metrics.js'
@@ -1424,6 +1424,32 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // owner learns from a 403 that a 404 doesn't already hide just as well,
         // and callers can't probe for the existence of someone else's blob.
         const blob = getBlob(db, mm[1])
+        // A picture the media reaper deleted from an item thread keeps its
+        // preview (kept_previews): the preview route still serves it, under
+        // the same read rule; the file itself is gone.
+        const kept = !blob && wantPreview ? getKeptPreview(db, mm[1]) : null
+        if (kept) {
+          if (who.kind === 'agent' && isInboundFileBlob(db, kept.id)) return json(res, 404, { error: 'not_found' })
+          if (kept.owner_user_id !== who.userId) {
+            if (!canReadBlob(db, who.userId, kept.id)) return json(res, 404, { error: 'not_found' })
+            console.log(`journal: shared media read kept preview=${kept.id} viewer=${who.userId} device=${who.deviceId}`)
+          }
+          const at = previewPath(mediaDir, kept.id)
+          const size = await fs.promises.stat(at).then((st) => st.size, () => null)
+          if (!size) return json(res, 404, { error: 'not_found' })
+          recheckCaller(req)
+          res.writeHead(200, {
+            'content-type': PREVIEW_CONTENT_TYPE,
+            'content-length': String(size),
+            'cache-control': 'private, max-age=31536000, immutable',
+            'x-matron-preview': 'downscaled',
+            'x-content-type-options': 'nosniff',
+            'content-disposition': 'attachment',
+            'content-security-policy': 'sandbox',
+          })
+          await pipeline(fs.createReadStream(at), res).catch(() => {})
+          return
+        }
         // An attachment of a mission shared from another journal: its bytes
         // come from there on first read (src/federation-media.js). Its
         // preview is the file itself.
