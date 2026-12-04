@@ -3571,7 +3571,7 @@ so nothing here can reach them.
 
 | Route | Who | Body / query | Returns |
 |---|---|---|---|
-| `GET /consent/pending` | agent, Coordinator only | `?convo_id=<the Coordinator conversation>` | 200 `{pending:[…]}`, oldest first. A spawn row: `{kind:'spawn', id: request_id, created_at, from_device_id, from_name, from_convo_id, from_convo_title, target_device_id, target_name, target_state, workdir, task, topic, model?, link?, mission_num?, item_num?, user_only?, causes?}`. A chat row: `{kind:'chat', id: '<room_id>/<target_device_id>', request:'invite'\|'join', room_id, room_title, target_device_id, from_device_id, from_name, from_convo_id, from_convo_title, to_device_id, to_name, to_convo_id, to_convo_title, target_state, topic, justification, item_num?, user_only?, causes?}` — `id` is the same pair the consent link `matron://consent/chat/<room>/<device>` carries, and `POST /agent-chat/answer` keys on. `target_state` is `online` (a live socket), `asleep` (no socket, but the box can be woken) or `offline`. `causes` is the list the asking bridge stamped on the ask (below), omitted when it stamped none. A transfer row: `{kind:'transfer', id: transfer_id, created_at, from_device_id, from_name, from_convo_id, from_convo_title, room_id, room_title, to_names[], name, size, sha256, scan_verdict, scan_findings:[{kind,line}], reason, item_num, user_only?, causes?}` (see File transfers; `causes` as on the other rows). A row a private device takes part in is left out for an ordinary Coordinator: for a spawn its asking or target box or the conversation it was asked from, for a chat the room's owner, the initiator or the invitee, for a transfer the sending or any receiving box, the room or the sending conversation. |
+| `GET /consent/pending` | agent, Coordinator only | `?convo_id=<the Coordinator conversation>` | 200 `{pending:[…]}`, oldest first. A spawn row: `{kind:'spawn', id: request_id, created_at, from_device_id, from_name, from_convo_id, from_convo_title, target_device_id, target_name, target_state, workdir, task, topic, model?, link?, mission_num?, item_num?, user_only?, causes?}`. A chat row: `{kind:'chat', id: '<room_id>/<target_device_id>', request:'invite'\|'join', room_id, room_title, target_device_id, from_device_id, from_name, from_convo_id, from_convo_title, to_device_id, to_name, to_convo_id, to_convo_title, target_state, topic, justification, item_num?, user_only?, causes?}` — `id` is the same pair the consent link `matron://consent/chat/<room>/<device>` carries, and `POST /agent-chat/answer` keys on. `target_state` is `online` (a live socket), `asleep` (no socket, but the box can be woken) or `offline`. `causes` is the list the asking bridge stamped on the ask (below), omitted when it stamped none. A transfer row: `{kind:'transfer', id: transfer_id, created_at, from_device_id, from_name, from_convo_id, from_convo_title, room_id, room_title, to_names[], name, size, sha256, scan_verdict, scan_findings:[{kind,line}], reason, item_num, user_only?, causes?}` (see File transfers; `causes` as on the other rows). A row a private device takes part in is left out for an ordinary Coordinator: for a spawn its asking or target box or the conversation it was asked from, for a chat the room's owner, the initiator, the invitee or a box already in the room, for a transfer the sending or any receiving box, the room or the sending conversation. |
 | `POST /consent/answer` | agent, Coordinator only | `{convo_id, kind:'chat'\|'spawn'\|'transfer', id, decision:'approve'\|'decline', reason}` | 200 `{ok:true}` (`delivered` too for a chat approval, as `/agent-chat/answer`). |
 
 **Gate**, in order, every failure a bare error body: a client connection
@@ -3717,7 +3717,10 @@ ask from any other session is answered exactly as before.
 `matron-admin device consent <device_id> user-only|any` (no bridge can
 assert it), makes a box's asks the user's alone to approve. An ask is
 user-only when such a box is the spawn's target or asker, or a chat ask's
-invitee (or joiner), asker or room owner. `GET /consent/pending` marks those
+invitee (or joiner), asker or room owner, or is already in the room (a
+joined participant, or one whose invite was approved and is on its way):
+the new member could talk to it. Only the room owner's own boxes count,
+never another person's in a room between two people's agents. `GET /consent/pending` marks those
 rows `user_only: true` (absent otherwise); `POST /consent/answer` refuses a
 Coordinator approval of one with **403** `user_only` before any state
 changes, and still accepts a decline. The user's own tap is unaffected. This is for a box that handles something
@@ -8692,7 +8695,8 @@ The twelve:
 - **Coordinator consent** — `GET /consent/pending` and the live
   `consent`/`pending` nudge leave out every ask a private device takes part
   in (a spawn ask whose asking box, target box or asking conversation is
-  private; a chat ask whose room owner, initiator or invitee is; a transfer
+  private; a chat ask whose room owner, initiator, invitee or a box already
+  in the room is; a transfer
   whose sending box or any receiving box is private, or whose room or
   sending conversation is private-owned), and
   `POST /consent/answer` on such an ask is 404 `not_found` for approve and
