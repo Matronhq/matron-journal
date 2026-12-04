@@ -357,3 +357,25 @@ test('spawn_targets: every box is listed with its stored vitals (load, cores, me
   assert.equal(asleep.online, false)
   assert.deepEqual(asleep.vitals, OPAL_VITALS, 'offline box: its last vitals, with their own sample time')
 })
+
+test('spawn_targets: a vitals sample that lands while recent_folders is in flight is listed; an older one in the reply is not merged over it', async (t) => {
+  const { s, alice, agDev, agent } = await fleet(t)
+  agent.send({ op: 'box_status', limits: LIMITS, vitals: FULL_VITALS })
+  await new Promise((r) => setTimeout(r, 80))
+  const NEWER = { ...FULL_VITALS, load_1: 11.5, sampled_at_ms: FULL_VITALS.sampled_at_ms + 45000 }
+  const answer = agent.waitFor((f) => f.kind === 'rpc' && f.request?.method === 'recent_folders', 3000)
+    .then(async (req) => {
+      // A vitals-only sample (reported_at unchanged), then a reply carrying an older sample.
+      agent.send({ op: 'box_status', vitals: NEWER })
+      await new Promise((r) => setTimeout(r, 80))
+      agent.send({ op: 'agent_response', request_id: req.request.request_id, to_device_id: 0, ok: true, result: { folders: [], activity: ACTIVITY, vitals: FULL_VITALS } })
+    })
+  agent.send({ op: 'spawn_targets', request_id: 'q5' })
+  await answer
+  const reply = await agent.waitFor((f) => f.kind === 'spawn' && f.event === 'targets', 5000)
+  const me = reply.boxes.find((b) => b.device_id === agDev.deviceId)
+  assert.deepEqual(me.vitals, NEWER, 'the newer sample is listed')
+  const stored = deviceStatuses(s.db, alice.id).get(agDev.deviceId)
+  assert.deepEqual(stored.vitals, NEWER, 'the older reply sample was not merged over it')
+  assert.deepEqual(stored.activity, ACTIVITY, 'the rest of the reply was still merged')
+})

@@ -1739,10 +1739,13 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
             let reportedAt = null
             let reportedDefaults = null
             // Host load and memory (box_status `vitals`, which carry their
-            // own sampled_at_ms): from the stored row for every box, since a
-            // bridge reports them only in box_status, refreshed about every
-            // 45 s while it is up. A live reply that carries them wins.
-            let vitals = stored.get(d.device_id)?.vitals ?? null
+            // own sampled_at_ms): a bridge reports them in box_status about
+            // every 45 s, as a vitals-only report that does not move
+            // reported_at, so the reported_at race check below cannot see
+            // them. Instead the stored row is read again once the RPC is
+            // done, and the newer sample (by sampled_at_ms) of that and any
+            // the reply carried is listed.
+            let replyVitals = null
             if (online) {
               const issuedAt = Date.now()
               const r = await broker.issue(hub, conn.userId, d.device_id, 'recent_folders', null, { timeoutMs: spawnFoldersTimeoutMs })
@@ -1753,7 +1756,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                 activity = sanitizeSpawnActivity(r.result?.activity)
                 limits = sanitizeSpawnLimits(r.result?.limits)
                 disk = sanitizeSpawnDisk(r.result?.disk)
-                vitals = sanitizeBoxVitals(r.result?.vitals) ?? vitals
+                replyVitals = sanitizeBoxVitals(r.result?.vitals)
                 reportedDefaults = sanitizeBoxDefaults(r.result?.defaults)
                 // A live reply is also the freshest status this journal
                 // holds for the box: keep it, so the next reader (or the
@@ -1763,7 +1766,12 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                 // RPC", not "gone" — the box's own box_status still owns
                 // the full row.
                 const fresh = sanitizeBoxStatus(r.result)
-                if (fresh) {
+                // Never merge reply vitals over a newer stored sample.
+                if (fresh?.vitals) {
+                  const storedVitals = getDeviceStatus(db, conn.userId, d.device_id)?.vitals
+                  if (storedVitals && storedVitals.sampled_at_ms >= fresh.vitals.sampled_at_ms) delete fresh.vitals
+                }
+                if (fresh && Object.keys(fresh).length) {
                   // A box_status that landed while this RPC was in flight is
                   // newer than the reply (the bridge composed it later):
                   // list that row and leave it alone, rather than merging a
@@ -1773,7 +1781,6 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                     activity = current.activity ?? null
                     limits = current.limits ?? null
                     disk = current.disk ?? null
-                    vitals = current.vitals ?? null
                     reportedDefaults = current.defaults ?? null
                     reportedAt = current.reported_at
                   } else {
@@ -1790,6 +1797,9 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               reportedDefaults = last.defaults ?? null
               reportedAt = last.reported_at
             }
+            const storedVitals = online ? getDeviceStatus(db, conn.userId, d.device_id)?.vitals : stored.get(d.device_id)?.vitals
+            const vitals = [replyVitals, storedVitals].filter(Boolean)
+              .reduce((a, b) => (a && a.sampled_at_ms >= b.sampled_at_ms ? a : b), null)
             // A live reply without the block (a bridge that sends it only in
             // box_status) still has its last report to go on.
             const defaults = effectiveBoxDefaults(reportedDefaults || stored.get(d.device_id)?.defaults, journalDefaults.get(d.device_id))
