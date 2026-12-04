@@ -1,0 +1,289 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { openDb } from '../src/db.js'
+import { createAgent } from '../src/auth.js'
+import { upsertConversation } from '../src/journal.js'
+import { createItem, addComment, getItem, updateItem } from '../src/items.js'
+import { runStaleAwaiting, resolveMaxAgeMs, STALE_AWAITING_AFTER_MS, STALE_AWAITING_NOTE, STALE_AWAITING_WAKE_GRACE_MS } from '../src/stale-awaiting.js'
+
+// Items the user answered that wait on an agent which is not running go
+// back to the user after 12 h of quiet; anything an agent is still at is
+// left alone.
+
+const H = 3600000
+const T0 = Date.parse('2026-12-01T09:00:00Z')
+
+function seed() {
+  const db = openDb(':memory:')
+  db.prepare("INSERT INTO users(name, password_hash, created_at) VALUES('alice','x',0)").run()
+  const userId = db.prepare("SELECT id FROM users WHERE name='alice'").get().id
+  const box = createAgent(db, userId, 'jade')
+  const frames = []
+  let connected = []
+  const hub = {
+    connsOf: () => connected.map((deviceId) => ({ deviceId, ws: { readyState: 1 } })),
+    broadcastJournal: (_u, frame) => frames.push(frame),
+    sendToClients() {},
+    sendToDevice() {},
+  }
+  const setOnline = (ids) => { connected = ids }
+  return { db, userId, box, hub, frames, setOnline }
+}
+
+function convo(db, userId, id, deviceId, sessionState) {
+  upsertConversation(db, { id, ownerUserId: userId, title: id, sessionState, agentDeviceId: deviceId })
+}
+
+// An agent question the user replied to at `replyAt`, owned by `convoId`.
+function answered(db, { userId, box, convoId, replyAt = T0 }) {
+  const { item } = createItem(db, { userId, kind: 'question', title: 'q', originConvoId: convoId, originDeviceId: box.deviceId, createdBy: 'agent', now: replyAt - H })
+  addComment(db, { userId, itemId: item.id, author: 'user', deviceId: 99, body: 'yes', now: replyAt })
+  assert.equal(getItem(db, userId, item.id).awaiting, 'agent')
+  return item.id
+}
+
+const silent = { log() {}, error() {} }
+const sweep = (s, now) => runStaleAwaiting({ db: s.db, hub: s.hub, log: silent }, now)
+
+test('a reply to a done session goes back to the user after 12 h, with a note and a marker', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'done')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS - 60000), 0, 'not before 12 h')
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS + 60000), 1)
+  const item = getItem(s.db, s.userId, id)
+  assert.equal(item.awaiting, 'user')
+  assert.equal(item.state, 'open')
+  const status = s.db.prepare("SELECT * FROM item_comments WHERE item_id=? AND kind='status' ORDER BY created_at DESC").get(id)
+  assert.equal(status.body, STALE_AWAITING_NOTE)
+  assert.equal(status.device_id, 0)
+  assert.equal(JSON.parse(status.meta).stale_owner, 'done')
+  assert.equal(s.frames.length, 1)
+  assert.equal(s.frames[0].payload.action, 'updated')
+  assert.equal(s.frames[0].payload.awaiting, 'user')
+  assert.equal(s.frames[0].sender, 'journal')
+  // A second pass finds nothing to do.
+  assert.equal(sweep(s, T0 + 2 * STALE_AWAITING_AFTER_MS), 0)
+})
+
+test('an offline box counts as not running; a running session on a live box is left alone', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'running')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  const later = T0 + STALE_AWAITING_AFTER_MS + H
+  s.setOnline([s.box.deviceId])
+  assert.equal(sweep(s, later), 0, 'running on a connected box')
+  s.setOnline([])
+  assert.equal(sweep(s, later), 1, 'box offline')
+  assert.equal(getItem(s.db, s.userId, id).awaiting, 'user')
+})
+
+test('a waiting session on a live box: handed back only if it never woke for the reply', () => {
+  const s = seed()
+  s.setOnline([s.box.deviceId])
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'waiting')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  s.db.prepare('UPDATE conversations SET turn_started_at=? WHERE id=?').run(T0 + 60000, 'c1')
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS + H), 0, 'it took a turn after the reply')
+  s.db.prepare('UPDATE conversations SET turn_started_at=? WHERE id=?').run(T0 - H, 'c1')
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS + H), 1, 'no turn since the reply')
+  assert.equal(getItem(s.db, s.userId, id).awaiting, 'user')
+})
+
+test('a missing owner conversation counts as gone', () => {
+  const s = seed()
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'nowhere' })
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS + H), 1)
+  assert.equal(getItem(s.db, s.userId, id).awaiting, 'user')
+})
+
+test('recent agent activity resets the clock', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'done')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  addComment(s.db, { userId: s.userId, itemId: id, author: 'agent', deviceId: s.box.deviceId, body: 'on it', now: T0 + 6 * H })
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS + H), 0)
+  assert.equal(sweep(s, T0 + 6 * H + STALE_AWAITING_AFTER_MS + H), 1)
+})
+
+test("an agent's own backlog task, never touched by the user, stays with the agent", () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'done')
+  const { item } = createItem(s.db, { userId: s.userId, kind: 'task', title: 't', originConvoId: 'c1', originDeviceId: s.box.deviceId, createdBy: 'agent', now: T0 })
+  assert.equal(item.awaiting, 'agent')
+  assert.equal(sweep(s, T0 + 10 * STALE_AWAITING_AFTER_MS), 0)
+})
+
+test('a task the user filed for a gone session comes back to them', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'archived')
+  const { item } = createItem(s.db, { userId: s.userId, kind: 'task', title: 't', originConvoId: 'c1', originDeviceId: s.box.deviceId, createdBy: 'user', now: T0 })
+  assert.equal(item.awaiting, 'agent')
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS + H), 1)
+})
+
+test('closed items and items awaiting the user are left alone', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'done')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  updateItem(s.db, { userId: s.userId, itemId: id, fields: { awaiting: 'user' }, now: T0 })
+  assert.equal(sweep(s, T0 + 10 * STALE_AWAITING_AFTER_MS), 0)
+})
+
+test('notices are created awaiting the user whatever the caller passes', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'running')
+  const { item } = createItem(s.db, { userId: s.userId, kind: 'notice', title: 'n', awaiting: 'agent', originConvoId: 'c1', originDeviceId: s.box.deviceId, createdBy: 'agent', now: T0 })
+  assert.equal(item.awaiting, 'user')
+  const { item: none } = createItem(s.db, { userId: s.userId, kind: 'notice', title: 'n2', awaiting: null, originConvoId: 'c1', originDeviceId: s.box.deviceId, createdBy: 'agent', now: T0 })
+  assert.equal(none.awaiting, 'user')
+})
+
+test("an agent's answer on a notice the user replied to puts it back with the user", () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'running')
+  const { item } = createItem(s.db, { userId: s.userId, kind: 'notice', title: 'n', originConvoId: 'c1', originDeviceId: s.box.deviceId, createdBy: 'agent', now: T0 })
+  addComment(s.db, { userId: s.userId, itemId: item.id, author: 'user', deviceId: 99, body: 'why?', now: T0 + 1 })
+  assert.equal(getItem(s.db, s.userId, item.id).awaiting, 'agent')
+  addComment(s.db, { userId: s.userId, itemId: item.id, author: 'agent', deviceId: s.box.deviceId, body: 'because', now: T0 + 2 })
+  assert.equal(getItem(s.db, s.userId, item.id).awaiting, 'user')
+  // A question keeps the old rule: a plain agent comment does not hand it back.
+  const q = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  addComment(s.db, { userId: s.userId, itemId: q, author: 'agent', deviceId: s.box.deviceId, body: 'noted', now: T0 + 3 })
+  assert.equal(getItem(s.db, s.userId, q).awaiting, 'agent')
+})
+
+test('a session stalled on a usage limit is paused, not gone', async () => {
+  const { upsertConvoStatus } = await import('../src/convo-status.js')
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'waiting')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  upsertConvoStatus(s.db, { userId: s.userId, convoId: 'c1', status: { model: 'x', stall: { kind: 'usage_limit', resets_at: '2026-12-03T00:00:00Z' } }, reportedAt: T0 })
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS + H), 0)
+  upsertConvoStatus(s.db, { userId: s.userId, convoId: 'c1', status: { model: 'x' }, reportedAt: T0 + 1 })
+  assert.equal(sweep(s, T0 + STALE_AWAITING_AFTER_MS + H), 1)
+  assert.equal(getItem(s.db, s.userId, id).awaiting, 'user')
+})
+
+test("a contributor's item is left alone: their session is not ours to see", () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'done')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  s.db.prepare('UPDATE items SET contributor_user_id=? WHERE id=?').run(s.userId, id)
+  assert.equal(sweep(s, T0 + 10 * STALE_AWAITING_AFTER_MS), 0)
+})
+
+function fakeWaker() {
+  const calls = []
+  return { calls, waker: { enabled: true, wake: (name) => { calls.push(name); return true } } }
+}
+
+test('an offline box the journal can wake is woken first, and keeps its item if the session then takes the turn', () => {
+  const s = seed()
+  const { calls, waker } = fakeWaker()
+  const wakes = new Map()
+  const run = (now) => runStaleAwaiting({ db: s.db, hub: s.hub, waker, wakes, log: silent }, now)
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'waiting')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  const t1 = T0 + STALE_AWAITING_AFTER_MS + H
+  assert.equal(run(t1), 0, 'woken, not handed back')
+  assert.deepEqual(calls, ['jade'])
+  assert.equal(getItem(s.db, s.userId, id).awaiting, 'agent')
+  // The box boots and the resumed session takes the turn.
+  s.setOnline([s.box.deviceId])
+  s.db.prepare('UPDATE conversations SET turn_started_at=? WHERE id=?').run(t1 + 60000, 'c1')
+  assert.equal(run(t1 + STALE_AWAITING_WAKE_GRACE_MS + 60000), 0)
+  assert.equal(getItem(s.db, s.userId, id).awaiting, 'agent')
+  assert.equal(wakes.size, 0)
+})
+
+test('a woken box that stays offline past the grace hands the item back', () => {
+  const s = seed()
+  const { calls, waker } = fakeWaker()
+  const wakes = new Map()
+  const run = (now) => runStaleAwaiting({ db: s.db, hub: s.hub, waker, wakes, log: silent }, now)
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'running')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  const t1 = T0 + STALE_AWAITING_AFTER_MS + H
+  assert.equal(run(t1), 0)
+  assert.equal(run(t1 + STALE_AWAITING_WAKE_GRACE_MS - 60000), 0, 'still inside the grace')
+  assert.equal(calls.length, 1, 'one wake, not one per pass')
+  assert.equal(run(t1 + STALE_AWAITING_WAKE_GRACE_MS + 60000), 1)
+  assert.equal(getItem(s.db, s.userId, id).awaiting, 'user')
+})
+
+test('a box whose wake was refused, or a finished session, is not waited on', () => {
+  const s = seed()
+  const { calls, waker } = fakeWaker()
+  const run = (now) => runStaleAwaiting({ db: s.db, hub: s.hub, waker, wakes: new Map(), log: silent }, now)
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'done')
+  const done = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  const mac = createAgent(s.db, s.userId, 'mac')
+  s.db.prepare('UPDATE devices SET wake_refused_at=? WHERE id=?').run(T0, mac.deviceId)
+  convo(s.db, s.userId, 'c2', mac.deviceId, 'waiting')
+  const refused = answered(s.db, { userId: s.userId, box: mac, convoId: 'c2' })
+  assert.equal(run(T0 + STALE_AWAITING_AFTER_MS + H), 2)
+  assert.deepEqual(calls, [])
+  assert.equal(getItem(s.db, s.userId, done).awaiting, 'user')
+  assert.equal(getItem(s.db, s.userId, refused).awaiting, 'user')
+})
+
+test('a connected box that never took the turn is not given a wake grace', () => {
+  const s = seed()
+  const { calls, waker } = fakeWaker()
+  s.setOnline([s.box.deviceId])
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'waiting')
+  answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  assert.equal(runStaleAwaiting({ db: s.db, hub: s.hub, waker, wakes: new Map(), log: silent }, T0 + STALE_AWAITING_AFTER_MS + H), 1)
+  assert.deepEqual(calls, [])
+})
+
+test('a PATCH to awaiting agent on a notice lands as user; on a question it is kept', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'running')
+  const { item: n } = createItem(s.db, { userId: s.userId, kind: 'notice', title: 'n', originConvoId: 'c1', originDeviceId: s.box.deviceId, createdBy: 'agent', now: T0 })
+  assert.equal(updateItem(s.db, { userId: s.userId, itemId: n.id, fields: { awaiting: 'agent' }, now: T0 + 1 }).awaiting, 'user')
+  assert.equal(updateItem(s.db, { userId: s.userId, itemId: n.id, fields: { awaiting: null }, now: T0 + 2 }).awaiting, null)
+  const { item: q } = createItem(s.db, { userId: s.userId, kind: 'question', title: 'q', originConvoId: 'c1', originDeviceId: s.box.deviceId, createdBy: 'agent', now: T0 })
+  assert.equal(updateItem(s.db, { userId: s.userId, itemId: q.id, fields: { awaiting: 'agent' }, now: T0 + 3 }).awaiting, 'agent')
+})
+
+test('at most 5 items go back to one user per pass, newest first', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'done')
+  const ids = []
+  for (let k = 0; k < 7; k++) ids.push(answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1', replyAt: T0 + k * 60000 }))
+  const later = T0 + STALE_AWAITING_AFTER_MS + H
+  assert.equal(sweep(s, later), 5)
+  const back = ids.filter((id) => getItem(s.db, s.userId, id).awaiting === 'user')
+  assert.deepEqual(back, ids.slice(2), 'the five most recently active')
+  assert.equal(sweep(s, later + 15 * 60000), 2, 'the rest on the next pass')
+})
+
+test('items last active more than 14 days ago are left alone; the limit is configurable', () => {
+  const s = seed()
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'done')
+  const old = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1', replyAt: T0 })
+  const now = T0 + 15 * 86400000
+  assert.equal(sweep(s, now), 0)
+  assert.equal(getItem(s.db, s.userId, old).awaiting, 'agent')
+  assert.equal(runStaleAwaiting({ db: s.db, hub: s.hub, maxAgeMs: 30 * 86400000, log: silent }, now), 1)
+  assert.equal(resolveMaxAgeMs('30'), 30 * 86400000)
+  assert.equal(resolveMaxAgeMs(undefined), 14 * 86400000)
+})
+
+test('a woken box that reconnects without taking the turn keeps the rest of its grace', () => {
+  const s = seed()
+  const { calls, waker } = fakeWaker()
+  const wakes = new Map()
+  const run = (now) => runStaleAwaiting({ db: s.db, hub: s.hub, waker, wakes, log: silent }, now)
+  convo(s.db, s.userId, 'c1', s.box.deviceId, 'waiting')
+  const id = answered(s.db, { userId: s.userId, box: s.box, convoId: 'c1' })
+  const t1 = T0 + STALE_AWAITING_AFTER_MS + H
+  assert.equal(run(t1), 0)
+  s.setOnline([s.box.deviceId])
+  assert.equal(run(t1 + 15 * 60000), 0, 'back online, turn not taken yet, still inside the grace')
+  assert.equal(getItem(s.db, s.userId, id).awaiting, 'agent')
+  assert.equal(run(t1 + STALE_AWAITING_WAKE_GRACE_MS + 60000), 1, 'grace over and still no turn')
+  assert.equal(calls.length, 1)
+})
