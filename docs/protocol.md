@@ -3772,6 +3772,25 @@ to it, a recorded spawn that started it, a relayed message it posted, or a
 Coordinator record in a room it is in. Room messages the Coordinator had no hand in are never recorded, so an
 ask from any other session is answered exactly as before.
 
+**Asks with an integration cause.** A spawn, chat or transfer ask with an
+`integration` cause anywhere in its lineage is the user's alone to answer.
+The lineage is the ask's own causes and, followed from them, the causes of
+a spawn it cites (`spawn_outcome`, or a spawned session's `spawned:<id>`
+opening turn), of a carry-on the Coordinator sent, and of the recorded room
+messages a room cause spans (a `room:<id>` cite with no seq stands for the
+room's recorded messages in the 48 h before the ask). A turn whose cause list
+the bridge cut short (`other`, ref `truncated`) counts as holding one, at any
+depth. A room message posted in a turn with an integration in its lineage is
+recorded and flagged (`cause_hops.integration`) even when the Coordinator did
+not reach it; such a flag-only row is no relay hop. This holds for any ask, including one from an
+ordinary session the Coordinator did not relay, and whether or not the other
+causes include the user's own words. `POST /consent/answer` refuses a
+Coordinator approval of one with **403** `integration_ask` before any state
+changes, and the opt-in auto-approval of Coordinator spawns skips it; a
+lineage too deep or long to follow counts as holding one. A decline and the
+user's own answer are unaffected. A memory write with such a cause already
+waits for the user.
+
 **User-only boxes.** `devices.consent_user_only`, set and cleared only by
 `matron-admin device consent <device_id> user-only|any` (no bridge can
 assert it), makes a box's asks the user's alone to approve. An ask is
