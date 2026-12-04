@@ -379,3 +379,22 @@ test('spawn_targets: a vitals sample that lands while recent_folders is in fligh
   assert.deepEqual(stored.vitals, NEWER, 'the older reply sample was not merged over it')
   assert.deepEqual(stored.activity, ACTIVITY, 'the rest of the reply was still merged')
 })
+
+test('spawn_targets: a full box_status mid-RPC is listed even when the reply carries only older vitals', async (t) => {
+  const { agDev, agent } = await fleet(t)
+  const NEWER = { ...FULL_VITALS, sampled_at_ms: FULL_VITALS.sampled_at_ms + 45000 }
+  const answer = agent.waitFor((f) => f.kind === 'rpc' && f.request?.method === 'recent_folders', 3000)
+    .then(async (req) => {
+      agent.send({ op: 'box_status', limits: LIMITS, disk: DISK, vitals: NEWER })
+      await new Promise((r) => setTimeout(r, 80))
+      agent.send({ op: 'agent_response', request_id: req.request.request_id, to_device_id: 0, ok: true, result: { folders: [], vitals: FULL_VITALS } })
+    })
+  agent.send({ op: 'spawn_targets', request_id: 'q6' })
+  await answer
+  const reply = await agent.waitFor((f) => f.kind === 'spawn' && f.event === 'targets', 5000)
+  const me = reply.boxes.find((b) => b.device_id === agDev.deviceId)
+  assert.deepEqual(me.vitals, NEWER)
+  assert.deepEqual(me.limits, LIMITS, 'the mid-RPC report is listed')
+  assert.deepEqual(me.disk, DISK)
+  assert.ok(Number.isInteger(me.reported_at))
+})

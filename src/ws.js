@@ -1766,12 +1766,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                 // RPC", not "gone" — the box's own box_status still owns
                 // the full row.
                 const fresh = sanitizeBoxStatus(r.result)
-                // Never merge reply vitals over a newer stored sample.
-                if (fresh?.vitals) {
-                  const storedVitals = getDeviceStatus(db, conn.userId, d.device_id)?.vitals
-                  if (storedVitals && storedVitals.sampled_at_ms >= fresh.vitals.sampled_at_ms) delete fresh.vitals
-                }
-                if (fresh && Object.keys(fresh).length) {
+                if (fresh) {
                   // A box_status that landed while this RPC was in flight is
                   // newer than the reply (the bridge composed it later):
                   // list that row and leave it alone, rather than merging a
@@ -1784,8 +1779,13 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                     reportedDefaults = current.defaults ?? null
                     reportedAt = current.reported_at
                   } else {
-                    reportedAt = Date.now()
-                    try { mergeDeviceStatus(db, { userId: conn.userId, deviceId: d.device_id, status: fresh, reportedAt }) } catch (err) { console.error('spawn_targets: device_status merge failed', err) }
+                    // Never merge reply vitals over a newer stored sample
+                    // (a vitals-only report does not move reported_at).
+                    if (fresh.vitals && current?.vitals && current.vitals.sampled_at_ms >= fresh.vitals.sampled_at_ms) delete fresh.vitals
+                    if (Object.keys(fresh).length) {
+                      reportedAt = Date.now()
+                      try { mergeDeviceStatus(db, { userId: conn.userId, deviceId: d.device_id, status: fresh, reportedAt }) } catch (err) { console.error('spawn_targets: device_status merge failed', err) }
+                    } else reportedAt = current?.reported_at ?? null
                   }
                 }
               }
