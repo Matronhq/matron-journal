@@ -3612,17 +3612,32 @@ nothing is written until every check has passed.
 **Chats between the user's own sessions (opt-in).** The operator can set
 `MATRON_COORDINATOR_OWN_SESSION_CHATS=1` (any other value, or none, is off;
 off is the default). With it on, a **chat** ask (`kind:'chat'`) that another
-session made, not the Coordinator's own, is approved without tracing its
-causes when all of these hold: the room is the user's and so are its box,
+session made, not the Coordinator's own, is approved without the own-ask
+checks when all of these hold: the room is the user's and so are its box,
 the asking box and the target box; none of those boxes is user-only,
 protected or private; the ask names no conversation that is not the
-user's; and the room involves no other person or journal (it is not a
+user's; the room involves no other person or journal (it is not a
 person room or a room across journals, and no participant box belongs to
-another user). Otherwise the ask is checked exactly as before, including the
-`own_ask_unverified` and relay checks. The Coordinator's own chat asks,
-spawns and transfers are not affected, and declines are never gated. The
-decision row records `cause_kind 'setting'`, `cause_ref 'own_session_chats'`.
-These approvals have a cap of their own,
+another user); and the Coordinator had no hand in the ask, that is, its
+causes do not lead back to a carry-on, a room message or a spawn of the
+Coordinator's (*Asks relayed from the Coordinator*).
+
+What the setting skips, for such an ask only: the cause check, the 48 h
+window, the refusal of an ask whose causes cannot be traced, the routine
+envelope, the verifier and the routine cap. It also swaps the daily cap on
+chats and spawns for a cap of its own, below.
+
+What it does not skip: a chat ask the Coordinator caused. If the ask's
+causes lead back to a Coordinator record, the setting does not apply and the
+ask goes through the own-ask rule exactly as with the setting off:
+`own_ask_unverified` when the Coordinator's turn cannot be traced to the
+user's words, the envelope and verifier for a routine root, and the usual
+caps. The same goes for an ask that fails any condition above, for the
+Coordinator's own chat asks, for spawns and for transfers; declines are never
+gated, and a user-only box is still refused.
+
+An approval under the setting records `cause_kind 'setting'`,
+`cause_ref 'own_session_chats'`. These approvals have a cap of their own,
 `MATRON_COORDINATOR_OWN_SESSION_CHAT_DAILY_CAP` (default 200; `0` is no cap)
 per rolling 24 h; at the cap an approval is **409** `{error:'conflict',
 detail:'own_session_cap', cap}` and the ask stays for the user (it does not
