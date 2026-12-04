@@ -10,7 +10,7 @@ import { parseRepo, REPO_MAX } from './repo-identity.js'
 import { participantIds, participantConvoIds, joinedAgentIds, answerInvite, leaveConvo, leaveAllParticipants, hasParticipants, getParticipant, isKnownParticipant, expireInvites, parkInvite, expireAwaiting } from './participants.js'
 import { sanitizePeerText, sanitizeConsentText, PEER_NAME_CAP } from './peer-text.js'
 import { deliverPendingInvites } from './invite-delivery.js'
-import { countPendingAsks, createSpawnRequest, inheritedSpawnMission, discardSpawnRequest, expireSpawns, expireApproved, sanitizeSpawnActivity, sanitizeSpawnLimits, sanitizeSpawnDisk, sanitizeBoxStatus, sanitizeBoxDefaults, emitSpawnOutcome, refreshSpawnRoomTitle, getSpawn } from './spawns.js'
+import { countPendingAsks, createSpawnRequest, inheritedSpawnMission, discardSpawnRequest, expireSpawns, expireApproved, sanitizeSpawnActivity, sanitizeSpawnLimits, sanitizeSpawnDisk, sanitizeBoxVitals, sanitizeBoxStatus, sanitizeBoxDefaults, emitSpawnOutcome, refreshSpawnRoomTitle, getSpawn } from './spawns.js'
 import { fileSpawnConsentItem, fileChatConsentItem, closeChatConsentItem, reconcileConsentItems } from './consent-items.js'
 import { nudgeCoordinator, chatAskId, getConsentEnabled, isUserOnlySpawn, autoApprovalsSince, AUTO_APPROVE_REASON, AUTO_APPROVE_WINDOW_MS, AUTO_APPROVE_HOURLY_CAP } from './consent.js'
 import { isProtectedDevice, consentSubject } from './consent-subject.js'
@@ -1738,6 +1738,14 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
             let disk = null
             let reportedAt = null
             let reportedDefaults = null
+            // Host load and memory (box_status `vitals`, which carry their
+            // own sampled_at_ms): a bridge reports them in box_status about
+            // every 45 s, as a vitals-only report that does not move
+            // reported_at, so the reported_at race check below cannot see
+            // them. Instead the stored row is read again once the RPC is
+            // done, and the newer sample (by sampled_at_ms) of that and any
+            // the reply carried is listed.
+            let replyVitals = null
             if (online) {
               const issuedAt = Date.now()
               const r = await broker.issue(hub, conn.userId, d.device_id, 'recent_folders', null, { timeoutMs: spawnFoldersTimeoutMs })
@@ -1748,6 +1756,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                 activity = sanitizeSpawnActivity(r.result?.activity)
                 limits = sanitizeSpawnLimits(r.result?.limits)
                 disk = sanitizeSpawnDisk(r.result?.disk)
+                replyVitals = sanitizeBoxVitals(r.result?.vitals)
                 reportedDefaults = sanitizeBoxDefaults(r.result?.defaults)
                 // A live reply is also the freshest status this journal
                 // holds for the box: keep it, so the next reader (or the
@@ -1770,8 +1779,13 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                     reportedDefaults = current.defaults ?? null
                     reportedAt = current.reported_at
                   } else {
-                    reportedAt = Date.now()
-                    try { mergeDeviceStatus(db, { userId: conn.userId, deviceId: d.device_id, status: fresh, reportedAt }) } catch (err) { console.error('spawn_targets: device_status merge failed', err) }
+                    // Never merge reply vitals over a newer stored sample
+                    // (a vitals-only report does not move reported_at).
+                    if (fresh.vitals && current?.vitals && current.vitals.sampled_at_ms >= fresh.vitals.sampled_at_ms) delete fresh.vitals
+                    if (Object.keys(fresh).length) {
+                      reportedAt = Date.now()
+                      try { mergeDeviceStatus(db, { userId: conn.userId, deviceId: d.device_id, status: fresh, reportedAt }) } catch (err) { console.error('spawn_targets: device_status merge failed', err) }
+                    } else reportedAt = current?.reported_at ?? null
                   }
                 }
               }
@@ -1783,6 +1797,9 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               reportedDefaults = last.defaults ?? null
               reportedAt = last.reported_at
             }
+            const storedVitals = online ? getDeviceStatus(db, conn.userId, d.device_id)?.vitals : stored.get(d.device_id)?.vitals
+            const vitals = [replyVitals, storedVitals].filter(Boolean)
+              .reduce((a, b) => (a && a.sampled_at_ms >= b.sampled_at_ms ? a : b), null)
             // A live reply without the block (a bridge that sends it only in
             // box_status) still has its last report to go on.
             const defaults = effectiveBoxDefaults(reportedDefaults || stored.get(d.device_id)?.defaults, journalDefaults.get(d.device_id))
@@ -1804,6 +1821,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               ...(activity ? { activity } : {}),
               ...(limits ? { limits } : {}),
               ...(disk ? { disk } : {}),
+              ...(vitals ? { vitals } : {}),
               // {agent, model, effort} a new session there starts with;
               // omitted when neither the box nor the journal says.
               ...(defaults ? { defaults } : {}),
