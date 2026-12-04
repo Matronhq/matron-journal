@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { authToken, touchDevice, authorizeAgentWrite } from './auth.js'
 import { getBoxDefaults, boxDefaultsByDevice, effectiveBoxDefaults, normaliseAgent } from './box-defaults.js'
-import { applyBridgePrivate, isPrivateDevice, upsertDeviceStatus, mergeDeviceStatus, getDeviceStatus, deviceStatuses, setDeviceSyncScope, parseLocked, setDeviceLocked, deviceLocked } from './db.js'
+import { applyBridgePrivate, isPrivateDevice, upsertDeviceStatus, mergeDeviceStatus, getDeviceStatus, deviceStatuses, setDeviceSyncScope, parseLocked, parseFeatures, setDeviceFeatures, setDeviceLocked, deviceLocked } from './db.js'
 import { parseSyncScope } from './sync-scope.js'
 import { settingsView, getAutoApproveCoordinatorSpawns } from './settings.js'
 import { eventsAfter, scopedEventsAfter, scopedReplayCount, append, appendAndBroadcast, markRead, upsertConversation, toEventShape, isClientOnlyEvent, agentTargetsFor, CONVO_ID_MAX_CHARS } from './journal.js'
@@ -641,6 +641,10 @@ export function attachWs({
             const locked = msg.locked === undefined ? null : parseLocked(msg.locked)
             if (locked !== undefined) applyDeviceLocked(db, hub, who.userId, who.deviceId, locked)
           }
+          // Feature flags an agent announces (`features`, src/db.js
+          // parseFeatures): stored as the device's current list, replaced on
+          // every hello and cleared when absent or unusable. Clients ignore it.
+          if (who.kind === 'agent') setDeviceFeatures(db, who.deviceId, parseFeatures(msg.features))
           // Optional client sync scope (src/sync-scope.js). Same reject shape
           // as a bad cursor. Agents' delivery is already scoped by
           // membership, so they ignore it.

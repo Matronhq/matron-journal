@@ -1005,6 +1005,12 @@ Rows from before the stamp carry neither, and don't count.
   `box_defaults` (agents only, always present for them) is the connecting
   box's own `{default_agent, default_model, default_effort}`, nulls when
   unset (see *Box defaults*).
+  An agent's `hello` may carry `features`: an array of at most 16 strings of
+  `[a-z0-9_]` (each at most 64 characters) naming what the bridge supports, for
+  example `["integration_framing"]`. The journal stores the latest list per
+  device, replacing it on every hello and clearing it when the field is absent;
+  a malformed value is ignored. Clients' `features` are ignored, and it is not
+  echoed in `hello_ok`.
   An agent's `hello` may carry `locked: {on, until?, lockdown_until?}` (its
   box's locked mode; absent or `null` clears it), and every journal frame an agent receives from a
   user carries `approval_key_id`, replayed ones as `null`: see *Approval
@@ -3619,6 +3625,8 @@ or question-card answer the user sent, anything `GET /said` verifies),
 `room:<room id>@<from>-<to>` for the messages of one room a turn took
 together, or `room:<room id>` when the seq is unknown), `reminder`,
 `carry_on` (ref `carry_on:<carry_on_id>`, see *Session control*), `alert`,
+`integration` (an ask caused by a tap on, or a comment of, an item an
+integration wrote; like `alert` it never carries the user's authority),
 `handoff`, `other` (ref `truncated` when the bridge cut the list short, or
 `spawned:<spawn id>` on a spawned session's opening turn, from the `start`
 params' `spawn_id`); `ref` at
