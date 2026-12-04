@@ -70,3 +70,23 @@ test('media.fetch refuses attachments on a mission withheld because its origin b
   const after = await fetchMedia(up.media_id)
   assert.equal(after.status, 404)
 })
+
+test('an item a box filed, now in a shared session, keeps its attachments served after the box turns private', async (t) => {
+  const { w, box, upload, fetchMedia } = await setup(t)
+  const bytes = Buffer.from('item body attachment (dummy)')
+  const up = await upload(bytes)
+  const r = await w.a.http('/items', { token: box.token, ...post({ convo_id: 'shed', kind: 'task', title: 'Seed list', attachments: [{ blob_ref: up.media_id, mime: 'text/plain', name: 'seeds.txt', size: up.size }] }) })
+  assert.ok(r.status < 300, JSON.stringify(r.json))
+  // The item has since moved to alice-box's session (as an item hand-over
+  // leaves it): its body row is still shed-box's.
+  w.a.db.prepare("UPDATE items SET origin_convo_id='work' WHERE id=?").run(r.json.item.id)
+  await w.settle()
+  pinDevicePrivate(w.a.db, box.deviceId, true)
+  await w.settle()
+  // The item now belongs to a session that is not private, so it stays in
+  // the copy with its attachment, and the bytes stay fetchable.
+  assert.ok(JSON.stringify(w.b.db.prepare('SELECT * FROM fed_replica_items').all()).includes('Seed list'))
+  const after = await fetchMedia(up.media_id)
+  assert.equal(after.status, 200)
+  assert.ok(after.body.equals(bytes))
+})

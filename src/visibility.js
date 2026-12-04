@@ -105,10 +105,13 @@ export function sharedOrgScopes(db, viewerUserId) {
 // kept preview's (kept_previews): the item comments still name the id.
 // The comments another person's view of a thread shows (listSharedComments
 // in items.js), as SQL over item_comments `ic`: never one the user withdrew,
-// never one an agent on a private box wrote. A blob is another person's to
-// read only through a comment that passes this.
+// never a reply an agent on a private box wrote. The item's own body row (a
+// 'status' comment with meta.role 'body', holding the item's attachments)
+// is not a reply: it follows the item, whose own sieve already applies. A
+// blob is another person's to read only through a comment that passes this.
 export const SHARED_COMMENT_SIEVE = `ic.withdrawn_at IS NULL
-  AND NOT (ic.author = 'agent' AND ic.device_id IN (SELECT id FROM private_devices))`
+  AND (NOT (ic.author = 'agent' AND ic.device_id IN (SELECT id FROM private_devices))
+       OR (ic.kind = 'status' AND ic.meta LIKE '%"role":"body"%'))`
 
 export function canReadBlob(db, viewerUserId, blobId) {
   const row = db.prepare(`WITH b AS (SELECT owner_user_id FROM blobs WHERE id = @id
