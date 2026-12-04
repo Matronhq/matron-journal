@@ -2229,12 +2229,18 @@ export function openDb(path) {
       coordinator   INTEGER NOT NULL,
       causes        TEXT,
       origins       TEXT,
+      integration   INTEGER NOT NULL DEFAULT 0,
       created_at    INTEGER NOT NULL,
       PRIMARY KEY(user_id, key)
     );
     CREATE INDEX IF NOT EXISTS cause_hops_room ON cause_hops(user_id, room_id, seq) WHERE room_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS cause_hops_age ON cause_hops(created_at);
   `)
+  // A turn with an integration cause in its lineage marks the room message it
+  // posts (src/cause-hops.js integrationInLineage); older tables lack it.
+  if (!db.prepare('PRAGMA table_info(cause_hops)').all().some((c) => c.name === 'integration')) {
+    db.exec('ALTER TABLE cause_hops ADD COLUMN integration INTEGER NOT NULL DEFAULT 0')
+  }
   // When the Coordinator approves an ask it made itself, the root cause the
   // journal resolved it to ('user' | 'item' | 'routine', and its ref) and
   // what the verifier said about it. NULL on every other decision and on

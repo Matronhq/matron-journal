@@ -622,3 +622,20 @@ test('migration: an existing transfers table gains a nullable recipient_device_i
   addTransferRecipient(db)
   assert.deepEqual({ ...db.prepare('SELECT id, recipient_device_id FROM transfers').get() }, { id: 'tr_1', recipient_device_id: null })
 })
+
+test('Coordinator: a transfer with an integration cause anywhere in its lineage is the user\'s: 403 integration_ask, even with the file-approval switch on', async (t) => {
+  const f = await fleet(t)
+  assert.equal((await f.s.http('/coordinator', { method: 'PUT', token: f.client, body: { transfer_consent: true } })).status, 200)
+  const integration = { kind: 'integration', ref: 'item:7@2026-11-02T10:00:00.000Z' }
+  const direct = await createTransfer(f, { name: 'a.txt', causes: [integration] })
+  const mixed = await createTransfer(f, { name: 'b.txt', causes: [{ kind: 'user_message', ref: 'sess-a:1' }, integration] })
+  for (const id of [direct, mixed]) {
+    const r = await answer(f, { id, decision: 'approve', reason: 'ok' })
+    assert.equal(r.status, 403)
+    assert.equal(r.json.detail, 'integration_ask')
+    assert.equal(getTransfer(f.s.db, id).consent, 'awaiting_user')
+  }
+  // No integration: still answered as before.
+  const clean = await createTransfer(f, { name: 'c.txt', causes: [{ kind: 'user_message', ref: 'sess-a:1' }] })
+  assert.equal((await answer(f, { id: clean, decision: 'approve', reason: 'ok' })).status, 200)
+})

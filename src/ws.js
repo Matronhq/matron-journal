@@ -32,7 +32,7 @@ import { ownerTalkAsk, sweepTalkAsks } from './talk-requests-events.js'
 import { onPersonRoomOutcome, onGuestAck, onGuestAnswered, onGuestExpired, endAndNotify, copyRoomMessage, onShareAnswered } from './person-rooms-events.js'
 import { predictSpawnRun } from './spawn-model.js'
 import { causesFromFrame } from './ask-causes.js'
-import { recordCarryOn, recordRoomPublish } from './cause-hops.js'
+import { recordCarryOn, recordRoomPublish, integrationInLineage } from './cause-hops.js'
 import { wakeIfOffline as wakeIfOfflineShared, wakeConvoAgent as wakeConvoAgentShared, isWakeableAgent } from './wake.js'
 import { listPins, isSuccessorOfAPin, pinHintBeforeAppend, sendPinsFrame } from './pins.js'
 import { archiveChanges, sendArchiveFrame } from './archive.js'
@@ -1655,6 +1655,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         const autoCause = () => {
           const row = getSpawn(db, spawnId)
           if (!row) return null
+          if (integrationInLineage(db, { userId: conn.userId, causes: causes ?? [], createdAt: row.created_at })) return null
           const res = resolveAskCause(db, {
             who: { userId: conn.userId, deviceId: conn.deviceId, kind: conn.kind, name: conn.name },
             userId: conn.userId, causes: causes ?? [], createdAt: row.created_at, fromConvoId: msg.from_convo_id,
