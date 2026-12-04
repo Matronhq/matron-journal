@@ -128,6 +128,10 @@ function preapproveKeyMatches(expected, given) {
 // request's parse, same concern as readBody's existing 413 handling below.
 const rejectEarly = (req, res, status, obj) => {
   res.on('finish', () => req.destroy())
+  // Never cacheable: a rejection (401, 429 and the rest) describes a moment,
+  // not the resource, and a stored copy would be served back after the
+  // credential or throttle window has changed.
+  res.setHeader('Cache-Control', 'private, no-store')
   return json(res, status, obj)
 }
 
