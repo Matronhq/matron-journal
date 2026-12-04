@@ -292,7 +292,8 @@ function roomOrigins(db, ctx, cause, out) {
     roomId = bare[1]
     rows = db.prepare(`SELECT key, coordinator, origins FROM cause_hops
       WHERE user_id=? AND room_id=? AND seq IS NOT NULL AND created_at BETWEEN ? AND ? ORDER BY seq LIMIT ?`)
-      .all(ctx.userId, roomId, ctx.at - SELF_APPROVAL_USER_WINDOW_MS, ctx.at + FUTURE_SLACK_MS, ROOM_SPAN_ROWS_MAX + 1)
+      // A message posted after the ask cannot have caused it: no slack here.
+      .all(ctx.userId, roomId, ctx.at - SELF_APPROVAL_USER_WINDOW_MS, ctx.at, ROOM_SPAN_ROWS_MAX + 1)
   } else {
     roomId = m[1]
     const from = Number(m[2])
@@ -355,6 +356,7 @@ function spawnOrigins(db, ctx, cause, depth, out) {
 //                                            resolveAskCause's; the user's
 //                                            or an item's before a routine's);
 //   { relayed: true, ok: false, why }        refused, for the user.
+// An ok verdict has `wholeRoom: true` when the cause was a room cite with no seq.
 // Each Coordinator hop is resolved as an ask of the Coordinator's own would
 // be, from the conversation that sent it, against the causes of the turn
 // that sent it, with every window measured from THIS ask's time.
@@ -377,5 +379,7 @@ export function resolveRelayedAsk(db, { who, userId, causes, createdAt, fromConv
   // took in: with a fire among several, the ask may be that fire's, so it is
   // not answered on another hop's root.
   if (ambiguous && routineRoot && origins.length > 1) return { relayed: true, ok: false, why: WHY_RELAY_UNCHECKED }
-  return { relayed: true, ok: true, root: userRoot ?? routineRoot }
+  // `wholeRoom`: the cite named a room, not a message, so the root is that of
+  // a recorded message that may not be the one that caused the ask.
+  return { relayed: true, ok: true, root: userRoot ?? routineRoot, ...(ambiguous ? { wholeRoom: true } : {}) }
 }
