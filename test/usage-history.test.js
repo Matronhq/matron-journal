@@ -386,3 +386,20 @@ test("folding a box's open week into its account counts that week once: no summe
   assert.deepEqual(snapshot(), after)
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_windows WHERE account_key=?').get(deviceKey).n, 0)
 })
+
+test("a box whose Codex account read has gone stale files its sessions' frames under that account, so a week reset leaves one row", async () => {
+  const { db, alice, a } = await setup()
+  // The box named its Codex account two days before the reset, then its Codex read kept failing.
+  const status = { limits: { as_of: R0 - 2 * D, codex: { as_of: R0 - 2 * D }, lines: [codexWeek(30, R0)] }, codex_account: { id: 'acct-1' } }
+  upsertDeviceStatus(db, { userId: alice.id, deviceId: a.deviceId, status, reportedAt: R0 - 2 * D })
+  recordBoxUsage(db, { userId: alice.id, deviceId: a.deviceId, now: R0 - 2 * D, status })
+  // Its Codex sessions keep sending status frames while the box reading is stale.
+  const frame = (at, percent) => recordSessionUsage(db, { userId: alice.id, deviceId: a.deviceId, now: at,
+    status: { limits: { as_of: at, lines: [codexWeek(percent, R0)] } } })
+  assert.equal(frame(R0 - D, 50), 1)
+  assert.equal(frame(R0 - 2 * H, 70), 1)
+  // The week resets before the box's read recovers: it is listed once, with the last reading.
+  const out = readUsageHistory(db, alice.id, { now: R0 + H })
+  const finished = out.accounts.flatMap((x) => x.meters.flatMap((m) => m.windows.map((w) => [x.key, w.percent, w.peak, w.first_at])))
+  assert.deepEqual(finished, [['codex:account:acct-1', 70, 70, R0 - 2 * D]])
+})
