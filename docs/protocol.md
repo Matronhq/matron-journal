@@ -3714,7 +3714,7 @@ until it is answered (a declined one asked again starts afresh).
 **routine cap** (`MATRON_COORDINATOR_ROUTINE_CAP`, default 10; `0` is no
 cap) are **409** `routine_cap`. An approval that passes records its root on
 the decision (`consent_decisions.cause_kind` `user`|`item`|`routine`,
-`cause_ref`, and `verifier_note` for a routine root); every other decision
+`cause_ref`, and `verifier_note` for a routine root or a whole-room cite, below); every other decision
 leaves them null. Another agent's ask is answered exactly as before, unless
 the Coordinator had it made (below).
 
@@ -3742,9 +3742,25 @@ ask, envelope and verifier included. Anything else is **403**
 saying the relay could not be checked: a carry-on with no ref, an unknown
 one or one sent to another session; a `spawned:` ref naming a recorded spawn
 that started another session; room messages in a room the asking
-session is not in; a room cause with no seq from a room the Coordinator
-posted in during the last 48 h; more than 8 Coordinator records, or more
-than 200 recorded messages in one room cause's span.
+session is not in; more than 8 Coordinator records, or more than 200
+recorded messages in one room cause's span. A room cause with no seq (a
+same-bridge room's direct hand-off) stands for every recorded message of
+that room in the 48 h before the ask (a message posted after the ask cannot
+have caused it, and is not counted), and each of them must resolve. A
+message with no Coordinator ancestry is not recorded, so such a cite can pass
+on a recorded message while the ask was really caused by an unrecorded one;
+that grants no approval power the recorded root did not already earn, but the
+decision row would name a cause the ask may not have had. To make that
+visible, an approval on such a cite records `verifier_note` `cause cited a
+whole room, not one message` (after the verifier's note, for a routine root),
+though the root is not a routine's. When
+such a cite leads to more than one Coordinator record and any of them
+resolves to a routine fire, the ask stays unchecked (it may be that fire's,
+whose envelope and verifier the user's words beside it would set aside);
+and a relayed message or spawn written on such a cite of more than one
+Coordinator record is recorded as unchecked. A same-bridge room has no
+participant rows, so for a cite with no seq every conversation of the
+room's own box counts as in it when the room has none.
 
 Some turns can hide a relay without claiming one: a walk cut short (a list
 the bridge cut short, a spawn chain more than 4 deep, too many lookups),
