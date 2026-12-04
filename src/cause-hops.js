@@ -115,9 +115,10 @@ export function recordCarryOn(db, { userId, fromConvoId, targetConvoId, causes, 
 
 // A message an agent published into a room, as its publish frame named it:
 // the session that wrote it (`from_convo_id`, which must be a conversation of
-// the publishing device's) and that session's turn causes. Recorded only
-// when it is the Coordinator's, or when the Coordinator reached the turn
-// that wrote it. Never throws for a bad frame: the message is already
+// the publishing device's) and that session's turn causes. Recorded when it
+// is the Coordinator's, when the Coordinator reached the turn that wrote it,
+// or when the turn's lineage holds an integration or its cause list cannot
+// be read (a marker row, `integration` = 1). Never throws for a bad frame: the message is already
 // published, and a frame that cannot be attributed is simply not a hop.
 export function recordRoomPublish(db, { userId, deviceId, roomId, seq, msg, now = Date.now() }) {
   const fromConvoId = msg.from_convo_id
@@ -129,10 +130,11 @@ export function recordRoomPublish(db, { userId, deviceId, roomId, seq, msg, now 
   const key = roomHopKey(roomId, seq)
   if (getCoordinatorConvoId(db, userId) === fromConvoId) {
     prune(db, now)
-    // An unusable list is stored as none: the Coordinator's hop then
-    // resolves to "no cause", which refuses every ask it leads to.
-    db.prepare(`INSERT OR IGNORE INTO cause_hops(user_id, key, room_id, seq, from_convo_id, coordinator, causes, created_at)
-      VALUES(?,?,?,?,?,1,?,?)`).run(userId, key, roomId, seq, fromConvoId, frame.ok && frame.causes ? JSON.stringify(frame.causes) : null, now)
+    // An unusable list is stored as none and flagged `integration`: the
+    // hop then resolves to "no cause" for the relay walks, and the lineage
+    // scan reads it as holding an integration, since it cannot be ruled clean.
+    db.prepare(`INSERT OR IGNORE INTO cause_hops(user_id, key, room_id, seq, from_convo_id, coordinator, causes, integration, created_at)
+      VALUES(?,?,?,?,?,1,?,?,?)`).run(userId, key, roomId, seq, fromConvoId, frame.ok && frame.causes ? JSON.stringify(frame.causes) : null, frame.ok ? 0 : 1, now)
     return true
   }
   // An unusable list from another session cannot be read for the
@@ -143,7 +145,8 @@ export function recordRoomPublish(db, { userId, deviceId, roomId, seq, msg, now 
   // citing the message can be seen to descend from one (integrationInLineage).
   // With no Coordinator origins the row is a marker only: the relay walks
   // skip it (REAL_HOP), so which asks count as relayed does not change.
-  const tainted = frame.ok && frame.causes ? integrationInLineage(db, { userId, causes: frame.causes, createdAt: now }) : false
+  // A list that cannot be read may hide an integration: it taints too.
+  const tainted = !frame.ok || (frame.causes ? integrationInLineage(db, { userId, causes: frame.causes, createdAt: now }) : false)
   if (origins.length === 0 && !tainted) return false
   prune(db, now)
   db.prepare(`INSERT OR IGNORE INTO cause_hops(user_id, key, room_id, seq, from_convo_id, coordinator, origins, causes, integration, created_at)
