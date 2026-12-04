@@ -17,7 +17,7 @@ import { searchAll } from './search-all.js'
 import { canReadConvo, canReadBlob } from './visibility.js'
 import { parseCitation, verifySaid } from './said.js'
 import { serveHelp } from './help.js'
-import { wakeIfOffline, isWakeableDevice } from './wake.js'
+import { wakeIfOffline, isWakeableAgent, nameClashesForWake } from './wake.js'
 import { handleItemsRoute } from './items-http.js'
 import { restampConsentItems } from './consent-subject.js'
 import { handleMissionsRoute } from './missions-http.js'
@@ -709,7 +709,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
           // invite or spawn aimed at it starts it again. Omitted (never
           // false) when connected or unwakeable, so older readers see the
           // shape they always did.
-          ...(!live.has(d.device_id) && waker?.enabled && isWakeableDevice({ name: d.name, wake_refused_at: wakeRefusedAt }) ? { wakeable: true } : {}),
+          ...(!live.has(d.device_id) && waker?.enabled && isWakeableAgent(db, who.userId, { name: d.name, wake_refused_at: wakeRefusedAt }) ? { wakeable: true } : {}),
           // Last capacity report (box_status), same shape as GET /devices.
           ...(statuses.has(d.device_id) ? { status: statuses.get(d.device_id) } : {}),
           // Stored defaults for new sessions, as GET /devices.
@@ -1040,6 +1040,12 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         const clean = deviceName(name)
         if (!clean || clean.length > DEVICE_NAME_MAX) return json(res, 400, { error: 'bad_request' })
         const renamedId = Number(rn[1])
+        // An agent device's name is also the box name the wake command is
+        // given. Two accounts with an agent device of the same box name would
+        // each be able to start the other's box, so that name stays with the
+        // account that has it (see wakeNameShared in src/wake.js).
+        const renamedKind = db.prepare('SELECT kind FROM devices WHERE id=? AND user_id=?').get(renamedId, who.userId)?.kind
+        if (renamedKind === 'agent' && nameClashesForWake(db, who.userId, clean)) return json(res, 409, { error: 'name_taken' })
         if (!renameOwnedDevice(db, who.userId, renamedId, clean)) return json(res, 404, { error: 'not_found' })
         // A consent ask aimed at a protected box names it in its subject
         // (src/consent-subject.js): open consent items follow the new name.
