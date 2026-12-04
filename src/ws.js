@@ -2496,6 +2496,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           sessionOutcome: msg.session_outcome ?? null,
           summary: msg.summary ?? null,
           agentKind: msg.agent_kind ?? null,
+          kind: msg.kind,
           repo: msg.repo,
         })
         // A spawned child's first published title carries the session short
@@ -2569,6 +2570,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               // session_outcome on session_status) so it agrees with the
               // snapshot; omitted-null when the bridge sent no kind.
               agent_kind: convo.agent_kind ?? null,
+              kind: convo.kind ?? null,
               repo: convo.repo ?? null,
             },
           })
