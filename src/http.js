@@ -314,6 +314,13 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // Claimed or approved before the account was panic-locked: no device.
         const pollLock = lockOf(p.userId)
         if (pollLock) return refuseLocked(res, pollLock)
+        // A link a device approved dies with that device: once the starter is
+        // revoked or signed out (one device, or every client at a reset or a
+        // sign-out of others), its approved session mints nothing. Device ids
+        // are never reused, so the id still names the same device.
+        if (p.approvedBy != null && !db.prepare("SELECT 1 FROM devices WHERE id=? AND user_id=? AND kind='client'").get(p.approvedBy, p.userId)) {
+          return json(res, 404, { error: 'not_found' })
+        }
         const d = createClientDevice(db, p.userId, p.deviceName)
         // Who approved it: the starter device's tap, or whoever minted a
         // pre-approved code (no device: the host, or a web admin's own).
@@ -917,7 +924,9 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         if (r.badQuery) return json(res, 400, { error: 'bad_request' })
         const out = { results: r.results, semantic: semanticStatus }
         if (url.searchParams.get('chats') !== '0') {
-          const c = searchChats(db, who.userId, { query: q, limit: Math.min(limit, 10), excludeSubagents: true, excludePrivateOwned: filtered })
+          // Same rule as /search: an inbound source's conversation is never an
+          // agent's to search (src/inbound.js).
+          const c = searchChats(db, who.userId, { query: q, limit: Math.min(limit, 10), excludeSubagents: true, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
           if (!c.badQuery) out.chats = c.chats
         }
         return json(res, 200, out)
