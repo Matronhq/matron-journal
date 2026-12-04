@@ -10,7 +10,7 @@ import { parseRepo, REPO_MAX } from './repo-identity.js'
 import { participantIds, participantConvoIds, joinedAgentIds, answerInvite, leaveConvo, leaveAllParticipants, hasParticipants, getParticipant, isKnownParticipant, expireInvites, parkInvite, expireAwaiting } from './participants.js'
 import { sanitizePeerText, sanitizeConsentText, PEER_NAME_CAP } from './peer-text.js'
 import { deliverPendingInvites } from './invite-delivery.js'
-import { countPendingAsks, createSpawnRequest, inheritedSpawnMission, discardSpawnRequest, expireSpawns, expireApproved, sanitizeSpawnActivity, sanitizeSpawnLimits, sanitizeSpawnDisk, sanitizeBoxStatus, sanitizeBoxDefaults, emitSpawnOutcome, refreshSpawnRoomTitle, getSpawn } from './spawns.js'
+import { countPendingAsks, createSpawnRequest, inheritedSpawnMission, discardSpawnRequest, expireSpawns, expireApproved, sanitizeSpawnActivity, sanitizeSpawnLimits, sanitizeSpawnDisk, sanitizeBoxVitals, sanitizeBoxStatus, sanitizeBoxDefaults, emitSpawnOutcome, refreshSpawnRoomTitle, getSpawn } from './spawns.js'
 import { fileSpawnConsentItem, fileChatConsentItem, closeChatConsentItem, reconcileConsentItems } from './consent-items.js'
 import { nudgeCoordinator, chatAskId, getConsentEnabled, isUserOnlySpawn, autoApprovalsSince, AUTO_APPROVE_REASON, AUTO_APPROVE_WINDOW_MS, AUTO_APPROVE_HOURLY_CAP } from './consent.js'
 import { isProtectedDevice, consentSubject } from './consent-subject.js'
@@ -1738,6 +1738,11 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
             let disk = null
             let reportedAt = null
             let reportedDefaults = null
+            // Host load and memory (box_status `vitals`, which carry their
+            // own sampled_at_ms): from the stored row for every box, since a
+            // bridge reports them only in box_status, refreshed about every
+            // 45 s while it is up. A live reply that carries them wins.
+            let vitals = stored.get(d.device_id)?.vitals ?? null
             if (online) {
               const issuedAt = Date.now()
               const r = await broker.issue(hub, conn.userId, d.device_id, 'recent_folders', null, { timeoutMs: spawnFoldersTimeoutMs })
@@ -1748,6 +1753,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                 activity = sanitizeSpawnActivity(r.result?.activity)
                 limits = sanitizeSpawnLimits(r.result?.limits)
                 disk = sanitizeSpawnDisk(r.result?.disk)
+                vitals = sanitizeBoxVitals(r.result?.vitals) ?? vitals
                 reportedDefaults = sanitizeBoxDefaults(r.result?.defaults)
                 // A live reply is also the freshest status this journal
                 // holds for the box: keep it, so the next reader (or the
@@ -1767,6 +1773,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                     activity = current.activity ?? null
                     limits = current.limits ?? null
                     disk = current.disk ?? null
+                    vitals = current.vitals ?? null
                     reportedDefaults = current.defaults ?? null
                     reportedAt = current.reported_at
                   } else {
@@ -1804,6 +1811,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               ...(activity ? { activity } : {}),
               ...(limits ? { limits } : {}),
               ...(disk ? { disk } : {}),
+              ...(vitals ? { vitals } : {}),
               // {agent, model, effort} a new session there starts with;
               // omitted when neither the box nor the journal says.
               ...(defaults ? { defaults } : {}),
