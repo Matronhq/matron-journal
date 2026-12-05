@@ -86,12 +86,12 @@ export const ROUTES = [
   preAuth('POST', '/panic'),
 
   // ---- allowlisted (§6) --------------------------------------------------
-  allowlisted('POST', '/integration/v1/messages', { planned: true }),
-  allowlisted('POST', '/integration/v1/items', { planned: true }),
-  allowlisted('POST', '/integration/v1/items/:id/comments', { planned: true }),
-  allowlisted('POST', '/integration/v1/items/:id/close', { planned: true }),
-  allowlisted('POST', '/integration/v1/items/:id/reopen', { planned: true }),
-  allowlisted('GET', '/integration/v1/whoami', { planned: true }),
+  allowlisted('POST', '/integration/v1/messages'),
+  allowlisted('POST', '/integration/v1/items'),
+  allowlisted('POST', '/integration/v1/items/:id/comments'),
+  allowlisted('POST', '/integration/v1/items/:id/close'),
+  allowlisted('POST', '/integration/v1/items/:id/reopen'),
+  allowlisted('GET', '/integration/v1/whoami'),
 
   // ---- gated: http.js ------------------------------------------------------
   gated('POST', '/panic/unlock', { note: 'a frozen device clears the lock: device auth' }),
@@ -294,6 +294,18 @@ export const ROUTES = [
   gated('PUT', '/settings'),
   gated('GET', '/consent/pending'),
   gated('POST', '/consent/answer'),
+
+  // ---- gated: managing integrations (integration-manage-http.js) ---------
+  // Client tokens only; none returns item text.
+  gated('GET', '/integrations'),
+  gated('POST', '/integrations'),
+  gated('GET', '/integrations/:id'),
+  gated('PATCH', '/integrations/:id'),
+  gated('DELETE', '/integrations/:id', { note: 'revoke' }),
+  gated('POST', '/integrations/:id/rotate'),
+  gated('POST', '/integrations/:id/remove'),
+  gated('GET', '/integrations/:id/writes'),
+  gated('GET', '/integrations/:id/admin-log'),
 
   // ---- gated: agent file transfers (transfers-http.js) --------------------
   gated('GET', '/transfers'),

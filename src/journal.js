@@ -58,10 +58,22 @@ export const CONVO_ID_MAX_CHARS = 128
 // they come from, or send data to, ANOTHER PERSON, and only a tap on the
 // user's own device may answer them — no agent, the Coordinator included,
 // ever hears of one.
+//
+// An item marker for an integration's own write (its comment, close or
+// reopen, src/integration-api.js) is client-only too: the integration's
+// words reach the apps, and no agent hears them as a turn, even once the
+// item has moved to the Coordinator (which reads them, tagged, on its next
+// read of the item). Keyed on the stored `sender` column, which only the
+// integration routes can set to `integration:…` (an agent's publish with
+// that sender is refused), never on anything in the payload.
 const CLIENT_ONLY_CARD_KINDS = new Set(['agent_chat', 'agent_spawn', 'contact_request', 'contact_invite', 'mission_share', 'mission_handover', 'person_room', 'session_share'])
 export const PEOPLE_EVENT_TYPE = 'people'
+const INTEGRATION_SENDER_PREFIX = 'integration:'
 
-export function isClientOnlyEvent(type, payload) {
+// `sender`: the event's stored sender. Every caller that has the event row
+// passes it; without it only the payload rules apply.
+export function isClientOnlyEvent(type, payload, sender = null) {
+  if (type === 'item' && typeof sender === 'string' && sender.startsWith(INTEGRATION_SENDER_PREFIX)) return true
   if (!payload || typeof payload !== 'object') return false
   if (type === 'permission_request') return CLIENT_ONLY_CARD_KINDS.has(payload.kind)
   // Contact and grant audit events (sharing-events.js) name another person
@@ -73,6 +85,26 @@ export function isClientOnlyEvent(type, payload) {
   // agent's business — least of all the requester's.
   if (type === 'consent_decision') return true
   return false
+}
+
+const INTEGRATION_PREFIX = 'integration:'
+
+// The preview line of an integration's feed (spec: integration identities
+// §5.1, §7) names the integration: "<display name>: <text>" for its
+// message, "<display name>: <title>" for a notice or question it files (or
+// reopens). The name is the one in the event's `integration:<display name>`
+// sender, so after a rename the next line uses the new name. Anything else,
+// or anything outside a feed, → null (snippetOf's line, or none). Only
+// clients read the column: every agent caller of the snapshot gets it
+// omitted, and feeds are hidden from agents.
+export function feedSnippet(convo, sender, type, payload) {
+  if (typeof convo?.system !== 'string' || !convo.system.startsWith(INTEGRATION_PREFIX)) return null
+  if (typeof sender !== 'string' || !sender.startsWith(INTEGRATION_PREFIX)) return null
+  const name = sender.slice(INTEGRATION_PREFIX.length)
+  const p = payload && typeof payload === 'object' ? payload : {}
+  if (type === 'text') return `${name}: ${String(p.body || '')}`.slice(0, 120)
+  if (type === 'item' && (p.action === 'created' || p.action === 'reopened')) return `${name}: ${String(p.title || '')}`.slice(0, 120)
+  return null
 }
 
 export function snippetOf(type, payload) {
@@ -310,7 +342,7 @@ const nextSeq = (db, userId) =>
 
 export function append(db, { userId, convoId, sender, type, payload, blobRef = null, idemKey = null }) {
   return db.transaction(() => {
-    const convo = db.prepare('SELECT owner_user_id, parent_convo_id FROM conversations WHERE id=?').get(convoId)
+    const convo = db.prepare('SELECT owner_user_id, parent_convo_id, system FROM conversations WHERE id=?').get(convoId)
     if (!convo || convo.owner_user_id !== userId) throw new Error('not authorized: convo missing or not owned')
     if (idemKey) {
       const dup = db.prepare('SELECT seq, ts FROM events WHERE user_id=? AND convo_id=? AND idem_key=?').get(userId, convoId, idemKey)
@@ -342,6 +374,7 @@ export function append(db, { userId, convoId, sender, type, payload, blobRef = n
         'INSERT INTO search_messages(user_id, convo_id, seq, ts, sender, body, is_diff) VALUES(?,?,?,?,?,?,?)'
       ).run(userId, convoId, seq, ts, sender, searchBody, type === 'diff' ? 1 : 0)
     }
+    const feedLine = feedSnippet(convo, sender, type, payload)
     if (type === 'session_status') {
       // Guard against a malformed agent payload (null/undefined/non-object,
       // or an object with no string `state`) reaching the DB as a raw
@@ -365,7 +398,11 @@ export function append(db, { userId, convoId, sender, type, payload, blobRef = n
       const sql = sender.startsWith('user:') || convo.parent_convo_id != null || isSilentEvent(payload)
         ? 'UPDATE conversations SET last_seq=?, snippet=? WHERE id=?'
         : 'UPDATE conversations SET last_seq=?, unread_count=unread_count+1, snippet=? WHERE id=?'
-      db.prepare(sql).run(seq, snippetOf(type, payload), convoId)
+      db.prepare(sql).run(seq, feedLine ?? snippetOf(type, payload), convoId)
+    } else if (feedLine != null) {
+      // An integration's filing in its feed: the preview line names it, no
+      // unread (item markers never count).
+      db.prepare('UPDATE conversations SET last_seq=?, snippet=? WHERE id=?').run(seq, feedLine, convoId)
     } else {
       db.prepare('UPDATE conversations SET last_seq=? WHERE id=?').run(seq, convoId)
     }
@@ -405,7 +442,7 @@ export function appendAndBroadcast(db, hub, { userId, convoId, sender, type, pay
 // anchor) and broadcast only after it commits. Same targeting rules.
 export function broadcastAppended(db, hub, { userId, convoId, seq, ts, sender, type, payload, senderDeviceId = null }) {
   const frame = { kind: 'journal', ...toEventShape({ seq, convo_id: convoId, ts, sender, type, payload }) }
-  const targets = isClientOnlyEvent(type, payload) ? new Set() : agentTargetsFor(db, convoId)
+  const targets = isClientOnlyEvent(type, payload, sender) ? new Set() : agentTargetsFor(db, convoId)
   // An event about an integration's item is shaped per receiving agent
   // device (integration-text.js liveShaper); null for every other event.
   hub.broadcastJournal(userId, frame, targets, senderDeviceId == null ? null : () => approvalKeyIdOfDevice(db, userId, senderDeviceId), liveShaper(db, frame))
@@ -486,6 +523,12 @@ export function snapshot(db, userId, { omitSnippet = false, excludePrivateOwned 
   // archived_at (src/archive.js) only on archived rows, so the wire stays
   // the same for everything else; no key = not archived.
   for (const c of conversations) if (c.archived_at == null) delete c.archived_at
+  // An integration's feed whose integration no longer writes (revoked, or
+  // removed) says so: `integration_revoked: true`, on those rows only.
+  if (conversations.some((c) => typeof c.system === 'string' && c.system.startsWith('integration:'))) {
+    const live = new Set(db.prepare('SELECT feed_convo_id FROM integrations WHERE user_id=? AND revoked_at IS NULL').all(userId).map((r) => r.feed_convo_id))
+    for (const c of conversations) if (typeof c.system === 'string' && c.system.startsWith('integration:') && !live.has(c.id)) c.integration_revoked = true
+  }
   // Room membership, so a client can chip every participating box, not just
   // the recorded owner (spec: multi-agent room tags), and place a room under
   // its participants' missions (spec: 2026-10-01 rooms under missions).

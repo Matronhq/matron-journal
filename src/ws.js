@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { authToken, touchDevice, authorizeAgentWrite } from './auth.js'
 import { getBoxDefaults, boxDefaultsByDevice, effectiveBoxDefaults, normaliseAgent } from './box-defaults.js'
+import { coordinatorBoxSaidHello, deliverReleased } from './integration-owner.js'
 import { applyBridgePrivate, isPrivateDevice, upsertDeviceStatus, mergeDeviceStatus, getDeviceStatus, deviceStatuses, setDeviceSyncScope, parseLocked, parseFeatures, setDeviceFeatures, setDeviceLocked, deviceLocked } from './db.js'
 import { parseSyncScope } from './sync-scope.js'
 import { settingsView, getAutoApproveCoordinatorSpawns } from './settings.js'
@@ -18,6 +19,7 @@ import { hasActiveKey, requireApproval, approvalKeyIdOfDevice, refuse, ApprovalR
 import { securityLogFor, boxTarget, convoTarget } from './security-log.js'
 import { agentJournalFrame } from './hub.js'
 import { readerOf, shapeEvent, liveShaper } from './integration-text.js'
+import { isIntegrationSystem } from './integrations.js'
 import { answerSpawnAsk } from './consent-answer.js'
 import { resolveAskCause } from './ask-cause.js'
 import { expireContactAsks } from './contacts.js'
@@ -373,9 +375,12 @@ export function attachWs({
     if (frozen) closeFrozenSocket(ws, lock)
     else closeLockedSocket(ws, lock)
   }
+  // A device adopted as an integration (src/integration-manage.js) while a
+  // socket of its was open is no longer alive here: integrations are
+  // HTTP-only, so that socket closes like a revoked one's.
   const deviceAlive = (id) => {
     const row = deviceRowStmt.get(id)
-    return !!row && touchDevice(db, row, { now: clientIdleClock(), clientIdleMs })
+    return !!row && row.kind !== 'integration' && touchDevice(db, row, { now: clientIdleClock(), clientIdleMs })
   }
   const interval = setInterval(() => {
     const now = Date.now()
@@ -594,6 +599,13 @@ export function attachWs({
             ws.close()
             return
           }
+          // Integrations are HTTP-only (src/integration-http.js): a token of
+          // one in hello is refused and the socket closed.
+          if (who.kind === 'integration') {
+            ws.send(JSON.stringify({ kind: 'control', op: 'error', code: 'integration_route_forbidden', ref: 'hello' }))
+            ws.close()
+            return
+          }
           // A client of a panic-locked account (src/panic.js): the auth
           // error's shape with account_locked and since, the usual close,
           // and the device is signed out, or, frozen (an approval key
@@ -790,7 +802,7 @@ export function attachWs({
                 // isClientOnlyEvent's docstring in journal.js. This is the
                 // replay-path half of that guarantee; fanOut below is the
                 // live half.
-                if (who.kind === 'agent' && isClientOnlyEvent(e.type, e.payload)) continue
+                if (who.kind === 'agent' && isClientOnlyEvent(e.type, e.payload, e.sender)) continue
                 // History does not say which device sent it: a user's event
                 // replays to an agent with approval_key_id null.
                 if (reader) {
@@ -865,6 +877,18 @@ export function attachWs({
           }
           hub.register(conn)
           conn.registered = true
+          // A Coordinator box whose hello declared integration_framing (its
+          // features were stored above) is a live owner: the integration
+          // items waiting for one move to it now, and their held markers
+          // reach this socket live, after its replay
+          // (src/integration-owner.js).
+          if (who.kind === 'agent') {
+            try {
+              deliverReleased({ db, hub, waker }, coordinatorBoxSaidHello(db, who.userId, who.deviceId))
+            } catch (err) {
+              console.error('ws: releasing pending integration items failed', err)
+            }
+          }
           // A lock set or cleared while the replay above yielded reached
           // registered sockets only: tell this one now.
           if (who.kind === 'agent') {
@@ -1070,7 +1094,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
     // is deliberately NOT the same as the null "legacy broadcast" case
     // below: broadcastJournal treats null as "no agent filtering at all"
     // and an empty Set as "every agent kind connection is excluded".
-    const targets = isClientOnlyEvent(frame.type, frame.payload) ? new Set() : agentTargetsFor(db, frame.convo_id)
+    const targets = isClientOnlyEvent(frame.type, frame.payload, frame.sender) ? new Set() : agentTargetsFor(db, frame.convo_id)
     // Live frames carry the producing connection's device id: device names
     // have no unique constraint, so a bridge in a shared room can't reliably
     // tell its own echoes apart by sender name alone. Deliberately LIVE-only
@@ -1281,6 +1305,11 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         }
         // Read-only sub-chat guard (see isReadOnlyChild above).
         if (isReadOnlyChild(msg.convo_id)) return fail('forbidden', 'sub-chat is read-only')
+        // An integration's feed (src/integrations.js) is read-only for
+        // everyone: a message typed there would reach no one.
+        if (isIntegrationSystem(db.prepare('SELECT system FROM conversations WHERE id=? AND owner_user_id=?').get(msg.convo_id, conn.userId)?.system)) {
+          return fail('feed_read_only', 'an integration feed is read-only')
+        }
         // Files do not cross to another person (phase 2): refused up front
         // rather than landing on one side only.
         if (type !== 'text' && personLinked(msg.convo_id)) return fail('bad_request', 'files and images do not cross to another person')
