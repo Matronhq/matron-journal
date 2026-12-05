@@ -202,7 +202,9 @@ test('a held reply\'s transcript sends no marker until the reply is released', a
   // Released: a later transcript follows the reply to its new owner.
   assert.equal((await w.point('coord')).status, 200)
   const after = w.db.prepare('SELECT MAX(seq) AS s FROM events').get().s
-  emitTranscriptionMarker(ctx, { ...settled, item: w.row(q.id) })
+  // The job read the item before the release moved it: the stale copy
+  // still names the old conversation, and the marker must not go there.
+  emitTranscriptionMarker(ctx, settled)
   const ev = w.db.prepare('SELECT * FROM events WHERE seq > ? AND type=\'item\'').all(after)
   assert.equal(ev.length, 1)
   assert.equal(ev[0].convo_id, 'coord')
