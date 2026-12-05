@@ -3377,6 +3377,28 @@ function addIntegrationsLocked(db) {
   const writeCols = db.prepare('PRAGMA table_info(integration_writes)').all()
   if (!writeCols.some((c) => c.name === 'body_hash')) db.exec('ALTER TABLE integration_writes ADD COLUMN body_hash TEXT')
   if (!writeCols.some((c) => c.name === 'answer')) db.exec('ALTER TABLE integration_writes ADD COLUMN answer TEXT')
+  // A removed integration keeps its row, with no slug and the time it was
+  // removed, so the apps can still list it and show its change history.
+  if (!db.prepare('PRAGMA table_info(integrations)').all().some((c) => c.name === 'removed_at')) db.exec('ALTER TABLE integrations ADD COLUMN removed_at INTEGER')
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_integration_writes_idem ON integration_writes(integration_device_id, idem_key)
     WHERE result = 'ok' AND idem_key IS NOT NULL`)
+  // The idempotency keys themselves outlive the request audit: the audit
+  // is pruned at 90 days, a key is honoured for a year (src/retention.js),
+  // so they are kept apart. Filled once from the audit when first made.
+  const hadIdem = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='integration_idem'").get()
+  db.exec(`CREATE TABLE IF NOT EXISTS integration_idem(
+      integration_device_id  INTEGER NOT NULL,
+      idem_key               TEXT NOT NULL,
+      ts                     INTEGER NOT NULL,
+      body_hash              TEXT,
+      http_status            INTEGER NOT NULL,
+      answer                 TEXT,
+      PRIMARY KEY(integration_device_id, idem_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_integration_idem_ts ON integration_idem(ts);`)
+  if (!hadIdem) {
+    db.exec(`INSERT OR IGNORE INTO integration_idem(integration_device_id, idem_key, ts, body_hash, http_status, answer)
+      SELECT integration_device_id, idem_key, ts, body_hash, http_status, answer FROM integration_writes
+      WHERE result = 'ok' AND idem_key IS NOT NULL`)
+  }
 }

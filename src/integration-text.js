@@ -76,7 +76,7 @@ function sourceFor(reader, deviceId) {
   if (!Number.isInteger(deviceId) || deviceId <= 0) return null
   if (!reader.sources.has(deviceId)) {
     const row = reader.db.prepare(`SELECT d.kind, d.name, i.slug, i.display_name FROM devices d
-      LEFT JOIN integrations i ON i.device_id = d.id WHERE d.id=?`).get(deviceId)
+      LEFT JOIN integrations i ON i.device_id = d.id AND i.removed_at IS NULL WHERE d.id=?`).get(deviceId)
     let source = null
     if (row?.kind === 'integration') {
       source = row.display_name == null
@@ -462,9 +462,19 @@ export const feedSieveSql = (reader, alias = 'i') => (isAgentReader(reader) ? `A
 // writer put there is dropped first. Mutates `payload` (a marker payload the
 // journal just built) and returns it. journal.js append() calls it for every
 // `item` event, so every marker builder is covered.
+//
+// An integration root: the marker of the user's reply or tap on an item an
+// integration filed (action 'commented', the comment the user's). A turn
+// that begins on it began on integration text, which the lineage verifier
+// can tell from `integration_root: true` without looking the item up; a tap
+// also carries `tap: true` (the bridge words it as a button the user
+// tapped, never as their own words). Both derived from the stored rows
+// (filed_by_device_id, the comment's author and meta), like the tags.
 export function tagItemMarker(db, payload) {
   if (!payload || typeof payload !== 'object') return payload
   delete payload.source
+  delete payload.integration_root
+  delete payload.tap
   const reader = { db, sources: new Map() }
   const row = typeof payload.item_id === 'string'
     ? db.prepare('SELECT filed_by_device_id FROM items WHERE id=?').get(payload.item_id)
@@ -475,10 +485,16 @@ export function tagItemMarker(db, payload) {
   if (c && typeof c === 'object') {
     const { source: _s, ...rest } = c
     const cRow = typeof c.id === 'string'
-      ? db.prepare('SELECT source_device_id FROM item_comments WHERE id=? AND item_id=?').get(c.id, payload.item_id)
+      ? db.prepare('SELECT source_device_id, author, meta FROM item_comments WHERE id=? AND item_id=?').get(c.id, payload.item_id)
       : null
     const cSource = sourceFor(reader, cRow?.source_device_id)
     payload.comment = cSource ? { ...rest, source: cSource } : rest
+    if (itemSource && payload.action === 'commented' && cRow?.author === 'user') {
+      payload.integration_root = true
+      let meta = null
+      try { meta = cRow.meta == null ? null : JSON.parse(cRow.meta) } catch { /* no tap without a readable meta */ }
+      if (typeof meta?.action === 'string') payload.tap = true
+    }
   }
   return payload
 }
