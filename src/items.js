@@ -873,12 +873,14 @@ export function withImageDims(db, attachments) {
 }
 
 // `approval` is a signed tap's {statement, signature}, stored as received.
-export function insertComment(db, { itemId, userId, author, deviceId, convoId = null, kind, body, attachments, meta, actions = [], multiSelect = false, stepUp = false, subject = null, approval = null, idemKey, now }) {
+// `sourceDeviceId`: the integration whose text the comment carries (a tap
+// on its label); null for everyone else.
+export function insertComment(db, { itemId, userId, author, deviceId, convoId = null, kind, body, attachments, meta, actions = [], multiSelect = false, stepUp = false, subject = null, approval = null, idemKey, sourceDeviceId = null, now }) {
   attachments = withImageDims(db, attachments)
   const id = newId('ic')
-  db.prepare(`INSERT INTO item_comments(id,item_id,user_id,author,device_id,convo_id,kind,body,attachments,meta,idem_key,created_at,actions,step_up,subject,approval,multi_select)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(id, itemId, userId, author, deviceId, author === 'agent' ? convoId : null, kind, body, JSON.stringify(attachments ?? []), meta == null ? null : JSON.stringify(meta), idemKey, now, JSON.stringify(actions ?? []), stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, approval == null ? null : JSON.stringify({ statement: approval.statement, signature: approval.signature }), multiSelect && actions?.length ? 1 : 0)
+  db.prepare(`INSERT INTO item_comments(id,item_id,user_id,author,device_id,convo_id,kind,body,attachments,meta,idem_key,created_at,actions,step_up,subject,approval,multi_select,source_device_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, itemId, userId, author, deviceId, author === 'agent' ? convoId : null, kind, body, JSON.stringify(attachments ?? []), meta == null ? null : JSON.stringify(meta), idemKey, now, JSON.stringify(actions ?? []), stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, approval == null ? null : JSON.stringify({ statement: approval.statement, signature: approval.signature }), multiSelect && actions?.length ? 1 : 0, sourceDeviceId)
   return commentById(db, id)
 }
 
@@ -951,7 +953,7 @@ export function addComment(db, { userId, itemId, author, deviceId, convoId = nul
     if (replyTo != null) {
       // No tap without a label: a bare reply_to is not a thing in v1.
       if (action == null && selected == null) throw new Error('unknown_action')
-      asked = db.prepare("SELECT id, actions, body, step_up, subject, multi_select FROM item_comments WHERE id=? AND item_id=? AND kind='comment'").get(replyTo, itemId)
+      asked = db.prepare("SELECT id, actions, body, step_up, subject, multi_select, source_device_id FROM item_comments WHERE id=? AND item_id=? AND kind='comment'").get(replyTo, itemId)
       if (!asked) throw new Error('unknown_action')
     }
     const answered = asked ?? row
@@ -981,9 +983,19 @@ export function addComment(db, { userId, itemId, author, deviceId, convoId = nul
       if (original) meta = { ...(meta ?? {}), replaces: original.id }
     }
     const approval = approve && action != null ? approve({ row, asked }) : null
+    // A tap copies a label someone else wrote: the asking comment's, or the
+    // item's own. When that someone is an integration, the tap comment
+    // carries its text and names it as its source (integration-text.js).
+    // The item's labels count as its filer's even after an edit: it fails
+    // closed.
+    let sourceDeviceId = null
+    if (author === 'user' && action != null) {
+      const writer = asked ? asked.source_device_id : row.filed_by_device_id
+      if (writer != null && db.prepare("SELECT 1 FROM devices WHERE id=? AND kind='integration'").get(writer)) sourceDeviceId = writer
+    }
     let comment
     try {
-      comment = insertComment(db, { itemId, userId, author, deviceId, convoId, kind: 'comment', body, attachments, meta, actions, multiSelect, stepUp, subject, approval, idemKey, now })
+      comment = insertComment(db, { itemId, userId, author, deviceId, convoId, kind: 'comment', body, attachments, meta, actions, multiSelect, stepUp, subject, approval, idemKey, sourceDeviceId, now })
     } catch (err) {
       if (idemKey && err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new Error('idem_key_conflict')
       throw err
