@@ -230,7 +230,11 @@ function adoptDeviceCodexWeeks(db, { userId, deviceId, accountKey, lines, asOf }
       for (const smp of samples) {
         db.prepare(
           `INSERT INTO usage_samples(user_id, account_key, line_id, hour, percent, reset_at) VALUES (?,?,?,?,?,?)
-           ON CONFLICT(user_id, account_key, line_id, hour) DO UPDATE SET percent = MAX(percent, excluded.percent)`
+           ON CONFLICT(user_id, account_key, line_id, hour) DO UPDATE SET
+             percent = CASE WHEN excluded.reset_at > reset_at THEN excluded.percent
+                            WHEN excluded.reset_at < reset_at THEN percent
+                            ELSE MAX(percent, excluded.percent) END,
+             reset_at = MAX(reset_at, excluded.reset_at)`
         ).run(userId, accountKey, l.id, smp.hour, smp.percent, smp.reset_at)
       }
       db.prepare('DELETE FROM usage_samples WHERE user_id=? AND account_key=? AND line_id=? AND reset_at=?').run(userId, deviceKey, l.id, o.reset_at)
@@ -299,7 +303,12 @@ export function readUsageHistory(db, userId, { weeks = WEEKS_DEFAULT, now = Date
     const ca = st?.codex_account
     if (typeof ca?.id !== 'string' || (excludePrivate && isPrivate(id))) continue
     const key = ca.id.toLowerCase()
-    if (!codexLogins.has(key)) codexLogins.set(key, { ...(ca.email ? { email: ca.email.toLowerCase() } : {}), ...(ca.plan ? { plan: ca.plan } : {}) })
+    // Boxes on one account may each know a different part of it: fill what
+    // is missing, never overwrite what an earlier box gave.
+    const seen = codexLogins.get(key) || {}
+    const email = seen.email || (ca.email ? ca.email.toLowerCase() : null)
+    const plan = seen.plan || ca.plan || null
+    codexLogins.set(key, { ...(email ? { email } : {}), ...(plan ? { plan } : {}) })
   }
   const accounts = new Map()
   for (const r of rows) {

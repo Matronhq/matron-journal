@@ -403,3 +403,31 @@ test("a box whose Codex account read has gone stale files its sessions' frames u
   const finished = out.accounts.flatMap((x) => x.meters.flatMap((m) => m.windows.map((w) => [x.key, w.percent, w.peak, w.first_at])))
   assert.deepEqual(finished, [['codex:account:acct-1', 70, 70, R0 - 2 * D]])
 })
+
+test("adopting a box's samples keeps the newer reset window's reading when an hour straddles a reset", async () => {
+  const { db, alice, a } = await setup()
+  const h = R0 - H
+  // The account already has this hour from the old window (90%); the box's
+  // sample for the same hour is from the new window (5%).
+  db.prepare('INSERT INTO usage_samples(user_id, account_key, line_id, hour, percent, reset_at) VALUES (?,?,?,?,?,?)')
+    .run(alice.id, 'codex:account:acct-1', 'codex:codex:secondary', h, 90, R0)
+  const at = h + 40 * 60000
+  recordSessionUsage(db, { userId: alice.id, deviceId: a.deviceId, now: at, status: { limits: { as_of: at, lines: [codexWeek(5, R0 + W)] } } })
+  recordBoxUsage(db, { userId: alice.id, deviceId: a.deviceId, now: R0 + D, status: {
+    limits: { as_of: R0 + D, codex: { as_of: R0 + D }, lines: [codexWeek(8, R0 + W)] }, codex_account: { id: 'acct-1' } } })
+  const row = db.prepare('SELECT percent, reset_at FROM usage_samples WHERE user_id=? AND account_key=? AND hour=?').get(alice.id, 'codex:account:acct-1', h)
+  assert.deepEqual(row, { percent: 5, reset_at: R0 + W })
+})
+
+test("a Codex account's login fills in from whichever box knows its email and plan", async () => {
+  const { db, alice, a, b } = await setup()
+  const mk = (ca) => ({ limits: { as_of: R0 - H, codex: { as_of: R0 - H }, lines: [codexWeek(10, R0)] }, codex_account: ca })
+  const sa = mk({ id: 'acct-1' })
+  const sb = mk({ id: 'acct-1', email: 'Carol@Example.com', plan: 'pro' })
+  upsertDeviceStatus(db, { userId: alice.id, deviceId: a.deviceId, status: sa, reportedAt: R0 - H })
+  upsertDeviceStatus(db, { userId: alice.id, deviceId: b.deviceId, status: sb, reportedAt: R0 - H })
+  recordBoxUsage(db, { userId: alice.id, deviceId: a.deviceId, now: R0 - H, status: sa })
+  const acct = readUsageHistory(db, alice.id, { now: R0 + H }).accounts[0]
+  assert.equal(acct.email, 'carol@example.com')
+  assert.equal(acct.plan, 'pro')
+})
