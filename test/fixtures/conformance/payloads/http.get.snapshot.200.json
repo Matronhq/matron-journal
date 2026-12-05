@@ -38,6 +38,7 @@
             "agent_kind": null,
             "kind": "channel",
             "mission_id": null,
+            "mission_num": null,
             "mission_count": 0,
             "created_at": 1700000000000,
             "last_ts": 1
@@ -59,6 +60,7 @@
             "agent_kind": null,
             "kind": "channel",
             "mission_id": null,
+            "mission_num": null,
             "mission_count": 0,
             "created_at": 1700000000000,
             "last_ts": 1
@@ -91,6 +93,7 @@
             "agent_kind": null,
             "kind": "channel",
             "mission_id": null,
+            "mission_num": null,
             "mission_count": 0,
             "created_at": 1700000000000,
             "last_ts": 1
@@ -112,6 +115,7 @@
             "agent_kind": null,
             "kind": "channel",
             "mission_id": null,
+            "mission_num": null,
             "mission_count": 0,
             "created_at": 1700000000000,
             "last_ts": 1
@@ -144,6 +148,7 @@
             "agent_kind": null,
             "kind": "channel",
             "mission_id": null,
+            "mission_num": null,
             "mission_count": 0,
             "created_at": 1700000000000,
             "last_ts": 1
@@ -182,6 +187,7 @@
             "agent_kind": null,
             "kind": "channel",
             "mission_id": null,
+            "mission_num": null,
             "mission_count": 0,
             "created_at": 1700000000000,
             "last_ts": null
@@ -220,6 +226,7 @@
             "agent_kind": null,
             "kind": "channel",
             "mission_id": null,
+            "mission_num": null,
             "mission_count": 0,
             "created_at": 1700000000000,
             "last_ts": 1
@@ -258,6 +265,7 @@
             "agent_kind": null,
             "kind": "channel",
             "mission_id": null,
+            "mission_num": null,
             "mission_count": 0,
             "created_at": 1700000000000,
             "last_ts": 1

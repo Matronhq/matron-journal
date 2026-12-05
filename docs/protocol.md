@@ -63,11 +63,15 @@ the machine-checkable version of this page.
   when the room's sessions are unknown (a pre-3.5 invite that named none)
   or nobody is joined (pending or dissolved); present on exactly the rows that carry `participants`.
   Every row also carries `mission_id` — the conversation's **current**
-  mission, or `null` — and `mission_count`, the number of missions it was
-  ever linked to (active and ended; the header's "+n" is `mission_count − 1`).
-  For an ordinary agent both are sieved: a private-origin mission reads as
-  `mission_id: null` and is not counted (see *Missions & milestones →
-  Visibility*).
+  mission, or `null` — its number `mission_num` (the same number `/roster`
+  sends, so a client can link to it), and `mission_count`, the number of
+  missions it was ever linked to (active and ended; the header's "+n" is `mission_count − 1`).
+  For an ordinary agent all three are sieved: a private-origin mission reads as
+  `mission_id: null` and `mission_num: null` and is not counted (see
+  *Missions & milestones → Visibility*). `/snapshot` is the source for
+  `mission_num`; a client keeps it current from the `mission` marker the
+  journal already appends on join, leave and switch (it carries `mission_id`
+  and `num`). A mission retitle (`convo_meta`) does not carry it.
   Every row also carries `auto_title` — the title the bridge last sent,
   which `title` replaces with the mission's name while the session is on a
   mission (see *Mission-named conversations*); `null` on the journal's own
