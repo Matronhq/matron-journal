@@ -24,6 +24,7 @@ import { filteredAgent, privateOwnedConvo, markerTitleAllowed } from './privacy.
 import { getCoordinatorConvoId } from './coordinator.js'
 import { canReadConvo } from './visibility.js'
 import { handleContributedMilestone, handleContributorMissionPatch } from './contribute-http.js'
+import { readerOf, shapeItems } from './integration-text.js'
 
 const STATES = ['open', 'closed']
 
@@ -34,6 +35,11 @@ const badFields = (res, v) => {
   json(res, 400, { error: 'bad_request', detail: v.detail })
   return true
 }
+
+// A mission read's open items through the integration text choke point.
+// `itemUserId`: the mission's owner when it is not the caller (a shared,
+// granted or federated mission).
+const shapeDetail = (db, who, detail, itemUserId = null) => ({ ...detail, items: shapeItems(readerOf(db, who, { itemUserId }), detail.items) })
 
 export const byOf = (who) => (who.kind === 'agent' ? 'agent' : 'user')
 
@@ -192,14 +198,14 @@ function handleList(ctx, res, url, who) {
     // Two ways a mission is shared with the caller: the org rule and a
     // grant (visibility.js). A mission readable both ways is listed once,
     // through the org rule, whose view is the wider one.
-    const org = listSharedMissions(db, who.userId)
+    const org = listSharedMissions(db, who.userId, { reader: readerOf(db, who) })
     const seen = new Set(org.map((m) => m.id))
     // Then the copies of missions shared from other journals
     // (src/federation-replica.js).
-    json(res, 200, { missions: [...org, ...listGrantedMissions(db, who.userId).filter((m) => !seen.has(m.id)), ...listReplicaMissions(db, who.userId)] })
+    json(res, 200, { missions: [...org, ...listGrantedMissions(db, who.userId, { reader: readerOf(db, who) }).filter((m) => !seen.has(m.id)), ...listReplicaMissions(db, who.userId)] })
     return true
   }
-  json(res, 200, { missions: listMissions(db, who.userId, { state, since, excludePrivateOwned: filteredAgent(db, who) }) })
+  json(res, 200, { missions: listMissions(db, who.userId, { state, since, excludePrivateOwned: filteredAgent(db, who), reader: readerOf(db, who) }) })
   return true
 }
 
@@ -364,6 +370,8 @@ export function refusedCloser(res, closer) {
   return false
 }
 
+const HIDDEN_BLOCKERS = 'open items an integration filed, waiting on the user in its feed; the user closes or moves them'
+
 async function handleClose(ctx, req, res, who, mission) {
   const { db } = ctx
   const body = await readBody(req)
@@ -376,7 +384,15 @@ async function handleClose(ctx, req, res, who, mission) {
     out = closeMission(db, { userId: who.userId, missionId: mission.id, by: byOf(who), summary: body.summary, closedConvoId: closer.convoId, excludePrivateOwned: filteredAgent(db, who) })
   } catch (err) {
     if (err.message === 'closed') return conflict(res, { blocked_by: 'closed' })
-    if (err.message === 'user_items' || err.message === 'agent_items') return conflict(res, { blocked_by: err.message, items: err.items })
+    if (err.message === 'user_items' || err.message === 'agent_items') {
+      // An item an integration filed that still waits in its feed blocks
+      // the close too (it is the user's, and must not be left open on a
+      // closed mission), but an agent may not see it: the 409 counts it
+      // instead, so the answer is never an empty list with no reason.
+      const items = shapeItems(readerOf(db, who), err.rows)
+      const hidden = who.kind === 'client' ? 0 : err.rows.length - items.length
+      return conflict(res, { blocked_by: err.message, items, ...(hidden > 0 && { hidden_items: hidden, detail: HIDDEN_BLOCKERS }) })
+    }
     // TOCTOU: the mission existed at visibleMission a moment ago.
     if (err.message === 'no_mission') return notFound(res)
     throw err
@@ -513,7 +529,7 @@ export async function handleMissionsRoute(ctx, req, res, url, who) {
     if (!convo || convo.owner_user_id !== who.userId) return notFound(res)
     const excludePrivateOwned = filteredAgent(db, who)
     if (excludePrivateOwned && privateOwnedConvo(db, convoId)) return notFound(res)
-    json(res, 200, { missions: conversationMissions(db, who.userId, convoId, { excludePrivateOwned }) })
+    json(res, 200, { missions: conversationMissions(db, who.userId, convoId, { excludePrivateOwned, reader: readerOf(db, who) }) })
     return true
   }
   if (path === '/milestones') {
@@ -541,13 +557,13 @@ export async function handleMissionsRoute(ctx, req, res, url, who) {
   const sub = m[2] || null
   const mission = visibleMission(db, who, idOrNum)
   if (!mission) {
-    const shared = getSharedMission(db, who.userId, idOrNum)
-    const granted = shared ? null : getGrantedMission(db, who.userId, idOrNum)
+    const shared = getSharedMission(db, who.userId, idOrNum, { reader: readerOf(db, who) })
+    const granted = shared ? null : getGrantedMission(db, who.userId, idOrNum, { reader: readerOf(db, who) })
     if (!shared && !granted) {
       // A copy of a mission shared from another journal: read-only.
       const replica = getReplicaMission(db, who.userId, idOrNum)
       if (!replica) return notFound(res)
-      if (!sub && req.method === 'GET') { json(res, 200, replicaMissionDetail(db, replica)); return true }
+      if (!sub && req.method === 'GET') { json(res, 200, shapeDetail(db, who, replicaMissionDetail(db, replica), 0)); return true }
       // A contributor sets its status through the owner's journal.
       if (!sub && req.method === 'PATCH' && ctx.federationContribute) return ctx.federationContribute.routes.handleMissionPatch(res, who, await readBody(req), replica)
       json(res, 403, { error: 'forbidden' })
@@ -555,8 +571,8 @@ export async function handleMissionsRoute(ctx, req, res, url, who) {
     }
     if (!sub && req.method === 'GET') {
       json(res, 200, shared
-        ? sharedMissionDetail(db, who.userId, shared, { subchats: url.searchParams.get('subchats') === '1' })
-        : grantedMissionDetail(db, granted))
+        ? shapeDetail(db, who, sharedMissionDetail(db, who.userId, shared, { subchats: url.searchParams.get('subchats') === '1', reader: readerOf(db, who) }), shared.owner?.user_id ?? 0)
+        : shapeDetail(db, who, grantedMissionDetail(db, granted), granted.owner?.user_id ?? 0))
       return true
     }
     // A contributor sets the status, and nothing else (contribute-http.js);
@@ -580,9 +596,10 @@ export async function handleMissionsRoute(ctx, req, res, url, who) {
         excludePrivateOwned: filteredAgent(db, who),
         subchats: url.searchParams.get('subchats') === '1',
         history: url.searchParams.get('history') === '1',
+        reader: readerOf(db, who),
       })
       if (!detail) return notFound(res)
-      json(res, 200, detail); return true
+      json(res, 200, shapeDetail(db, who, detail)); return true
     }
     if (req.method === 'PATCH') return handlePatch(ctx, req, res, who, mission)
     return false

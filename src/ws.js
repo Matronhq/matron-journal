@@ -17,6 +17,7 @@ import { isProtectedDevice, consentSubject } from './consent-subject.js'
 import { hasActiveKey, requireApproval, approvalKeyIdOfDevice, refuse, ApprovalRefused } from './approval-keys.js'
 import { securityLogFor, boxTarget, convoTarget } from './security-log.js'
 import { agentJournalFrame } from './hub.js'
+import { readerOf, shapeEvent, liveShaper } from './integration-text.js'
 import { answerSpawnAsk } from './consent-answer.js'
 import { resolveAskCause } from './ask-cause.js'
 import { expireContactAsks } from './contacts.js'
@@ -776,6 +777,12 @@ export function attachWs({
               const batch = scoped
                 ? scopedEventsAfter(db, who.userId, cursor, conn.coordinatorConvoId, 500)
                 : eventsAfter(db, who.userId, cursor, 500)
+              // Integration text reaches this device as its features are
+              // now: they were stored above, before any replay, so a hello
+              // that dropped integration_framing replays withheld text. A
+              // reader per batch: its memo of item owners must not outlive
+              // the yield below, where an item can move off its feed.
+              const reader = who.kind === 'agent' ? readerOf(db, who) : null
               for (const e of batch) {
                 if (decisionCache && !replaysTo(e.convo_id)) continue
                 // Client-only events (the agent-chat approval card) never
@@ -786,7 +793,10 @@ export function attachWs({
                 if (who.kind === 'agent' && isClientOnlyEvent(e.type, e.payload)) continue
                 // History does not say which device sent it: a user's event
                 // replays to an agent with approval_key_id null.
-                ws.send(JSON.stringify(who.kind === 'agent' ? agentJournalFrame(journalFrame(e)) : journalFrame(e)))
+                if (reader) {
+                  const shaped = shapeEvent(reader, journalFrame(e))
+                  if (shaped != null) ws.send(JSON.stringify(agentJournalFrame(shaped)))
+                } else ws.send(JSON.stringify(journalFrame(e)))
               }
               if (batch.length < 500) break
               cursor = batch[batch.length - 1].seq
@@ -1071,7 +1081,9 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
     // A user's event reaches an agent stamped with the approval key of the
     // client device that sent it (hub.js agentJournalFrame).
     const keyIdOf = conn.kind === 'client' ? () => approvalKeyIdOfDevice(db, conn.userId, conn.deviceId) : null
-    hub.broadcastJournal(conn.userId, frame, targets, keyIdOf)
+    // A text naming an integration's item (an `item_id` with fallback_for)
+    // is shaped per receiving agent device like the journal's own markers.
+    hub.broadcastJournal(conn.userId, frame, targets, keyIdOf, liveShaper(db, frame))
     try {
       pushPipeline.onAppend(conn.userId, frame, conn.deviceId, pushHint)
     } catch (err) {

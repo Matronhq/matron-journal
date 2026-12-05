@@ -10,6 +10,7 @@ import { presentWithdrawn } from './withdrawn-comments.js'
 import { listReplicaItems } from './federation-replica.js'
 import { validSubject } from './approvals.js'
 import { hasActiveKey } from './approval-keys.js'
+import { INTEGRATION_META, readerOf, shapeItem, shapeComments, feedSieveSql } from './integration-text.js'
 
 export const ITEM_KINDS = ['task', 'question', 'decision', 'notice']
 // A notice (mission: For you) is something the user needs to read but not
@@ -218,6 +219,9 @@ export function rowToItem(row) {
     // on the wire — least of all to the owner.
     contributor_user_id: _contributorUserId, contributor_convo_id: _contributorConvoId, contributor_grant_id: _contributorGrantId,
     contributor_name: contributorName, contributor_via: contributorVia,
+    // Internal: the item's `source` is derived from the filer
+    // (integration-text.js), which reads it from INTEGRATION_META.
+    filed_by_device_id: filedBy, pending_owner: _pendingOwner,
     ...rest
   } = row
   const out = {
@@ -243,6 +247,8 @@ export function rowToItem(row) {
   if ('has_image' in out) out.has_image = !!out.has_image
   // Only a decorated row knows its owning conversation's state.
   if ('owner_session_state' in row) out.working = itemWorking({ sessionState, turnStartedAt, turnEndedAt, turnRequestedAt })
+  // Only a row that selected the filer can be shaped; shapeItem refuses any other.
+  if ('filed_by_device_id' in row) out[INTEGRATION_META] = { filedBy: filedBy ?? null, userId: rest.user_id ?? null }
   return out
 }
 
@@ -318,7 +324,7 @@ export function requestTurn(db, itemId, now = Date.now()) {
 // reader may not learn them (hidePrivateAuthors, listSharedComments).
 export function rowToComment(row) {
   if (!row) return null
-  const { attachments, meta, actions, idem_key: _idemKey, user_id: _userId, withdrawn_at: withdrawnAt, step_up: stepUp, subject, approval, ...rest } = row
+  const { attachments, meta, actions, idem_key: _idemKey, user_id: commentUserId, withdrawn_at: withdrawnAt, step_up: stepUp, subject, approval, source_device_id: sourceDevice, ...rest } = row
   const agent = rest.author === 'agent'
   rest.device_name = agent ? rest.device_name ?? null : null
   rest.convo_id = agent ? rest.convo_id ?? null : null
@@ -347,6 +353,9 @@ export function rowToComment(row) {
     multi_select: !!rest.multi_select, chosen_actions: chosenActionsOf(rest),
     step_up: !!stepUp, subject: subject == null ? null : parseJson(subject, null),
     approval: approval == null ? null : parseJson(approval, null),
+    // Whose text the comment carries, for integration-text.js; never on the
+    // wire. Only a row that selected it can be shaped.
+    ...('source_device_id' in row && { [INTEGRATION_META]: { sourceDevice: sourceDevice ?? null, userId: commentUserId ?? null } }),
   }
 }
 
@@ -471,10 +480,13 @@ export function createItem(db, {
     const missionId = db.prepare('SELECT mission_id FROM conversations WHERE id=?').get(originConvoId)?.mission_id ?? null
     try {
       db.prepare(`INSERT INTO items(id,user_id,num,kind,state,resolution,awaiting,rank,title,body,labels,links,supersedes,
-        origin_convo_id,origin_device_id,created_by,idem_key,created_at,updated_at,mission_id,consent,actions,private,step_up,subject,multi_select)
-        VALUES(?,?,?,?,'open',NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        origin_convo_id,origin_device_id,created_by,idem_key,created_at,updated_at,mission_id,consent,actions,private,step_up,subject,multi_select,filed_by_device_id)
+        VALUES(?,?,?,?,'open',NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, userId, num, kind, aw, rank, title, body, JSON.stringify(labels), JSON.stringify(links), supersedes,
-          originConvoId, originDeviceId, createdBy, idemKey, now, now, missionId, consent, JSON.stringify(actions), isPrivate ? 1 : 0, stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, multiSelect ? 1 : 0)
+          originConvoId, originDeviceId, createdBy, idemKey, now, now, missionId, consent, JSON.stringify(actions), isPrivate ? 1 : 0, stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, multiSelect ? 1 : 0,
+          // The filing device: it stays when a handover moves the owner.
+          // Device 0 (the journal's own items) is no device.
+          originDeviceId || null)
     } catch (err) {
       // A racing writer on another connection committed the same
       // (user_id, idem_key) between our lookup above and this INSERT. That
@@ -533,12 +545,11 @@ const DONE_VIEW = `(i.state = 'closed' OR (i.created_by = 'agent' AND i.awaiting
 // closed tops the list, however long its agent takes to close it.
 const ACTED_AT = `COALESCE(${LAST_USER_INPUT}, i.closed_at, i.updated_at)`
 
-// The device that filed item `i`: the writer of its first post. A handover
-// (src/item-handover.js) moves origin_device_id to the new owner and keeps
-// the filing conversation in filed_convo_id, so a handed-over item is named
-// by the box that hosts that conversation.
-const FILER_DEVICE = `CASE WHEN i.filed_convo_id IS NULL THEN i.origin_device_id
-    ELSE (SELECT fc.agent_device_id FROM conversations fc WHERE fc.id = i.filed_convo_id AND fc.owner_user_id = i.user_id) END`
+// The device that filed item `i`: the writer of its first post, kept in
+// filed_by_device_id when the item is filed (db.js addIntegrations backfills
+// older items). A handover (src/item-handover.js) moves origin_device_id to
+// the new owner and leaves it alone.
+const FILER_DEVICE = 'i.filed_by_device_id'
 
 const DECORATE = `${WORKING_DECORATE},
   -- device_name: the box whose session filed an agent's item, as a comment's
@@ -643,7 +654,7 @@ const decCursor = (s) => { try { const v = JSON.parse(Buffer.from(String(s), 'ba
 
 export function listItems(db, userId, {
   convoId = null, kind = null, state = null, awaiting = null, label = null, sort = 'rank', since = null,
-  limit = 100, cursor = null, excludePrivateOwned = false, excludeConsent = false,
+  limit = 100, cursor = null, excludePrivateOwned = false, excludeConsent = false, reader = null,
 } = {}) {
   // Default 100, max 500 (spec: listItems). Coerce first — an unclamped
   // string limit went straight into a SQL LIMIT via bind param concatenation
@@ -670,6 +681,10 @@ export function listItems(db, userId, {
       WHERE cv.id = i.origin_convo_id)`)
   }
   if (excludeConsent) where.push('i.consent IS NULL') // the user's alone (isConsentMirror)
+  // `reader`: the caller (integration-text.js). An item an agent may not
+  // see is left out here, before LIMIT and the cursor, so it never takes a
+  // page slot the shaper would then empty.
+  if (reader) where.push(`1 ${feedSieveSql(reader)}`)
   const cur = cursor ? decCursor(cursor) : null
   if (cursor && !cur) return { badCursor: true }
   if (sort === 'acted') {
@@ -737,7 +752,12 @@ const SHARED_OR_GRANTED_FROM = `FROM items i
   LEFT JOIN conversations cv ON cv.id = i.origin_convo_id
   JOIN users u ON u.id = i.user_id
   LEFT JOIN github_accounts ga ON ga.user_id = i.user_id`
-const ORG_SHARED = `(cv.id IS NOT NULL AND ${sharedConvoSql('cv')})`
+// An item an integration filed never reaches an org peer: the org rule
+// leaves it out, while a grant still shows it (integration-text.js
+// notIntegrationFiledSql, inlined: this runs at module load, before that
+// module is ready when it is the one imported first).
+const ORG_SHARED = `(cv.id IS NOT NULL AND ${sharedConvoSql('cv')}
+  AND NOT EXISTS (SELECT 1 FROM devices ifd WHERE ifd.id = i.filed_by_device_id AND ifd.kind = 'integration'))`
 
 // `org_shared` 0 = the row is readable through a grant alone: nothing that
 // names a conversation, a device or a repo crosses, and the action buttons
@@ -758,6 +778,9 @@ function rowToSharedItem(row) {
   // Whether the owner's session is busy is the owner's to see.
   delete item.working
   if (orgShared === 0) {
+    // The owner stays known to the integration text choke point, which
+    // leaves a feed-owned item out for an agent (and refuses its writes).
+    if (item[INTEGRATION_META]) item[INTEGRATION_META] = { ...item[INTEGRATION_META], ownerConvoId: item.origin_convo_id }
     Object.assign(item, {
       shared_via: 'grant', origin_convo_id: '', origin_device_id: 0, origin_convo_title: null, repo: null,
       actions: [], chosen_action: null, multi_select: false, chosen_actions: [],
@@ -787,11 +810,14 @@ export function listSharedComments(db, itemId) {
     .map((c) => presentWithdrawn({ ...c, device_name: null, convo_id: null, convo_title: null, step_up: false, subject: null, approval: null }))
 }
 
-export function listSharedItems(db, viewerUserId, { kind = null, state = null, awaiting = null, limit = 100, cursor = null } = {}) {
+// `reader`: the caller, as in listItems (a feed-owned item takes no page
+// slot an agent would get empty).
+export function listSharedItems(db, viewerUserId, { kind = null, state = null, awaiting = null, limit = 100, cursor = null, reader = null } = {}) {
   limit = Math.min(Math.max(Number(limit) || 100, 1), 500)
   // Owner-only items (`private`) stay out of every other person's read,
   // the org rule included.
   const where = [`(${ORG_SHARED} OR ${GRANTED_ITEM})`, 'i.consent IS NULL', 'i.private = 0']
+  if (reader) where.push(`1 ${feedSieveSql(reader)}`)
   const args = { viewer: viewerUserId }
   if (Array.isArray(kind)) { where.push(`i.kind IN (${kind.map((_, i) => `@kind${i}`).join(',')})`); kind.forEach((k, i) => { args[`kind${i}`] = k }) }
   else if (kind != null) { where.push('i.kind = @kind'); args.kind = kind }
@@ -822,7 +848,11 @@ export function grantedItemsExport(db, missionId, { limit = 5000, only = null } 
     WHERE i.mission_id = @m AND i.consent IS NULL AND i.private = 0 AND (@only IS NULL OR i.id = @only)
       AND NOT EXISTS (SELECT 1 FROM conversations pc JOIN private_devices pd ON pd.id = pc.agent_device_id WHERE pc.id = i.origin_convo_id)
     ORDER BY i.updated_at DESC, i.id DESC LIMIT @lim`).all({ m: missionId, lim: limit, only })
-  return rows.map((r) => ({ item: rowToSharedItem(r), comments: listGrantedComments(db, r.id) }))
+  // Integration text never leaves the journal: what an integration wrote
+  // crosses as a fixed placeholder, with no source and no device ids
+  // (integration-text.js, the federation reader).
+  const reader = readerOf(db, null, { as: 'federation' })
+  return rows.map((r) => ({ item: shapeItem(reader, rowToSharedItem(r)), comments: shapeComments(reader, listGrantedComments(db, r.id)) }))
 }
 
 export function getSharedItem(db, viewerUserId, itemId) {
@@ -850,12 +880,14 @@ export function withImageDims(db, attachments) {
 }
 
 // `approval` is a signed tap's {statement, signature}, stored as received.
-export function insertComment(db, { itemId, userId, author, deviceId, convoId = null, kind, body, attachments, meta, actions = [], multiSelect = false, stepUp = false, subject = null, approval = null, idemKey, now }) {
+// `sourceDeviceId`: the integration whose text the comment carries (a tap
+// on its label); null for everyone else.
+export function insertComment(db, { itemId, userId, author, deviceId, convoId = null, kind, body, attachments, meta, actions = [], multiSelect = false, stepUp = false, subject = null, approval = null, idemKey, sourceDeviceId = null, now }) {
   attachments = withImageDims(db, attachments)
   const id = newId('ic')
-  db.prepare(`INSERT INTO item_comments(id,item_id,user_id,author,device_id,convo_id,kind,body,attachments,meta,idem_key,created_at,actions,step_up,subject,approval,multi_select)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(id, itemId, userId, author, deviceId, author === 'agent' ? convoId : null, kind, body, JSON.stringify(attachments ?? []), meta == null ? null : JSON.stringify(meta), idemKey, now, JSON.stringify(actions ?? []), stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, approval == null ? null : JSON.stringify({ statement: approval.statement, signature: approval.signature }), multiSelect && actions?.length ? 1 : 0)
+  db.prepare(`INSERT INTO item_comments(id,item_id,user_id,author,device_id,convo_id,kind,body,attachments,meta,idem_key,created_at,actions,step_up,subject,approval,multi_select,source_device_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, itemId, userId, author, deviceId, author === 'agent' ? convoId : null, kind, body, JSON.stringify(attachments ?? []), meta == null ? null : JSON.stringify(meta), idemKey, now, JSON.stringify(actions ?? []), stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, approval == null ? null : JSON.stringify({ statement: approval.statement, signature: approval.signature }), multiSelect && actions?.length ? 1 : 0, sourceDeviceId)
   return commentById(db, id)
 }
 
@@ -928,7 +960,7 @@ export function addComment(db, { userId, itemId, author, deviceId, convoId = nul
     if (replyTo != null) {
       // No tap without a label: a bare reply_to is not a thing in v1.
       if (action == null && selected == null) throw new Error('unknown_action')
-      asked = db.prepare("SELECT id, actions, body, step_up, subject, multi_select FROM item_comments WHERE id=? AND item_id=? AND kind='comment'").get(replyTo, itemId)
+      asked = db.prepare("SELECT id, actions, body, step_up, subject, multi_select, source_device_id FROM item_comments WHERE id=? AND item_id=? AND kind='comment'").get(replyTo, itemId)
       if (!asked) throw new Error('unknown_action')
     }
     const answered = asked ?? row
@@ -958,9 +990,19 @@ export function addComment(db, { userId, itemId, author, deviceId, convoId = nul
       if (original) meta = { ...(meta ?? {}), replaces: original.id }
     }
     const approval = approve && action != null ? approve({ row, asked }) : null
+    // A tap copies a label someone else wrote: the asking comment's, or the
+    // item's own. When that someone is an integration, the tap comment
+    // carries its text and names it as its source (integration-text.js).
+    // The item's labels count as its filer's even after an edit: it fails
+    // closed.
+    let sourceDeviceId = null
+    if (author === 'user' && action != null) {
+      const writer = asked ? asked.source_device_id : row.filed_by_device_id
+      if (writer != null && db.prepare("SELECT 1 FROM devices WHERE id=? AND kind='integration'").get(writer)) sourceDeviceId = writer
+    }
     let comment
     try {
-      comment = insertComment(db, { itemId, userId, author, deviceId, convoId, kind: 'comment', body, attachments, meta, actions, multiSelect, stepUp, subject, approval, idemKey, now })
+      comment = insertComment(db, { itemId, userId, author, deviceId, convoId, kind: 'comment', body, attachments, meta, actions, multiSelect, stepUp, subject, approval, idemKey, sourceDeviceId, now })
     } catch (err) {
       if (idemKey && err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new Error('idem_key_conflict')
       throw err

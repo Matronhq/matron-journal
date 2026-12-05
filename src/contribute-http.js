@@ -33,6 +33,7 @@ import {
   CONTRIBUTE_KINDS, contributorOf, contributableMission, contributableItem,
   contributeMilestone, contributeItem, contributeComment, contributeClose, contributeReopen, contributeStatus,
 } from './contribute.js'
+import { readerOf, shapeReply } from './integration-text.js'
 
 const forbidden = (res) => { json(res, 403, { error: 'forbidden' }); return true }
 // The same rule the owner's own routes apply: an inline ref may only place
@@ -212,7 +213,7 @@ export function handleContributedMilestone(ctx, res, who, body, { writableConvo 
   const { out } = r
   afterContributedMilestone(ctx, { mission, contributor, out })
   const { convo_id: _c, seq: _s, device_id: _d, ...text } = milestoneRow(out.milestone)
-  json(res, 201, { milestone: text, mission: getGrantedMission(db, who.userId, mission.id) })
+  json(res, 201, { milestone: text, mission: getGrantedMission(db, who.userId, mission.id, { reader: readerOf(db, who) }) })
   return true
 }
 
@@ -238,7 +239,7 @@ export function handleContributedItem(ctx, res, who, body, { writableConvo }) {
   if (!r) return true
   const { out } = r
   afterContributedItem(ctx, { mission, contributor, out })
-  json(res, 201, { item: getSharedItem(db, who.userId, out.itemId) })
+  json(res, 201, shapeReply(db, who, { item: getSharedItem(db, who.userId, out.itemId) }))
   return true
 }
 
@@ -255,7 +256,7 @@ export async function handleContributorItemSub(ctx, req, res, who, shared, sub, 
   if (db.prepare('SELECT state FROM missions WHERE id=?').get(item.mission_id)?.state !== 'open') return conflict(res, { blocked_by: 'closed' })
   const contributor = contributorOf(db, who)
   const reply = (out) => {
-    json(res, sub === 'comments' ? 201 : 200, { item: getSharedItem(db, who.userId, item.id), comment: grantedComment(out.comment ?? out) })
+    json(res, sub === 'comments' ? 201 : 200, shapeReply(db, who, { item: getSharedItem(db, who.userId, item.id), comment: grantedComment(out.comment ?? out) }))
     return true
   }
   if (sub === 'comments') {
@@ -309,6 +310,6 @@ export async function handleContributorMissionPatch(ctx, req, res, who, granted)
   const r = gone(res, () => contributeStatus(db, { mission, contributor, status: v.value.status }))
   if (!r) return true
   afterContributedStatus(ctx, { mission, contributor, updated: r.out })
-  json(res, 200, { mission: getGrantedMission(db, who.userId, mission.id) })
+  json(res, 200, { mission: getGrantedMission(db, who.userId, mission.id, { reader: readerOf(db, who) }) })
   return true
 }
