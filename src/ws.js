@@ -1793,7 +1793,14 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
                     // (a vitals-only report does not move reported_at).
                     if (fresh.vitals && current?.vitals && current.vitals.sampled_at_ms >= fresh.vitals.sampled_at_ms) delete fresh.vitals
                     if (Object.keys(fresh).length) {
-                      reportedAt = Date.now()
+                      // A recent_folders reply never advances the stored
+                      // reported_at: it stamps the usage, activity and disk
+                      // figures the box's own box_status last reported, and
+                      // the blocks this reply omits (or the vitals it
+                      // carries, which have their own sampled_at_ms) must
+                      // not make them look freshly reported. Only a box with
+                      // no stored report yet gets a stamp.
+                      reportedAt = current ? current.reported_at : Date.now()
                       try { mergeDeviceStatus(db, { userId: conn.userId, deviceId: d.device_id, status: fresh, reportedAt }) } catch (err) { console.error('spawn_targets: device_status merge failed', err) }
                     } else reportedAt = current?.reported_at ?? null
                   }

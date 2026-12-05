@@ -130,11 +130,30 @@ test('spawn_targets: a live reply refreshes the blocks it carries and keeps the 
   assert.deepEqual(after.disk, DISK, 'carried block replaced, not merged inside')
   assert.deepEqual(after.limits, LIMITS, 'omitted block kept')
   assert.deepEqual(after.account, { email: 'alice@example.com' }, 'account kept: recent_folders never carries it')
-  assert.ok(after.reported_at > before.reported_at)
+  assert.equal(after.reported_at, before.reported_at, 'a recent_folders reply does not advance reported_at')
   const devs = await s.http('/devices', { token: clientToken })
   const row = devs.json.devices.find((d) => d.device_id === agDev.deviceId)
   assert.deepEqual(row.status.account, { email: 'alice@example.com' })
   assert.deepEqual(row.status.limits, LIMITS)
+})
+
+test('spawn_targets: a recent_folders reply with newer vitals leaves reported_at, and the listing carries the stored one', async (t) => {
+  const { s, alice, agDev, agent } = await fleet(t)
+  agent.send({ op: 'box_status', limits: LIMITS, disk: DISK })
+  await new Promise((r) => setTimeout(r, 80))
+  const before = deviceStatuses(s.db, alice.id).get(agDev.deviceId)
+  await new Promise((r) => setTimeout(r, 20))
+  const answer = agent.waitFor((f) => f.kind === 'rpc' && f.request?.method === 'recent_folders', 3000)
+    .then((req) => agent.send({ op: 'agent_response', request_id: req.request.request_id, to_device_id: 0, ok: true, result: { folders: [], vitals: VITALS } }))
+  agent.send({ op: 'spawn_targets', request_id: 'q-vitals' })
+  await answer
+  const reply = await agent.waitFor((f) => f.kind === 'spawn' && f.event === 'targets' && f.request_id === 'q-vitals', 5000)
+  const me = reply.boxes.find((b) => b.device_id === agDev.deviceId)
+  const after = deviceStatuses(s.db, alice.id).get(agDev.deviceId)
+  assert.deepEqual(after.vitals, VITALS, 'the newer vitals were kept')
+  assert.deepEqual(after.limits, LIMITS)
+  assert.equal(after.reported_at, before.reported_at, 'older limits and disk are not stamped as freshly reported')
+  assert.equal(me.reported_at, before.reported_at)
 })
 
 test('spawn_targets: a box_status that lands while recent_folders is in flight wins over the delayed reply', async (t) => {
