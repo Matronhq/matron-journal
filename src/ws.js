@@ -2560,6 +2560,17 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           kind: msg.kind,
           repo: msg.repo,
         })
+        // A framing box taking over the user's Coordinator conversation (a
+        // re-paired bridge reclaiming it) makes it live without a hello of
+        // its own after: the integration items waiting for one go to it now
+        // (src/integration-owner.js). Nothing when it is not live.
+        if (getCoordinatorConvoId(db, conn.userId) === msg.convo_id) {
+          try {
+            deliverReleased({ db, hub, waker }, coordinatorBoxSaidHello(db, conn.userId, conn.deviceId))
+          } catch (err) {
+            console.error('convo_upsert: releasing pending integration items failed', err)
+          }
+        }
         // A spawned child's first published title carries the session short
         // its spawn room's title has been waiting for (the room is minted
         // before the child exists). One indexed lookup for every titled
