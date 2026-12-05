@@ -362,8 +362,12 @@ export function emitTranscriptionMarker(ctx, { item, comment, failed, userId, de
   // transcript is stored with it, and its marker, rebuilt when it is
   // released, carries it. A follow-up now would reach the old owner first.
   if (!isItemBody && comment?.id && isHeldComment(ctx.db, comment.id)) return
+  // The caller read `item` before an await; a release in that gap may have
+  // moved it. Re-read it here, in the same synchronous step as the hold
+  // check and the append, so the marker goes where the item is now.
+  const current = getItem(ctx.db, userId, item.id) ?? item
   emitMarker(ctx, { kind: 'client', userId, deviceId }, {
-    item, action: 'updated', comment, by: 'user',
+    item: current, action: 'updated', comment, by: 'user',
     extra: { transcription: failed ? 'failed' : 'done', for_action: isItemBody ? 'created' : 'commented' },
   })
 }
