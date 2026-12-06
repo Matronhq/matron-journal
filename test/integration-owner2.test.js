@@ -189,6 +189,23 @@ test('a framing box that takes over the Coordinator conversation by upsert gets 
   assert.equal(w.row(q.id).origin_device_id, fresh.deviceId)
 })
 
+test('an item already in the Coordinator conversation takes the new box as owner when released', async (t) => {
+  const w = await world(t, { framing: false })
+  const q = await w.file({ kind: 'question', title: 'Merge it?', actions: ['Merge'] })
+  assert.equal((await w.comment(q.id, { body: 'yes' })).json.forwarded, false)
+  // Pending, but already filed in the Coordinator conversation under the old box.
+  w.db.prepare("UPDATE items SET origin_convo_id='coord', origin_device_id=? WHERE id=?").run(w.box.deviceId, q.id)
+  revokeDevice(w.db, w.box.deviceId)
+  const fresh = createAgent(w.db, w.alice.id, 'box-a3')
+  const ws = await makeWsClient(w.s.base, { token: fresh.token, cursor: null, hello: { features: FRAMING } })
+  t.after(() => ws.close())
+  await ws.waitFor((f) => f.op === 'hello_ok')
+  ws.send({ op: 'convo_upsert', convo_id: 'coord', title: 'Coordinator' })
+  await ws.waitFor((f) => f.kind === 'journal' && f.payload?.item_id === q.id && f.payload?.comment?.body === 'yes')
+  assert.equal(w.row(q.id).pending_owner, 0)
+  assert.equal(w.row(q.id).origin_device_id, fresh.deviceId)
+})
+
 test('a held reply\'s transcript sends no marker until the reply is released', async (t) => {
   const w = await world(t, { coordinator: null })
   const q = await w.file({ kind: 'question', title: 'Merge it?', actions: ['Merge'] })

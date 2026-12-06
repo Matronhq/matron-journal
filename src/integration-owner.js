@@ -260,7 +260,9 @@ function releaseAll(db, userId, live, now) {
       const m = moveMarker(db, { userId, itemId: row.id, fromConvoId: row.origin_convo_id, line })
       if (m) out.fan.push(m)
     }
-    db.prepare('UPDATE items SET pending_owner=0 WHERE id=?').run(row.id)
+    // Also when it was already in the Coordinator conversation (a box that
+    // took it over by upsert): the live box is its owner now.
+    db.prepare('UPDATE items SET pending_owner=0, origin_device_id=? WHERE id=?').run(live.deviceId, row.id)
   }
   // In id order across items, so the Coordinator hears the user's
   // replies in the order they gave them.
