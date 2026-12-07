@@ -114,6 +114,9 @@ test('adopt is refused, changing nothing: two conversations, a room, a live sock
   const live = scriptDevice(s, alice, 'live', 'c-live')
   const bridge = scriptDevice(s, alice, 'bridge', 'c-bridge')
   s.db.prepare("UPDATE devices SET features='[]' WHERE id=?").run(bridge.dev.deviceId)
+  // A bridge whose hello carried no features, but which acknowledged events.
+  const acked = scriptDevice(s, alice, 'acked', 'c-acked')
+  s.db.prepare('UPDATE devices SET cursor=5 WHERE id=?').run(acked.dev.deviceId)
   await runAdmin(s.db, ['integration', 'create', 'alice', 'taken', 'Taken'], { securityLog: { record() {} } })
   const fine = scriptDevice(s, alice, 'fine', 'c-fine')
   const cases = [
@@ -122,6 +125,7 @@ test('adopt is refused, changing nothing: two conversations, a room, a live sock
     [live.dev.deviceId, ['--slug', 'live'], { isConnected: () => true }, /adopt_refused \(connected\)/],
     // The CLI's own check: a device that said hello over a WebSocket.
     [bridge.dev.deviceId, ['--slug', 'bridge'], { isConnected: undefined }, /adopt_refused \(connected\)/],
+    [acked.dev.deviceId, ['--slug', 'acked'], { isConnected: undefined }, /adopt_refused \(connected\)/],
     [fine.dev.deviceId, ['--slug', 'taken'], {}, /slug_taken/],
     [fine.dev.deviceId, ['--slug', 'journal'], {}, /slug_reserved/],
     [phone.deviceId, ['--slug', 'phone'], {}, /adopt_refused \(not_agent\)/],

@@ -189,11 +189,16 @@ const integrationLine = (v) => `${v.id} slug=${v.slug} name=${JSON.stringify(v.d
   + ` push=${v.push_level}${v.caps ? ` caps=${JSON.stringify(v.caps)}` : ''} ${v.revoked ? 'revoked' : 'live'}`
   + ` last_write_at=${v.last_write_at ?? 'never'} writes_today=${v.writes_today}`
 
-// Whether a device has spoken over a WebSocket: a bridge stores the
-// features of its hello (src/ws.js). The CLI cannot see the running
-// server's sockets; a device adopted anyway has its socket closed by the
-// server's revocation recheck, as an integration is never a socket.
-const saidHello = (db, deviceId) => db.prepare('SELECT features FROM devices WHERE id=?').get(deviceId)?.features != null
+// Whether a device has spoken over a WebSocket, as far as the database
+// shows: a hello that announced features, or an acknowledged event (only a
+// socket's `ack` moves devices.cursor; src/ws.js). The CLI runs apart from
+// the server and cannot see its sockets; a device adopted anyway has its
+// socket closed by the server (on its next frame, or at the revocation
+// sweep), as an integration is never a socket.
+const saidHello = (db, deviceId) => {
+  const row = db.prepare('SELECT features, cursor FROM devices WHERE id=?').get(deviceId)
+  return !!row && (row.features != null || row.cursor > 0)
+}
 
 // Refuses any word after the first `from` that is not one of the `valued`
 // options and its value or one of the `bare` ones: a misspelt option

@@ -4375,6 +4375,10 @@ does the same as the admin CLI, and `matron-admin integration adopt
 script uses over HTTP into an integration, in one transaction: refused
 (`adopt_refused`, with a reason) when it has spoken over a WebSocket
 (`connected`), owns more than one conversation, or is joined to a room.
+The CLI runs apart from the server and cannot see its sockets, so
+`connected` is read from what the database keeps: a hello that announced
+`features`, or an event the device acknowledged; it refuses a bridge
+that is offline now just the same.
 Its one conversation becomes its feed (marked `integration:<id>`, no
 agent), or a new feed is made; its open items awaiting the agent now await
 the user; its past comments are tagged with it as their source; its token
