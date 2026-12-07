@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createUser, createAgent } from '../src/auth.js'
 import { upsertConversation, append, markRead } from '../src/journal.js'
 import { openDb, unreadBadge } from '../src/db.js'
-import { setMarkedUnread, unreadMarkChanges, clearOnRead } from '../src/unread-marks.js'
+import { setMarkedUnread, unreadMarkChanges, clearOnRead, markVersion } from '../src/unread-marks.js'
 import { startTestServer, makeWsClient } from './helpers.js'
 
 async function fleet(t) {
@@ -39,6 +39,20 @@ test('unread marks: timestamp catch-up and durable clears', async (t) => {
   assert.equal(clearOnRead(db, alice.id, 'c1', 300), null)
   assert.deepEqual(unreadMarkChanges(db, alice.id), { changes: [], at: 0 })
   assert.deepEqual(unreadMarkChanges(db, alice.id, 100), { changes: [change(false)], at: 200 })
+})
+
+test('unread marks: a clock stepping back cannot hide a change from since', async (t) => {
+  const db = openDb(':memory:')
+  t.after(() => db.close())
+  const alice = await createUser(db, 'alice', 'pw')
+  upsertConversation(db, { id: 'c1', ownerUserId: alice.id, title: 'C1' })
+  setMarkedUnread(db, alice.id, ['c1'], true, { now: 2000 })
+  const { at } = unreadMarkChanges(db, alice.id, 0)
+  assert.equal(at, 2000)
+  assert.deepEqual(clearOnRead(db, alice.id, 'c1', 1500), change(false))
+  assert.deepEqual(unreadMarkChanges(db, alice.id, at).changes, [change(false)])
+  assert.equal(markVersion(db, alice.id, 1500), 2000)
+  assert.equal(markVersion(db, alice.id, 2500), 2500)
 })
 
 test('/unread-marks: ownership, idempotence, count and validation', async (t) => {

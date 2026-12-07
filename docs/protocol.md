@@ -2972,6 +2972,8 @@ Change object: `{convo_id, marked_unread: bool, unread_count: int}`, where
 `unread_count` is the conversation count after the change (including clears).
 Changes are versioned by `updated_at`: `since` returns changes at or after it, clears included
 (the boundary millisecond may come twice); `at` is the next `since`.
+A change is stored at the clock time, or at the user's latest change if
+the clock has stepped back, so a version never goes backwards.
 
 | Route | Who | Body | Returns |
 |---|---|---|---|

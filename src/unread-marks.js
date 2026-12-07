@@ -19,10 +19,20 @@ export function unreadMarkChanges(db, userId, since = null) {
   return { changes: rows.map(changeOf), at }
 }
 
+// The version to store a change under: the clock, but never earlier than
+// the user's latest stored change, so a clock stepping back cannot slip a
+// change in under an app's `since`. Callers that send a frame use the
+// same value as its `at`.
+export function markVersion(db, userId, now = Date.now()) {
+  const last = db.prepare('SELECT MAX(updated_at) AS v FROM convo_unread_marks WHERE user_id=?').get(userId).v
+  return Math.max(now, last ?? 0)
+}
+
 // Mark or unmark a batch of the user's own conversations. Ids the user
 // does not own and conversations already in the asked state are skipped.
 export function setMarkedUnread(db, userId, convoIds, marked, { now = Date.now() } = {}) {
   return db.transaction(() => {
+    now = markVersion(db, userId, now)
     const owned = db.prepare('SELECT unread_count, parent_convo_id FROM conversations WHERE id=? AND owner_user_id=?')
     const current = db.prepare('SELECT marked_at, bumped FROM convo_unread_marks WHERE user_id=? AND convo_id=?')
     const mark = db.prepare(`INSERT INTO convo_unread_marks(user_id, convo_id, marked_at, updated_at, bumped)

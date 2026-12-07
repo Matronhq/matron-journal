@@ -14,7 +14,7 @@ import { MESSAGE_TYPES, MESSAGE_TYPES_SQL, isSilentEvent, notSilentSql } from '.
 import { FOR_YOU_TYPES_SQL } from './sync-scope.js'
 import { pinHintBeforeAppend, sendPinsFrame } from './pins.js'
 import { unarchiveOnMessage, sendArchiveFrame } from './archive.js'
-import { clearOnRead } from './unread-marks.js'
+import { clearOnRead, markVersion } from './unread-marks.js'
 import { tagItemMarker, liveShaper } from './integration-text.js'
 export { MESSAGE_TYPES, MESSAGE_TYPES_SQL }
 
@@ -690,7 +690,8 @@ export function markRead(db, userId, convoId, upToSeq, sender = null) {
       userId, convoId, sender: finalSender, type: 'read_marker',
       payload: { convo_id: convoId, up_to_seq: resolvedUpToSeq },
     })
-    const cleared = finalSender.startsWith('user:') ? clearOnRead(db, userId, convoId, r.ts) : null
+    const markAt = finalSender.startsWith('user:') ? markVersion(db, userId, r.ts) : null
+    const cleared = markAt == null ? null : clearOnRead(db, userId, convoId, markAt)
     const placeholders = MESSAGE_TYPES.map(() => '?').join(',')
     // Mirrors append()'s unread predicate: only non-`user:*`-sender messages
     // count as unread, so a recompute after read never resurrects the
@@ -712,6 +713,6 @@ export function markRead(db, userId, convoId, upToSeq, sender = null) {
       .get(convoId, userId, convoId)
     if (marked?.bumped) db.prepare('UPDATE conversations SET unread_count=1 WHERE id=?').run(convoId)
     if (cleared) cleared.unread_count = db.prepare('SELECT unread_count FROM conversations WHERE id=?').get(convoId).unread_count
-    return { ...r, upToSeq: resolvedUpToSeq, ...(cleared ? { unreadMarkChange: cleared } : {}) }
+    return { ...r, upToSeq: resolvedUpToSeq, ...(cleared ? { unreadMarkChange: cleared, unreadMarkAt: markAt } : {}) }
   })()
 }

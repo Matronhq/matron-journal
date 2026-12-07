@@ -2429,7 +2429,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // user's own message, it doesn't mean the user looked.
         if (conn.kind === 'client') {
           legacyReadAsSeen(db, conn.userId, msg.convo_id, conn.deviceId, r.upToSeq)
-          if (r.unreadMarkChange) sendUnreadMarkFrame(hub, conn.userId, [r.unreadMarkChange], r.ts)
+          if (r.unreadMarkChange) sendUnreadMarkFrame(hub, conn.userId, [r.unreadMarkChange], r.unreadMarkAt)
         }
         break
       }

@@ -10,7 +10,7 @@
 import { json, readBody } from './http-body.js'
 import { badRequest } from './http-who.js'
 import { CONVO_ID_MAX_CHARS } from './journal.js'
-import { UNREAD_MARK_BATCH_MAX, unreadMarkChanges, setMarkedUnread, sendUnreadMarkFrame } from './unread-marks.js'
+import { UNREAD_MARK_BATCH_MAX, unreadMarkChanges, setMarkedUnread, sendUnreadMarkFrame, markVersion } from './unread-marks.js'
 
 const isConvoId = (s) => typeof s === 'string' && !!s && s.length <= CONVO_ID_MAX_CHARS
 
@@ -35,7 +35,7 @@ export async function handleUnreadMarksRoute(ctx, req, res, url, who) {
   if (typeof unread !== 'boolean' || !Array.isArray(ids) || !ids.length || ids.length > UNREAD_MARK_BATCH_MAX || !ids.every(isConvoId)) {
     return badRequest(res)
   }
-  const now = Date.now()
+  const now = markVersion(db, who.userId)
   const changes = setMarkedUnread(db, who.userId, ids, unread, { now })
   sendUnreadMarkFrame(hub, who.userId, changes, now)
   json(res, 200, { changes })
