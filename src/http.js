@@ -47,6 +47,7 @@ import { handleUsageHistoryRoute } from './usage-history-http.js'
 import { boxDefaultsByDevice } from './box-defaults.js'
 import { handlePinsRoute } from './pins-http.js'
 import { handleArchiveRoute } from './archive-http.js'
+import { handleUnreadMarksRoute } from './unread-marks-http.js'
 import { listPins, pinLabels } from './pins.js'
 import { handleSettingsRoute } from './settings-http.js'
 import { handleMemoriesRoute } from './memories-http.js'
@@ -510,6 +511,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
       if (handleUsageHistoryRoute({ db }, req, res, url, who)) return
       if (await handlePinsRoute({ db, hub }, req, res, url, who)) return
       if (await handleArchiveRoute({ db, hub }, req, res, url, who)) return
+      if (await handleUnreadMarksRoute({ db, hub }, req, res, url, who)) return
       if (await handleSettingsRoute({ db, hub }, req, res, url, who)) return
       // Coordinator consent approval (src/consent-http.js): the same answer
       // path the two client routes below use, gated on the Coordinator.

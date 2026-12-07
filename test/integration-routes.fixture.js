@@ -289,6 +289,8 @@ export const ROUTES = [
   gated('POST', '/pins/:convoId/dismiss'),
   gated('GET', '/archive'),
   gated('POST', '/archive'),
+  gated('GET', '/unread-marks'),
+  gated('POST', '/unread-marks'),
   gated('GET', '/settings'),
   gated('PATCH', '/settings'),
   gated('PUT', '/settings'),

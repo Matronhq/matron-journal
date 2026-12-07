@@ -39,6 +39,7 @@ import { recordCarryOn, recordRoomPublish, integrationInLineage } from './cause-
 import { wakeIfOffline as wakeIfOfflineShared, wakeConvoAgent as wakeConvoAgentShared, isWakeableAgent } from './wake.js'
 import { listPins, isSuccessorOfAPin, pinHintBeforeAppend, sendPinsFrame } from './pins.js'
 import { archiveChanges, sendArchiveFrame } from './archive.js'
+import { unreadMarkChanges, clearOnRead, sendUnreadMarkFrame } from './unread-marks.js'
 import { coordinatorFor, getCoordinatorConvoId } from './coordinator.js'
 import { forwardPeopleMessage, isPeopleConvo } from './people-replies.js'
 import { forwardInboundMessage, isInboundConvo } from './inbound-replies.js'
@@ -721,6 +722,11 @@ export function attachWs({
             ? archiveChanges(db, who.userId, msg.archive_since)
             : null
           conn.archiveAt = archive?.at ?? null
+          // unread marks, like archive: only on hello when the client asks.
+          const unread_marks = who.kind === 'client' && Number.isInteger(msg.unread_marks_since) && msg.unread_marks_since >= 0
+            ? unreadMarkChanges(db, who.userId, msg.unread_marks_since)
+            : null
+          conn.unreadMarksAt = unread_marks?.at ?? null
           // panic: on every agent hello while the account is locked, read
           // from the database (so a restart cannot forget it); absent
           // otherwise, which a bridge reads as "not locked".
@@ -736,6 +742,7 @@ export function attachWs({
             // that predates it.
             ...(who.kind === 'client' && msg.sync != null ? { sync: conn.syncScope ?? 'everything' } : {}),
             ...(archive ? { archive } : {}),
+            ...(unread_marks ? { unread_marks } : {}),
             ...(who.kind === 'agent' ? { box_defaults: getBoxDefaults(db, who.userId, who.deviceId) } : {}),
             ...panicHelloField(helloLock),
           }))
@@ -917,6 +924,10 @@ export function attachWs({
           if (yielded && conn.archiveAt != null) {
             const missed = archiveChanges(db, who.userId, conn.archiveAt)
             if (missed.changes.length) ws.send(JSON.stringify({ kind: 'archive', ...missed }))
+          }
+          if (yielded && conn.unreadMarksAt != null) {
+            const missed = unreadMarkChanges(db, who.userId, conn.unreadMarksAt)
+            if (missed.changes.length) ws.send(JSON.stringify({ kind: 'unread_marks', ...missed }))
           }
           // Catch-up delivery for THIS device only (spec: single pump, three
           // callers) — an invite approved while this agent was offline sits
@@ -2416,7 +2427,12 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // client that doesn't report seen ranges yet has "seen" what it
         // marked read. A bridge's marker never counts — it mirrors the
         // user's own message, it doesn't mean the user looked.
-        if (conn.kind === 'client') legacyReadAsSeen(db, conn.userId, msg.convo_id, conn.deviceId, r.upToSeq)
+        if (conn.kind === 'client') {
+          legacyReadAsSeen(db, conn.userId, msg.convo_id, conn.deviceId, r.upToSeq)
+          const now = Date.now()
+          const change = clearOnRead(db, conn.userId, msg.convo_id, now)
+          if (change) sendUnreadMarkFrame(hub, conn.userId, [change], now)
+        }
         break
       }
       case 'seen': {
