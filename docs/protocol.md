@@ -3675,7 +3675,11 @@ or question-card answer the user sent, anything `GET /said` verifies),
 `routine:<name>@<ISO fire time>`), `spawn_outcome` (ref `spawn:<id>`),
 `room_message` (ref `room:<room id>@<seq>` for one message,
 `room:<room id>@<from>-<to>` for the messages of one room a turn took
-together, or `room:<room id>` when the seq is unknown), `reminder`,
+together, `room:<room id>#<idem>` for one message of a same-bridge room
+(the `idem_key`, 8-64 of `A-Za-z0-9_-`, the bridge sent with that message's
+publish; the journal looks it up under the citing conversation's device and
+reads the cite as that message's seq, falling back to the bare cite when it
+names no message), or `room:<room id>` when the seq is unknown), `reminder`,
 `carry_on` (ref `carry_on:<carry_on_id>`, see *Session control*), `alert`,
 `integration` (an ask caused by a tap on, or a comment of, an item an
 integration wrote; like `alert` it never carries the user's authority),
@@ -3795,7 +3799,8 @@ The lineage is the ask's own causes and, followed from them, the causes of
 a spawn it cites (`spawn_outcome`, or a spawned session's `spawned:<id>`
 opening turn), of a carry-on the Coordinator sent, and of the recorded room
 messages a room cause spans (a `room:<id>` cite with no seq stands for the
-room's recorded messages in the 48 h before the ask). A turn whose cause list
+room's recorded messages in the 48 h before the ask; a `room:<id>#<idem>` cite
+is the one message that idem names, or that bare cite when it names none). A turn whose cause list
 the bridge cut short (`other`, ref `truncated`) counts as holding one, at any
 depth, while the journal has an integration device (any user's); so do a cause list it cannot read and a lineage too deep or
 long to follow. On a journal that never had one they cannot hide one, and
@@ -6171,16 +6176,24 @@ listed either way. A change is sent live to every socket of the user as
 current view, so nothing needs replaying.
 
 `auto_approve_coordinator_spawns` defaults to `false`, also for existing
-accounts. When enabled, requests from the current Coordinator conversation
-are approved automatically only onto the user's own online box, with a live
-registered socket, Coordinator consent enabled, and neither device user-only.
+accounts. The name is historical: it covers the Coordinator's own spawn
+requests and its own chat invites (`agent_invite`). When enabled, requests
+from the current Coordinator conversation are approved automatically with
+Coordinator consent enabled and neither device user-only. A spawn goes only
+onto the user's own online box, with a live registered socket. A chat invite
+does not need its target online: the approved invite is delivered when the
+target connects, and a sleeping box is woken. The card and tracker item are
+filed and the `delivered` ack sent first, so a failed automatic approval
+leaves the card for a manual answer. A join request (`agent_join`) is never
+approved automatically. Spawns and chat invites share one hourly ceiling.
 The ask's causes must resolve through the existing own-ask rules to a verified
 non-routine root: the user's words or an item comment/tap. Missing, unverified
 and routine causes retain the normal approval flow; routine envelopes,
 verification and routine caps are not waived.
 
 This opt-in loosens the daily approval policy: automatic approvals bypass the
-rolling daily cap and instead have a ceiling of 60 per user per rolling hour.
+rolling daily cap and instead have a ceiling of 60 per user per rolling hour
+(spawns and chat invites together).
 At that ceiling, requests wait for an answer as usual. Automatic approvals
 remain in ordinary decision history and count toward the daily cap for later
 `/consent/answer` approvals. Transfer caps are unchanged.
