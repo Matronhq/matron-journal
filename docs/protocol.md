@@ -4347,7 +4347,7 @@ user's integration, or an id that is none, is `404 not_found`.
   device_id}`, so a later integration with the same slug is never taken
   for the same author.
 - **Device routes.** `POST /devices/:id/revoke` on an integration answers
-  `409 use_integration_revoke` and changes nothing; `GET /devices` leaves
+  `409 integration_device` and changes nothing; `GET /devices` leaves
   integrations out.
 - **Management audit.** Every change writes one row per thing it changes
   (`create`, `rename`, `scopes`, `push_level`, `caps`, `rotate`,
