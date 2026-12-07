@@ -195,6 +195,16 @@ const integrationLine = (v) => `${v.id} slug=${v.slug} name=${JSON.stringify(v.d
 // server's revocation recheck, as an integration is never a socket.
 const saidHello = (db, deviceId) => db.prepare('SELECT features FROM devices WHERE id=?').get(deviceId)?.features != null
 
+// Refuses any word after the first `from` that is not one of the `valued`
+// options and its value or one of the `bare` ones: a misspelt option
+// (`--scope`) must not leave the default in place.
+function onlyOptions(argv, from, valued, bare = []) {
+  for (let i = from; i < argv.length; i++) {
+    if (valued.includes(argv[i])) i++
+    else if (!bare.includes(argv[i])) throw new Error(`${USAGE}\n\nunknown option: ${argv[i]}`)
+  }
+}
+
 function integrationCommand(db, argv, ctx, deps) {
   const [, b] = argv
   const idArg = () => {
@@ -211,6 +221,7 @@ function integrationCommand(db, argv, ctx, deps) {
   if (b === 'create' || b === 'add') {
     const [, , username, slug, name] = argv
     if ([username, slug, name].some((x) => !x || x.startsWith('--'))) throw new Error(USAGE)
+    onlyOptions(argv, 5, ['--scopes'], ['--quiet'])
     const input = { slug, display_name: name, scopes: scopesArg(flag(argv, '--scopes')), ...(argv.includes('--quiet') ? { push_level: 'quiet' } : {}) }
     const { integration, token } = createIntegration(ctx, requireUser(db, username).id, input, ADMIN_CLI)
     return `${integrationLine(integration)}\ntoken: ${token}\n(give it to the script that posts; it is not shown again)`
@@ -241,6 +252,7 @@ function integrationCommand(db, argv, ctx, deps) {
   }
   if (b === 'adopt') {
     const id = idArg()
+    onlyOptions(argv, 3, ['--slug', '--scopes', '--name'])
     const slug = flag(argv, '--slug')
     if (!slug) throw new Error(USAGE)
     const connected = (deps.isConnected ?? ((d) => saidHello(db, d)))(id)

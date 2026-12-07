@@ -4383,6 +4383,8 @@ keeps working, under the integration routes only (rotate it once for an
 server's revocation recheck. `matron-admin device revoke` refuses an
 integration. An option given without its value (`--scopes` as the last
 word, or followed by another option) is refused, never read as left out.
+So is an option `create` or `adopt` does not know (`--scope` for
+`--scopes`), rather than leaving the default scopes in place.
 `matron-admin integrations enable|disable|status` sets and shows the
 journal setting `integrations_enabled`.
 

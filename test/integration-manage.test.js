@@ -444,6 +444,18 @@ test('the admin CLI: create, rename, scopes, rotate, revoke, remove, audited as 
   await assert.rejects(run('create', 'alice', 'journal', 'X'), /refused: slug_reserved/)
 })
 
+test('the admin CLI refuses an unknown option on create and adopt instead of granting the default scopes', async (t) => {
+  const { s } = await world(t)
+  const run = (...argv) => runAdmin(s.db, ['integration', ...argv], { securityLog: { record() {} }, isConnected: () => false })
+  await assert.rejects(run('create', 'alice', 'ci', 'CI', '--scope', 'messages'), /unknown option: --scope/)
+  await assert.rejects(run('create', 'alice', 'ci', 'CI', '--quiet', 'extra'), /unknown option: extra/)
+  const dev = createAgent(s.db, s.db.prepare("SELECT id FROM users WHERE name='alice'").get().id, 'cron')
+  await assert.rejects(run('adopt', String(dev.deviceId), '--slug', 'cron', '--scope', 'notices'), /unknown option: --scope/)
+  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM integrations').get().n, 0)
+  assert.equal(s.db.prepare('SELECT kind FROM devices WHERE id=?').get(dev.deviceId).kind, 'agent')
+  assert.match(await run('create', 'alice', 'ci', 'CI', '--quiet', '--scopes', 'notices'), /scopes=notices push=quiet/)
+})
+
 test('a failed security event fails create, scope widening, rotate and revoke with 500 and changes nothing', async (t) => {
   const { s, client, create, lines } = await world(t)
   const { integration: v, token } = (await create({ slug: 'ci', display_name: 'CI' })).json
