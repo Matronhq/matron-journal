@@ -6,7 +6,7 @@ import { createUser, createAgent, createClientDevice } from '../src/auth.js'
 import { setIntegrationsEnabled, setIntegrationLimit } from '../src/integration-api.js'
 import { hashIntegrationToken, insertIntegration } from '../src/integrations.js'
 import { runAdmin } from '../bin/matron-admin.js'
-import { adminLogOf, adminLogSummary, integrationView } from '../src/integration-manage.js'
+import { adminLogOf, adminLogSummary, integrationView, createIntegration, adoptDevice, ADMIN_CLI } from '../src/integration-manage.js'
 import { openDb } from '../src/db.js'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -725,4 +725,32 @@ test('the view reads its activity from one snapshot: a write committed by anothe
   assert.ok(fired)
   assert.deepEqual([v.last_write_at, v.writes_today, v.days.length], [null, 0, 0])
   assert.equal(integrationView(a, row, now).writes_today, 1)
+})
+
+test('create and adopt read the enable switch inside their transaction: a disable committed just before it is honoured', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'integ-switch-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const a = openDb(path.join(dir, 'j.db'))
+  const b = openDb(path.join(dir, 'j.db'))
+  t.after(() => { a.close(); b.close() })
+  const alice = await createUser(a, 'alice', 'pw')
+  const script = createAgent(a, alice.id, 'cron')
+  // The admin CLI (connection b) disables integrations right as the
+  // change's transaction begins.
+  const racing = new Proxy(a, {
+    get(target, k) {
+      if (k === 'transaction') return (fn) => { const tx = target.transaction(fn); return (...x) => { setIntegrationsEnabled(b, false); return tx(...x) } }
+      const v = target[k]
+      return typeof v === 'function' ? v.bind(target) : v
+    },
+  })
+  for (const run of [
+    () => createIntegration({ db: racing }, alice.id, { slug: 'ci', display_name: 'CI' }, ADMIN_CLI),
+    () => adoptDevice({ db: racing }, script.deviceId, { slug: 'cron' }),
+  ]) {
+    setIntegrationsEnabled(a, true)
+    assert.throws(run, (e) => e.code === 'integrations_disabled')
+  }
+  assert.equal(a.prepare('SELECT COUNT(*) n FROM integrations').get().n, 0)
+  assert.equal(a.prepare('SELECT kind FROM devices WHERE id=?').get(script.deviceId).kind, 'agent')
 })

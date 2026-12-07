@@ -293,7 +293,6 @@ const slugTaken = (db, userId, slug) => !!db.prepare('SELECT 1 FROM integrations
 // → {integration (the view), token}: the token is shown this once.
 export function createIntegration(ctx, userId, input, actor, now = Date.now()) {
   const { db } = ctx
-  requireEnabled(db)
   const slug = checkSlug(input.slug)
   const displayName = checkDisplayName(input.display_name)
   const scopes = input.scopes === undefined ? [...DEFAULT_SCOPES] : checkScopes(input.scopes)
@@ -302,6 +301,9 @@ export function createIntegration(ctx, userId, input, actor, now = Date.now()) {
   const token = newIntegrationToken()
   const fan = []
   const row = db.transaction(() => {
+    // In the transaction, as for change and rotate: a disable that commits
+    // first is seen here.
+    requireEnabled(db)
     if (slugTaken(db, userId, slug)) refuse(409, 'slug_taken')
     const made = insertIntegration(db, {
       userId, slug, displayName, scopes, createdByDeviceId: actor.actor === 'client' ? actor.deviceId : null,
@@ -466,11 +468,11 @@ export function removeIntegration(ctx, userId, deviceId, actor, now = Date.now()
 // keeps working, under the integration gate. → {integration, feed: 'existing'|'new'}
 export function adoptDevice(ctx, deviceId, { slug, scopes, displayName = null, connected = false }, actor = ADMIN_CLI, now = Date.now()) {
   const { db } = ctx
-  requireEnabled(db)
   checkSlug(slug)
   const wanted = scopes === undefined ? [...DEFAULT_SCOPES] : checkScopes(scopes)
   const fan = []
   const row = db.transaction(() => {
+    requireEnabled(db)
     const dev = Number.isInteger(deviceId) ? db.prepare('SELECT id, user_id, kind, name FROM devices WHERE id=?').get(deviceId) : null
     if (!dev) refuse(404, 'not_found')
     if (dev.kind !== 'agent') refuse(409, 'adopt_refused', { reason: dev.kind === 'integration' ? 'already_integration' : 'not_agent' })
