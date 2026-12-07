@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { startTestServer, makeWsClient } from './helpers.js'
-import { createUser, createAgent } from '../src/auth.js'
+import { createUser, createAgent, revokeOwnedDevice } from '../src/auth.js'
 import { insertIntegration } from '../src/integrations.js'
 
 test('GET /devices lists only the caller user devices, marks is_self, gates agents', async (t) => {
@@ -95,6 +95,9 @@ test('POST /devices/:id/revoke refuses an integration device and leaves its row;
   assert.deepEqual(refused.json, { error: 'integration_device' })
   assert.ok(s.db.prepare('SELECT 1 FROM devices WHERE id=?').get(integ.deviceId))
   assert.ok(s.db.prepare('SELECT 1 FROM integrations WHERE device_id=?').get(integ.deviceId))
+  // The transaction's own kind clause, past the handler's pre-check.
+  assert.equal(revokeOwnedDevice(s.db, alice.id, integ.deviceId), false)
+  assert.ok(s.db.prepare('SELECT 1 FROM devices WHERE id=?').get(integ.deviceId))
 
   const ok = await s.http(`/devices/${agent.deviceId}/revoke`, { method: 'POST', token: login.json.token })
   assert.equal(ok.status, 200)
