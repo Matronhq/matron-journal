@@ -2977,8 +2977,8 @@ the clock has stepped back, so a version never goes backwards.
 
 | Route | Who | Body | Returns |
 |---|---|---|---|
-| `GET /unread-marks[?since=ms]` | client only | | 200 `{changes, at}`. Without `since`: every conversation marked unread now |
-| `POST /unread-marks` | client only | `{convo_ids: [id…] (1–500), unread: bool}` | 200 `{changes}` — only what changed; unowned ids and no-ops are skipped. **400** for a bad body |
+| `GET /unread-marks[?since=ms]` | client only | | 200 `{changes, at}`. Without `since`: every conversation marked unread now. **400** when `since` is empty or not a non-negative integer |
+| `POST /unread-marks` | client only | `{convo_ids: [id…] (1–500), unread: bool}` | 200 `{changes}` — only what changed; unowned ids, no-ops and marking a sub-chat (it never counts as unread) are skipped; clearing a sub-chat's mark still works. **400** for a bad body |
 
 Agents get **403** `forbidden`. Every change sends
 `{kind:'unread_marks', changes, at}` to the user's connected clients.
