@@ -18,6 +18,7 @@
 // adopted or changed; revoking and removing always work.
 import { randomBytes } from 'node:crypto'
 import { backfillLineageFlags } from './cause-hops.js'
+import { securityLogOf } from './security-log.js'
 import { append, broadcastAppended, toEventShape } from './journal.js'
 import { createItem, closeItem } from './items.js'
 import { itemMarkerPayload, ITEM_EVENT_TYPE } from './items-marker.js'
@@ -227,9 +228,11 @@ export const integrationTarget = (deviceId, slug) => `integration:${deviceId}${s
 // A security event, recorded inside the change's transaction (it goes if
 // the change rolls back). Strict: a failure to store it throws, so the
 // change rolls back with it and the call answers 500; a create, scope
-// widening, rotation or revocation never happens without its event.
+// widening, rotation or revocation never happens without its event. A
+// caller that passes no log gets the one installed for its database
+// (securityLogOf), as the other routes do.
 function securityEvent(ctx, userId, event, actor, row) {
-  ctx.securityLog?.record(userId, event, {
+  securityLogOf(ctx).record(userId, event, {
     deviceId: actor.actor === 'client' ? actor.deviceId : null,
     ...(actor.actor === 'client' ? {} : { deviceName: null, sourceIp: null }),
     target: integrationTarget(row.device_id, row.slug),

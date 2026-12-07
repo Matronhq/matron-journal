@@ -493,3 +493,13 @@ test('adoption works out again the stored answers of the adopted device\'s user 
   assert.equal(flagOf(f.alice.id), 1)
   assert.equal(flagOf(bob.id), 0, 'another user\'s hops are untouched')
 })
+
+test('adoption by a caller that passes no security log still records its event, through the database\'s own', async (t) => {
+  const f = await fleet(t)
+  const db = f.s.db
+  setIntegrationsEnabled(db, true)
+  const script = createAgent(db, f.alice.id, 'script-box')
+  adoptDevice({ db }, script.deviceId, { slug: 'script' })
+  const row = db.prepare("SELECT target, decided_by FROM security_events WHERE event='integration_created'").get()
+  assert.deepEqual({ ...row }, { target: `integration:${script.deviceId}:script`, decided_by: 'admin_cli' })
+})
