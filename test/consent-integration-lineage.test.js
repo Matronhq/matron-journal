@@ -503,3 +503,16 @@ test('adoption by a caller that passes no security log still records its event, 
   const row = db.prepare("SELECT target, decided_by FROM security_events WHERE event='integration_created'").get()
   assert.deepEqual({ ...row }, { target: `integration:${script.deviceId}:script`, decided_by: 'admin_cli' })
 })
+
+test('a spawn or chat ask made by a device since adopted as an integration goes to the user, whatever its causes', async (t) => {
+  const f = await fleet(t)
+  const spawnId = await parkSpawn(f, { causes: [userWords(f)] })
+  await parkInviteAsk(f, { causes: [userWords(f)] })
+  // The asking device becomes an integration (adoption's change to its row).
+  f.s.db.prepare("UPDATE devices SET kind='integration' WHERE id=?").run(f.askerDev.deviceId)
+  refused(await approve(f, 'spawn', spawnId))
+  assert.equal(getSpawn(f.s.db, spawnId).state, 'awaiting_user')
+  refused(await approve(f, 'chat', `room/${f.targetDev.deviceId}`))
+  assert.equal(getParticipant(f.s.db, 'room', f.targetDev.deviceId).state, 'awaiting_user')
+  assert.deepEqual(decisions(f), [])
+})

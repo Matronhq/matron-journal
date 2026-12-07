@@ -55,9 +55,13 @@ import { parseCauses } from './ask-causes.js'
 
 // An ask with an integration cause anywhere in its lineage is the user's to
 // answer, whoever made it and whatever the user has switched on
-// (src/cause-hops.js integrationInLineage). → true once refused.
-function integrationRefused(res, db, userId, causesText, createdAt, convoId = null) {
-  if (!integrationInLineage(db, { userId, causes: parseCauses(causesText), createdAt, convoId })) return false
+// (src/cause-hops.js integrationInLineage). So is one whose asking device
+// (`askerDeviceId`) has since been adopted as an integration
+// (src/integration-manage.js adoptDevice): its causes predate that and
+// cannot say so. → true once refused.
+function integrationRefused(res, db, userId, causesText, createdAt, convoId = null, askerDeviceId = null) {
+  const adopted = Number.isInteger(askerDeviceId) && !!db.prepare("SELECT 1 FROM devices WHERE id=? AND kind='integration'").get(askerDeviceId)
+  if (!adopted && !integrationInLineage(db, { userId, causes: parseCauses(causesText), createdAt, convoId })) return false
   json(res, 403, { error: 'forbidden', detail: 'integration_ask', why: WHY_INTEGRATION_LINEAGE })
   return true
 }
@@ -120,7 +124,7 @@ export async function handleConsentRoute(ctx, req, res, url, who) {
       if (!row || row.user_id !== who.userId) { json(res, 404, { error: 'not_found' }); return true }
       if (row.state !== 'awaiting_user') { json(res, 409, { error: 'conflict' }); return true }
       if (isUserOnlySpawn(db, who.userId, row)) return forbidden(res, 'user_only')
-      if (integrationRefused(res, db, who.userId, row.causes, row.created_at, row.from_convo_id)) return true
+      if (integrationRefused(res, db, who.userId, row.causes, row.created_at, row.from_convo_id, row.from_device_id)) return true
       if (deviceState({ db, hub, waker }, who.userId, row.target_device_id) === 'offline') {
         json(res, 409, { error: 'conflict', detail: 'target_offline' }); return true
       }
@@ -138,7 +142,7 @@ export async function handleConsentRoute(ctx, req, res, url, who) {
   if (body.decision === 'approve') {
     if (isUserOnlyChat(db, who.userId, key.roomId, key.targetDeviceId)) return forbidden(res, 'user_only')
     const ask = chatAsk(db, who, body, key)
-    if (ask && integrationRefused(res, db, who.userId, ask.causes, ask.createdAt, ask.askConvoId)) return true
+    if (ask && integrationRefused(res, db, who.userId, ask.causes, ask.createdAt, ask.askConvoId, ask.initiatorDeviceId)) return true
     // The opt-in setting for chats between the user's own sessions: no cause
     // trace, its own cap, and the decision row names the setting. Only for an
     // ask the Coordinator had no hand in: one it caused (a room message, a
@@ -177,7 +181,7 @@ function answerTransfer(ctx, res, who, body, decidedBy, ordinary) {
     if (row.consent !== 'awaiting_user' || row.phase !== 'open') { json(res, 409, { error: 'conflict' }); return true }
     if (row.scan_verdict === 'flagged') return forbidden(res, 'secret_scan_flagged')
     if (isUserOnlyTransfer(ctx.db, who.userId, row)) return forbidden(res, 'user_only')
-    if (integrationRefused(res, ctx.db, who.userId, row.causes, row.created_at, row.from_convo_id)) return true
+    if (integrationRefused(res, ctx.db, who.userId, row.causes, row.created_at, row.from_convo_id, row.sender_device_id)) return true
     if (row.from_convo_id === body.convo_id) {
       json(res, 403, { error: 'forbidden', detail: 'own_ask_unverified', why: 'a file the Coordinator sends is the user\'s to approve' }); return true
     }

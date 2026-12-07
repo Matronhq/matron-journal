@@ -3854,8 +3854,11 @@ not reach it; such a flag-only row is no relay hop. This holds for any ask, incl
 ordinary session the Coordinator did not relay, and whether or not the other
 causes include the user's own words. `POST /consent/answer` refuses a
 Coordinator approval of one with **403** `integration_ask` before any state
-changes, and the opt-in auto-approval of Coordinator spawns skips it. A decline and the
-user's own answer are unaffected. A memory write with such a cause already
+changes, and the opt-in auto-approval of Coordinator spawns skips it. It
+refuses the same way an ask whose asking device (a spawn's asker, a chat
+ask's inviter or joiner, a transfer's sender) has since been adopted as an
+integration (`matron-admin integration adopt`), whatever its causes say. A
+decline and the user's own answer are unaffected. A memory write with such a cause already
 waits for the user.
 
 **User-only boxes.** `devices.consent_user_only`, set and cleared only by
