@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { authToken, touchDevice, authorizeAgentWrite } from './auth.js'
 import { getBoxDefaults, boxDefaultsByDevice, effectiveBoxDefaults, normaliseAgent } from './box-defaults.js'
+import { coordinatorBoxSaidHello, deliverReleased } from './integration-owner.js'
 import { applyBridgePrivate, isPrivateDevice, upsertDeviceStatus, mergeDeviceStatus, getDeviceStatus, deviceStatuses, setDeviceSyncScope, parseLocked, parseFeatures, setDeviceFeatures, setDeviceLocked, deviceLocked } from './db.js'
 import { parseSyncScope } from './sync-scope.js'
 import { settingsView, getAutoApproveCoordinatorSpawns } from './settings.js'
@@ -798,7 +799,7 @@ export function attachWs({
                 // isClientOnlyEvent's docstring in journal.js. This is the
                 // replay-path half of that guarantee; fanOut below is the
                 // live half.
-                if (who.kind === 'agent' && isClientOnlyEvent(e.type, e.payload)) continue
+                if (who.kind === 'agent' && isClientOnlyEvent(e.type, e.payload, e.sender)) continue
                 // History does not say which device sent it: a user's event
                 // replays to an agent with approval_key_id null.
                 if (reader) {
@@ -873,6 +874,18 @@ export function attachWs({
           }
           hub.register(conn)
           conn.registered = true
+          // A Coordinator box whose hello declared integration_framing (its
+          // features were stored above) is a live owner: the integration
+          // items waiting for one move to it now, and their held markers
+          // reach this socket live, after its replay
+          // (src/integration-owner.js).
+          if (who.kind === 'agent') {
+            try {
+              deliverReleased({ db, hub, waker }, coordinatorBoxSaidHello(db, who.userId, who.deviceId))
+            } catch (err) {
+              console.error('ws: releasing pending integration items failed', err)
+            }
+          }
           // A lock set or cleared while the replay above yielded reached
           // registered sockets only: tell this one now.
           if (who.kind === 'agent') {
@@ -1078,7 +1091,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
     // is deliberately NOT the same as the null "legacy broadcast" case
     // below: broadcastJournal treats null as "no agent filtering at all"
     // and an empty Set as "every agent kind connection is excluded".
-    const targets = isClientOnlyEvent(frame.type, frame.payload) ? new Set() : agentTargetsFor(db, frame.convo_id)
+    const targets = isClientOnlyEvent(frame.type, frame.payload, frame.sender) ? new Set() : agentTargetsFor(db, frame.convo_id)
     // Live frames carry the producing connection's device id: device names
     // have no unique constraint, so a bridge in a shared room can't reliably
     // tell its own echoes apart by sender name alone. Deliberately LIVE-only
@@ -2547,6 +2560,17 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           kind: msg.kind,
           repo: msg.repo,
         })
+        // A framing box taking over the user's Coordinator conversation (a
+        // re-paired bridge reclaiming it) makes it live without a hello of
+        // its own after: the integration items waiting for one go to it now
+        // (src/integration-owner.js). Nothing when it is not live.
+        if (getCoordinatorConvoId(db, conn.userId) === msg.convo_id) {
+          try {
+            deliverReleased({ db, hub, waker }, coordinatorBoxSaidHello(db, conn.userId, conn.deviceId))
+          } catch (err) {
+            console.error('convo_upsert: releasing pending integration items failed', err)
+          }
+        }
         // A spawned child's first published title carries the session short
         // its spawn room's title has been waiting for (the room is minted
         // before the child exists). One indexed lookup for every titled
