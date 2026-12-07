@@ -2257,6 +2257,18 @@ export function openDb(path) {
     PRIMARY KEY(user_id, convo_id)
   )`)
   db.exec('CREATE INDEX IF NOT EXISTS idx_convo_archive_updated ON convo_archive(user_id, updated_at)')
+  // Marked unread conversations (src/unread-marks.js): a user's view flag.
+  // marked_at NULL = not marked; the row stays after clearing so
+  // updated_at versions the clear for `since` reads.
+  db.exec(`CREATE TABLE IF NOT EXISTS convo_unread_marks(
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    convo_id TEXT NOT NULL,
+    marked_at INTEGER,
+    bumped INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, convo_id)
+  )`)
+  db.exec('CREATE INDEX IF NOT EXISTS idx_convo_unread_marks_updated ON convo_unread_marks(user_id, updated_at)')
   // The startup resume of held consent pushes (push.js resumeHeldConsent)
   // reads recent permission_request cards; partial, so ordinary appends
   // never touch it.

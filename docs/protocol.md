@@ -1002,8 +1002,8 @@ Rows from before the stamp carry neither, and don't count.
 
 ## WebSocket
 
-- `WS /ws`: first frame `{op:'hello', token, cursor}` (cursor null = live-only).
-  Server: `hello_ok {seq, device_id, name, coordinator_convo_id, settings, pins?, box_defaults?}` (`settings` is the `GET /settings` view, see *User settings*), then journal frames `> cursor`,
+- `WS /ws`: first frame `{op:'hello', token, cursor, archive_since?, unread_marks_since?}` (cursor null = live-only).
+  Server: `hello_ok {seq, device_id, name, coordinator_convo_id, settings, pins?, archive?, unread_marks?, box_defaults?}` (`settings` is the `GET /settings` view, see *User settings*), then journal frames `> cursor`,
   then live. `device_id`/`name` are the authenticated device's own identity —
   bridges use them for agent-chat rooms (own-echo guard, roster
   self-exclusion, room titles).
@@ -1378,9 +1378,11 @@ Rows from before the stamp carry neither, and don't count.
 - Unread semantics: a user's own `send` never increments `unread_count` (it's
   their own message); agent-published/finalized events do. `read_marker`
   recomputes `unread_count` from events after `up_to_seq`, so
-  `up_to_seq >= last_seq` always resets it to 0. Certain event kinds are
-  never counted toward unread: `convo_meta` (a rename), `summary` (TOC metadata),
-  and `edit` (not new activity).
+  `up_to_seq >= last_seq` resets it to 0 unless a marked-unread flag remains.
+  Certain event kinds are never counted toward unread: `convo_meta` (a rename), `summary` (TOC metadata),
+  and `edit` (not new activity). A marked-unread top-level conversation counts
+  as 1 when it has no unread messages, otherwise its unread messages count
+  as usual.
 - Silent events: a message-type event (`text`, `prompt`, `file`, …) whose
   payload carries `silent: true` is content the user can read in the chat
   but is never told about. It appears in the conversation, replays and
@@ -2951,6 +2953,45 @@ registration if anything changed during a long replay; a client that does
 not send it gets neither, so older apps see no change on connect.
 `/snapshot` rows carry `archived_at` on archived conversations only (no key
 = not archived).
+
+### Marked unread (`/unread-marks`)
+
+The user's own marked-unread view flag for a conversation, synced to every
+app (`src/unread-marks.js`, `src/unread-marks-http.js`). A marked-unread
+top-level conversation with no unread messages counts as 1 in
+`unread_count` and hence in the badge (the sum of conversation unread counts).
+If it has unread messages, those count as usual and the mark adds nothing.
+Marking or unmarking sends no push. Archive state is independent.
+
+Stored in `convo_unread_marks(user_id, convo_id, marked_at, updated_at, bumped)`,
+keyed by (user_id, convo_id). `marked_at` is ms or NULL when cleared;
+the row stays after clearing so catch-up sees the clear. `bumped=1` means
+the mark contributes the synthetic unread count.
+
+Change object: `{convo_id, marked_unread: bool, unread_count: int}`, where
+`unread_count` is the conversation count after the change (including clears).
+Changes are versioned by `updated_at`: `since` returns changes at or after it, clears included
+(the boundary millisecond may come twice); `at` is the next `since`.
+A change is stored at the clock time, or at the user's latest change if
+the clock has stepped back, so a version never goes backwards.
+
+| Route | Who | Body | Returns |
+|---|---|---|---|
+| `GET /unread-marks[?since=ms]` | client only | | 200 `{changes, at}`. Without `since`: every conversation marked unread now |
+| `POST /unread-marks` | client only | `{convo_ids: [id…] (1–500), unread: bool}` | 200 `{changes}` — only what changed; unowned ids and no-ops are skipped. **400** for a bad body |
+
+Agents get **403** `forbidden`. Every change sends
+`{kind:'unread_marks', changes, at}` to the user's connected clients.
+A client that sends `unread_marks_since` (ms, `0` for everything) in
+`hello` gets `unread_marks: {changes, at}` in `hello_ok`, and an
+`unread_marks` frame after registration if anything changed during a
+long replay. Without that field neither catch-up is sent on connect.
+Advance `since` only from GET, hello_ok and live frames, not POST.
+
+Only a client's successfully processed `read_marker` automatically clears
+the mark and sends the change frame. An agent's (bridge's) read marker
+does not clear it: mirroring the user's own message does not mean the
+user looked at the conversation.
 
 ### Session control (`session_control`)
 
