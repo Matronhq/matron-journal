@@ -52,8 +52,9 @@ export function missionLabel(mission) {
   return `${cut.replace(/[\s,.;:!?–—-]+$/u, '')}${ELLIPSIS}`
 }
 
-// A role follows the mission name's rule (missions.js NAME_BAD_CHARS): one
-// short line, so any C0/C1 control or U+2028/2029 is refused, not folded.
+// A role follows the mission name's rule (missions.js validateMissionFields):
+// trimmed first, then one short line, so any C0/C1 control or U+2028/2029
+// left inside is refused, not folded.
 const ROLE_BAD_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 // Format characters (zero-width, bidi overrides such as U+202E) are stripped,
 // keeping U+200C/U+200D for emoji sequences, as sanitizeConsentText does.
