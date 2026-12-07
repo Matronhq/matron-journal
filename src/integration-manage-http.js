@@ -12,7 +12,7 @@
 //   POST   /integrations/:id/remove       → {removed: true, closed}
 //   GET    /integrations/:id/writes?limit=&before=     → {writes, next_before}
 //   GET    /integrations/:id/admin-log?limit=&before=  → {entries, next_before}
-import { json, readBody } from './http-body.js'
+import { json, readBody, recheckCaller } from './http-body.js'
 import { securityLogOf } from './security-log.js'
 import {
   ManageError, listIntegrations, requireIntegrationRecord, integrationView, createIntegration, updateIntegration,
@@ -48,12 +48,15 @@ export async function handleIntegrationsManageRoute(ctx, req, res, url, who) {
       json(res, 200, { integrations: listIntegrations(db, who.userId) })
     } else if (req.method === 'POST' && url.pathname === '/integrations') {
       const body = await readBody(req)
+      // The device may have been signed out while the body was on its way.
+      recheckCaller(req)
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ManageError(400, 'bad_request')
       json(res, 201, createIntegration(mctx, who.userId, body, actor))
     } else if (req.method === 'GET' && one) {
       json(res, 200, { integration: integrationView(db, requireIntegrationRecord(db, who.userId, id)) })
     } else if (req.method === 'PATCH' && one) {
       const body = await readBody(req)
+      recheckCaller(req)
       json(res, 200, { integration: updateIntegration(mctx, who.userId, id, body, actor) })
     } else if (req.method === 'DELETE' && one) {
       json(res, 200, { integration: revokeIntegration(mctx, who.userId, id, actor) })

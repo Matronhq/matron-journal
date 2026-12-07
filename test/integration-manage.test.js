@@ -1,4 +1,5 @@
 import test from 'node:test'
+import http from 'node:http'
 import assert from 'node:assert/strict'
 import { startTestServer } from './helpers.js'
 import { createUser, createAgent, createClientDevice } from '../src/auth.js'
@@ -650,4 +651,36 @@ test('feedSnippet: only an integration sender in an integration feed, only messa
   assert.equal(feedSnippet(feed, 'journal', 'item', { action: 'created', title: 'x' }), null)
   assert.equal(feedSnippet({ system: null }, 'integration:CI', 'text', { body: 'hi' }), null)
   assert.equal(feedSnippet(feed, 'integration:CI', 'text', { body: 'x'.repeat(300) }).length, 120)
+})
+
+// A slow body is a window: the device can be signed out while it arrives.
+function slowSend(s, method, p, token, body, midBody) {
+  return new Promise((resolve, reject) => {
+    const text = JSON.stringify(body)
+    const req = http.request(s.base + p, {
+      method, agent: false,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text), 'cf-connecting-ip': freshIp() },
+    }, (res) => {
+      let data = ''
+      res.on('data', (c) => { data += c })
+      res.on('end', () => resolve({ status: res.statusCode, json: data ? JSON.parse(data) : null }))
+    })
+    req.on('error', reject)
+    const half = Math.floor(text.length / 2)
+    req.write(text.slice(0, half))
+    setTimeout(() => { midBody(); req.end(text.slice(half)) }, 50)
+  })
+}
+
+test('create and change: a device signed out while the body arrives writes nothing', async (t) => {
+  const { s, alice, create } = await world(t)
+  const { integration: v } = (await create({ slug: 'ci', display_name: 'CI' })).json
+  const other = createClientDevice(s.db, alice.id, 'laptop')
+  const made = await slowSend(s, 'POST', '/integrations', other.token, { slug: 'gh', display_name: 'GitHub' }, () => revokeDevice(s.db, other.deviceId))
+  assert.equal(made.status, 401)
+  assert.equal(s.db.prepare("SELECT COUNT(*) n FROM integrations WHERE slug='gh'").get().n, 0)
+  const third = createClientDevice(s.db, alice.id, 'tablet')
+  const changed = await slowSend(s, 'PATCH', `/integrations/${v.id}`, third.token, { display_name: 'Renamed' }, () => revokeDevice(s.db, third.deviceId))
+  assert.equal(changed.status, 401)
+  assert.equal(s.db.prepare('SELECT display_name FROM integrations WHERE device_id=?').get(v.id).display_name, 'CI')
 })
