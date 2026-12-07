@@ -10,6 +10,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { openDb } from '../src/db.js'
+import { createAgent } from '../src/auth.js'
+import { createItem } from '../src/items.js'
+import { adoptDevice } from '../src/integration-manage.js'
+import { setIntegrationsEnabled } from '../src/integration-api.js'
 
 // An ask with an integration cause anywhere in its lineage is the user's
 // alone: the Coordinator's approval is refused, whoever made the ask and
@@ -427,4 +431,24 @@ test('an idem room cite follows the one message it names; an unknown idem reads 
   assert.equal(lin(cite('flagged-idem-01')), true)
   // Unknown idem: the bare cite of the room, which holds the flagged row.
   assert.equal(lin(cite('nosuchidem01'), convo), true)
+})
+
+test('adopting an agent device as an integration works the stored answers out again', async (t) => {
+  const f = await fleet(t)
+  const db = f.s.db
+  const userId = f.alice.id
+  // A script on an ordinary agent device files an item; the Coordinator's turn answers it and posts in a room.
+  const script = createAgent(db, userId, 'script-box')
+  const { item } = createItem(db, { userId, kind: 'question', title: 'q', body: 'b', originConvoId: 'coord', originDeviceId: script.deviceId, createdBy: 'agent' })
+  const reply = { kind: 'item_reply', ref: `item:${item.num}@2026-11-02T10:00:00.000Z` }
+  assert.equal(recordRoomPublish(db, { userId, deviceId: f.coordDev.deviceId, roomId: 'room', seq: 31, msg: { from_convo_id: 'coord', causes: [reply] } }), true)
+  // And a Coordinator turn whose list could not be read.
+  assert.equal(recordRoomPublish(db, { userId, deviceId: f.coordDev.deviceId, roomId: 'room', seq: 32, msg: { from_convo_id: 'coord', causes: [{ kind: 'from_the_future', ref: 'x:1' }] } }), true)
+  const cite = (seq) => [{ kind: 'room_message', ref: `room:room@${seq}` }]
+  assert.equal(integrationInLineage(db, { userId, causes: cite(31) }), false)
+  assert.equal(integrationInLineage(db, { userId, causes: cite(32) }), false)
+  setIntegrationsEnabled(db, true)
+  adoptDevice({ db }, script.deviceId, { slug: 'script' })
+  assert.equal(integrationInLineage(db, { userId, causes: cite(31) }), true)
+  assert.equal(integrationInLineage(db, { userId, causes: cite(32) }), true)
 })

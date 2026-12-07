@@ -603,7 +603,7 @@ function scanLineage(db, userId, causes, depth, st) {
 // Coordinator origins) that turns out clean is deleted: it is a row the
 // journal would not have kept.
 // `adopted`: run again whenever an existing agent device becomes an
-// integration (none does yet; the hook for when one can). The items it filed turn into an
+// integration (adoptDevice, src/integration-manage.js). The items it filed turn into an
 // integration's at once, and lists that could not be read may now hide it,
 // so every stored answer is worked out again; a row stored with no causes
 // cannot tell an unreadable list from an empty one, and counts as holding
