@@ -4380,7 +4380,8 @@ agent), or a new feed is made; its open items awaiting the agent now await
 the user; its past comments are tagged with it as their source; its token
 keeps working, under the integration routes only (rotate it once for an
 `mti_` token). A socket the device still has open is closed by the
-server's revocation recheck. `matron-admin device revoke` refuses an
+server's revocation recheck, on its next frame or at the next revocation
+sweep, whichever comes first. `matron-admin device revoke` refuses an
 integration. An option given without its value (`--scopes` as the last
 word, or followed by another option) is refused, never read as left out.
 So is an option `create` or `adopt` does not know (`--scope` for

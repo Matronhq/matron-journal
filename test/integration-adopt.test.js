@@ -11,8 +11,8 @@ import { runAdmin } from '../bin/matron-admin.js'
 // integration identities §10 "Converting an existing script device"; the
 // adopt criterion of §12).
 
-async function world(t) {
-  const s = await startTestServer()
+async function world(t, opts = {}) {
+  const s = await startTestServer(opts)
   t.after(() => s.close())
   const alice = await createUser(s.db, 'alice', 'pw')
   const phone = createClientDevice(s.db, alice.id, 'phone')
@@ -149,4 +149,18 @@ test('a socket still open when its device is adopted is closed by the server', a
   const closed = new Promise((resolve) => c.ws.on('close', resolve))
   c.send({ op: 'ping' })
   await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error('socket not closed')), 3000))])
+})
+
+test('a silent socket still open when its device is adopted is closed by the revocation sweep', async (t) => {
+  const { s, alice, adopt } = await world(t, { revocationSweepMs: 100 })
+  const { dev } = scriptDevice(s, alice, 'quiet', 'c-quiet')
+  const c = await makeWsClient(s.base, { token: dev.token, cursor: null })
+  t.after(() => c.close())
+  await c.waitFor((f) => f.op === 'hello_ok', 3000)
+  const closed = new Promise((resolve) => c.ws.on('close', (code) => resolve(code)))
+  await adopt(dev.deviceId, ['--slug', 'quiet'])
+  // No frame from the socket: only the sweep can find it.
+  const code = await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error('socket not closed')), 3000))])
+  assert.equal(code, 4001)
+  assert.ok(c.frames.some((f) => f.op === 'error' && f.code === 'revoked'))
 })
