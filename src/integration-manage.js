@@ -491,7 +491,7 @@ export function adoptDevice(ctx, deviceId, { slug, scopes, displayName = null, c
     // The items it filed are an integration's from now on, and so is any
     // lineage that ran through them: the stored lineage answers are worked
     // out again (src/cause-hops.js).
-    backfillLineageFlags(db, { adopted: true })
+    backfillLineageFlags(db, { adopted: true, userId: dev.user_id })
     const r = db.prepare('SELECT * FROM integrations WHERE device_id=?').get(deviceId)
     say(db, fan, { userId: dev.user_id, convoId: feedConvoId, type: 'convo_meta', payload: feedMeta(r, { agent_device_id: null }) })
     const logId = logAdmin(db, deviceId, 'adopt', actor, { slug, display_name: name, scopes: wanted, feed, convo_id: feedConvoId, items_to_user: handed, comments_tagged: tagged }, now)

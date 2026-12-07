@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { openDb } from '../src/db.js'
-import { createAgent } from '../src/auth.js'
+import { createAgent, createUser } from '../src/auth.js'
 import { createItem } from '../src/items.js'
 import { adoptDevice } from '../src/integration-manage.js'
 import { setIntegrationsEnabled } from '../src/integration-api.js'
@@ -451,4 +451,45 @@ test('adopting an agent device as an integration works the stored answers out ag
   adoptDevice({ db }, script.deviceId, { slug: 'script' })
   assert.equal(integrationInLineage(db, { userId, causes: cite(31) }), true)
   assert.equal(integrationInLineage(db, { userId, causes: cite(32) }), true)
+})
+
+test('adoption only raises stored flags: a flag whose source hop was pruned stands, and no row is deleted', async (t) => {
+  const f = await fleet(t)
+  const db = f.s.db
+  const userId = f.alice.id
+  const now = Date.now()
+  const ins = db.prepare('INSERT INTO cause_hops(user_id, key, from_convo_id, to_convo_id, coordinator, causes, integration, lineage_checked, created_at) VALUES(?,?,?,?,?,?,?,1,?)')
+  // Carry-on X had an integration cause; carry-on R, ten days later, cites X
+  // and was flagged from it. Then X is pruned.
+  const x = 'carry_on:co_00000000000000aa'
+  const r = 'carry_on:co_00000000000000bb'
+  ins.run(userId, x, 'coord', 'ask', 1, JSON.stringify([integration]), 1, now - 20 * 86400000)
+  ins.run(userId, r, 'coord', 'ask', 1, JSON.stringify([{ kind: 'carry_on', ref: x }]), 1, now - 10 * 86400000)
+  // A clean marker row (no Coordinator, no origins).
+  ins.run(userId, 'room:room@40', 'ask', null, 0, JSON.stringify([{ kind: 'user_message', ref: 'ask:1' }]), 0, now - 1000)
+  db.prepare('DELETE FROM cause_hops WHERE key=?').run(x)
+  const ask = [{ kind: 'carry_on', ref: r }]
+  assert.equal(integrationInLineage(db, { userId, causes: ask }), true)
+  setIntegrationsEnabled(db, true)
+  const script = createAgent(db, userId, 'script-box')
+  adoptDevice({ db }, script.deviceId, { slug: 'script' })
+  assert.equal(integrationInLineage(db, { userId, causes: ask }), true, 'the flag stands')
+  assert.equal(db.prepare('SELECT integration FROM cause_hops WHERE key=?').get(r).integration, 1)
+  assert.ok(db.prepare('SELECT 1 FROM cause_hops WHERE key=?').get('room:room@40'), 'the marker row is kept')
+})
+
+test('adoption works out again the stored answers of the adopted device\'s user only', async (t) => {
+  const f = await fleet(t)
+  const db = f.s.db
+  const bob = await createUser(db, 'bob', 'pw')
+  // A hop of each user whose list could not be read (stored as none): the
+  // adopted pass counts it as holding an integration.
+  const ins = db.prepare("INSERT INTO cause_hops(user_id, key, from_convo_id, coordinator, causes, integration, lineage_checked, created_at) VALUES(?, 'carry_on:co_00000000000000cc', 'coord', 1, NULL, 0, 1, ?)")
+  ins.run(f.alice.id, Date.now())
+  ins.run(bob.id, Date.now())
+  const flagOf = (u) => db.prepare("SELECT integration FROM cause_hops WHERE user_id=? AND key='carry_on:co_00000000000000cc'").get(u).integration
+  setIntegrationsEnabled(db, true)
+  adoptDevice({ db }, createAgent(db, f.alice.id, 'script-box').deviceId, { slug: 'script' })
+  assert.equal(flagOf(f.alice.id), 1)
+  assert.equal(flagOf(bob.id), 0, 'another user\'s hops are untouched')
 })

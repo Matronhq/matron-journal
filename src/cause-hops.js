@@ -607,9 +607,15 @@ function scanLineage(db, userId, causes, depth, st) {
 // integration's at once, and lists that could not be read may now hide it,
 // so every stored answer is worked out again; a row stored with no causes
 // cannot tell an unreadable list from an empty one, and counts as holding
-// one. → { checked, cleared, deleted }.
-export function backfillLineageFlags(db, { adopted = false } = {}) {
-  const rows = db.prepare('SELECT user_id, key, coordinator, origins, causes, integration, from_convo_id, created_at FROM cause_hops ORDER BY created_at, rowid').all()
+// one. Adoption only adds an integration, so it only raises flags: a flag
+// stands even when the hop it came from has since been pruned (a missing
+// hop reads as clean), and no row is deleted. `userId`: only that user's
+// hops (adoption touches the adopted device's user alone).
+// → { checked, cleared, deleted }.
+export function backfillLineageFlags(db, { adopted = false, userId = null } = {}) {
+  const rows = userId == null
+    ? db.prepare('SELECT user_id, key, coordinator, origins, causes, integration, from_convo_id, created_at FROM cause_hops ORDER BY created_at, rowid').all()
+    : db.prepare('SELECT user_id, key, coordinator, origins, causes, integration, from_convo_id, created_at FROM cause_hops WHERE user_id=? ORDER BY created_at, rowid').all(userId)
   const set = db.prepare('UPDATE cause_hops SET integration=?, lineage_checked=1 WHERE user_id=? AND key=?')
   const del = db.prepare('DELETE FROM cause_hops WHERE user_id=? AND key=?')
   const out = { checked: 0, cleared: 0, deleted: 0 }
@@ -620,9 +626,10 @@ export function backfillLineageFlags(db, { adopted = false } = {}) {
       // When it was recorded the row was not yet in the table: a bare cite of
       // its own room must not find it, old flag and all.
       set.run(0, r.user_id, r.key)
-      const flag = r.causes == null ? (adopted || (r.integration === 1 && hidden) ? 1 : 0) : lineageFlag(db, r.user_id, causes, r.created_at, r.from_convo_id)
+      let flag = r.causes == null ? (adopted || (r.integration === 1 && hidden) ? 1 : 0) : lineageFlag(db, r.user_id, causes, r.created_at, r.from_convo_id)
+      if (adopted && r.integration === 1) flag = 1
       if (flag === 0 && r.integration === 1) out.cleared++
-      if (flag === 0 && r.coordinator === 0 && r.origins == null) { del.run(r.user_id, r.key); out.deleted++; continue }
+      if (!adopted && flag === 0 && r.coordinator === 0 && r.origins == null) { del.run(r.user_id, r.key); out.deleted++; continue }
       set.run(flag, r.user_id, r.key)
       out.checked++
     }
