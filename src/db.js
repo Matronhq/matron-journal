@@ -2264,6 +2264,7 @@ export function openDb(path) {
     user_id INTEGER NOT NULL REFERENCES users(id),
     convo_id TEXT NOT NULL,
     marked_at INTEGER,
+    bumped INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(user_id, convo_id)
   )`)

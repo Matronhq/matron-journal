@@ -39,7 +39,7 @@ import { recordCarryOn, recordRoomPublish, integrationInLineage } from './cause-
 import { wakeIfOffline as wakeIfOfflineShared, wakeConvoAgent as wakeConvoAgentShared, isWakeableAgent } from './wake.js'
 import { listPins, isSuccessorOfAPin, pinHintBeforeAppend, sendPinsFrame } from './pins.js'
 import { archiveChanges, sendArchiveFrame } from './archive.js'
-import { unreadMarkChanges, clearOnRead, sendUnreadMarkFrame } from './unread-marks.js'
+import { unreadMarkChanges, sendUnreadMarkFrame } from './unread-marks.js'
 import { coordinatorFor, getCoordinatorConvoId } from './coordinator.js'
 import { forwardPeopleMessage, isPeopleConvo } from './people-replies.js'
 import { forwardInboundMessage, isInboundConvo } from './inbound-replies.js'
@@ -2429,9 +2429,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // user's own message, it doesn't mean the user looked.
         if (conn.kind === 'client') {
           legacyReadAsSeen(db, conn.userId, msg.convo_id, conn.deviceId, r.upToSeq)
-          const now = Date.now()
-          const change = clearOnRead(db, conn.userId, msg.convo_id, now)
-          if (change) sendUnreadMarkFrame(hub, conn.userId, [change], now)
+          if (r.unreadMarkChange) sendUnreadMarkFrame(hub, conn.userId, [r.unreadMarkChange], r.ts)
         }
         break
       }

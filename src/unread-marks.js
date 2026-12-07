@@ -1,17 +1,20 @@
 // Marked unread conversations: the user's own view flag, synced to
-// every app like archive. Pure reads and writes over convo_unread_marks;
+// every app like archive. Stored in convo_unread_marks, with a badge
+// contribution when needed;
 // src/unread-marks-http.js owns auth, validation and the live frame.
 // A client read marker clears the flag; a bridge read marker does not.
 export const UNREAD_MARK_BATCH_MAX = 500
-const changeOf = (r) => ({ convo_id: r.convo_id, marked_unread: r.marked_at != null })
+const changeOf = (r) => ({ convo_id: r.convo_id, marked_unread: r.marked_at != null, unread_count: r.unread_count })
 
 // Every change at or after `since` (ms), clears included, or — with
 // no `since` — every conversation marked unread now. `at` is the value
 // to pass as `since` next time; the boundary millisecond comes again.
 export function unreadMarkChanges(db, userId, since = null) {
+  const select = `SELECT m.*, c.unread_count FROM convo_unread_marks m
+    JOIN conversations c ON c.id=m.convo_id AND c.owner_user_id=m.user_id WHERE m.user_id=?`
   const rows = since == null
-    ? db.prepare('SELECT * FROM convo_unread_marks WHERE user_id=? AND marked_at IS NOT NULL ORDER BY updated_at').all(userId)
-    : db.prepare('SELECT * FROM convo_unread_marks WHERE user_id=? AND updated_at>=? ORDER BY updated_at').all(userId, since)
+    ? db.prepare(select + ' AND m.marked_at IS NOT NULL ORDER BY m.updated_at').all(userId)
+    : db.prepare(select + ' AND m.updated_at>=? ORDER BY m.updated_at').all(userId, since)
   const at = rows.reduce((m, r) => Math.max(m, r.updated_at), since ?? 0)
   return { changes: rows.map(changeOf), at }
 }
@@ -20,31 +23,39 @@ export function unreadMarkChanges(db, userId, since = null) {
 // does not own and conversations already in the asked state are skipped.
 export function setMarkedUnread(db, userId, convoIds, marked, { now = Date.now() } = {}) {
   return db.transaction(() => {
-    const owned = db.prepare('SELECT 1 FROM conversations WHERE id=? AND owner_user_id=?')
-    const current = db.prepare('SELECT marked_at FROM convo_unread_marks WHERE user_id=? AND convo_id=?')
-    const mark = db.prepare(`INSERT INTO convo_unread_marks(user_id, convo_id, marked_at, updated_at)
-      VALUES(?,?,?,?)
-      ON CONFLICT(user_id, convo_id) DO UPDATE SET marked_at=excluded.marked_at, updated_at=excluded.updated_at`)
-    const clear = db.prepare('UPDATE convo_unread_marks SET marked_at=NULL, updated_at=? WHERE user_id=? AND convo_id=?')
+    const owned = db.prepare('SELECT unread_count, parent_convo_id FROM conversations WHERE id=? AND owner_user_id=?')
+    const current = db.prepare('SELECT marked_at, bumped FROM convo_unread_marks WHERE user_id=? AND convo_id=?')
+    const mark = db.prepare(`INSERT INTO convo_unread_marks(user_id, convo_id, marked_at, updated_at, bumped)
+      VALUES(?,?,?,?,?)
+      ON CONFLICT(user_id, convo_id) DO UPDATE SET marked_at=excluded.marked_at, updated_at=excluded.updated_at, bumped=excluded.bumped`)
+    const clear = db.prepare('UPDATE convo_unread_marks SET marked_at=NULL, updated_at=?, bumped=0 WHERE user_id=? AND convo_id=?')
+    const bump = db.prepare('UPDATE conversations SET unread_count=1 WHERE id=?')
+    const unbump = db.prepare('UPDATE conversations SET unread_count=MAX(unread_count-1, 0) WHERE id=?')
     const changes = []
     for (const id of new Set(convoIds)) {
-      if (!owned.get(id, userId)) continue
-      const isMarked = current.get(userId, id)?.marked_at != null
+      const convo = owned.get(id, userId)
+      if (!convo) continue
+      const previous = current.get(userId, id)
+      const isMarked = previous?.marked_at != null
       if (marked === isMarked) continue
-      if (marked) mark.run(userId, id, now, now)
-      else clear.run(now, userId, id)
-      changes.push({ convo_id: id, marked_unread: marked })
+      let count = convo.unread_count
+      if (marked) {
+        const bumped = count === 0 && convo.parent_convo_id == null ? 1 : 0
+        if (bumped) { bump.run(id); count = 1 }
+        mark.run(userId, id, now, now, bumped)
+      } else {
+        if (previous.bumped) { unbump.run(id); count = Math.max(count - 1, 0) }
+        clear.run(now, userId, id)
+      }
+      changes.push({ convo_id: id, marked_unread: marked, unread_count: count })
     }
     return changes
   })()
 }
 
-// Called after a client's read_marker. Returns the change, or null when
-// it was not marked. One primary-key lookup for the common case.
+// Called inside a client's read_marker transaction, before recomputing unread.
 export function clearOnRead(db, userId, convoId, now) {
-  const r = db.prepare('UPDATE convo_unread_marks SET marked_at=NULL, updated_at=? WHERE user_id=? AND convo_id=? AND marked_at IS NOT NULL')
-    .run(now, userId, convoId)
-  return r.changes ? { convo_id: convoId, marked_unread: false } : null
+  return setMarkedUnread(db, userId, [convoId], false, { now })[0] ?? null
 }
 
 // `at` is the change time, the app's next `since`.

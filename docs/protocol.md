@@ -1378,9 +1378,11 @@ Rows from before the stamp carry neither, and don't count.
 - Unread semantics: a user's own `send` never increments `unread_count` (it's
   their own message); agent-published/finalized events do. `read_marker`
   recomputes `unread_count` from events after `up_to_seq`, so
-  `up_to_seq >= last_seq` always resets it to 0. Certain event kinds are
-  never counted toward unread: `convo_meta` (a rename), `summary` (TOC metadata),
-  and `edit` (not new activity).
+  `up_to_seq >= last_seq` resets it to 0 unless a marked-unread flag remains.
+  Certain event kinds are never counted toward unread: `convo_meta` (a rename), `summary` (TOC metadata),
+  and `edit` (not new activity). A marked-unread top-level conversation counts
+  as 1 when it has no unread messages, otherwise its unread messages count
+  as usual.
 - Silent events: a message-type event (`text`, `prompt`, `file`, …) whose
   payload carries `silent: true` is content the user can read in the chat
   but is never told about. It appears in the conversation, replays and
@@ -2955,15 +2957,20 @@ not send it gets neither, so older apps see no change on connect.
 ### Marked unread (`/unread-marks`)
 
 The user's own marked-unread view flag for a conversation, synced to every
-app (`src/unread-marks.js`, `src/unread-marks-http.js`). It never changes
-`unread_count`, the push badge, or sends a push. Archive state is independent.
+app (`src/unread-marks.js`, `src/unread-marks-http.js`). A marked-unread
+top-level conversation with no unread messages counts as 1 in
+`unread_count` and hence in the badge (the sum of conversation unread counts).
+If it has unread messages, those count as usual and the mark adds nothing.
+Marking or unmarking sends no push. Archive state is independent.
 
-Stored in `convo_unread_marks(user_id, convo_id, marked_at, updated_at)`,
+Stored in `convo_unread_marks(user_id, convo_id, marked_at, updated_at, bumped)`,
 keyed by (user_id, convo_id). `marked_at` is ms or NULL when cleared;
-the row stays after clearing so catch-up sees the clear.
+the row stays after clearing so catch-up sees the clear. `bumped=1` means
+the mark contributes the synthetic unread count.
 
-Change object: `{convo_id, marked_unread: bool}`. Changes are versioned
-by `updated_at`: `since` returns changes at or after it, clears included
+Change object: `{convo_id, marked_unread: bool, unread_count: int}`, where
+`unread_count` is the conversation count after the change (including clears).
+Changes are versioned by `updated_at`: `since` returns changes at or after it, clears included
 (the boundary millisecond may come twice); `at` is the next `since`.
 
 | Route | Who | Body | Returns |

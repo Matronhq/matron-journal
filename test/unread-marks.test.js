@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createUser, createAgent } from '../src/auth.js'
-import { upsertConversation, append } from '../src/journal.js'
-import { openDb } from '../src/db.js'
+import { upsertConversation, append, markRead } from '../src/journal.js'
+import { openDb, unreadBadge } from '../src/db.js'
 import { setMarkedUnread, unreadMarkChanges, clearOnRead } from '../src/unread-marks.js'
 import { startTestServer, makeWsClient } from './helpers.js'
 
@@ -21,7 +24,7 @@ async function fleet(t) {
   return { s, alice, box, client, other, stranger }
 }
 
-const change = (marked_unread) => ({ convo_id: 'c1', marked_unread })
+const change = (marked_unread, unread_count = marked_unread ? 1 : 0) => ({ convo_id: 'c1', marked_unread, unread_count })
 const post = (s, token, unread, convo_ids = ['c1']) => s.http('/unread-marks', { method: 'POST', token, body: { convo_ids, unread } })
 
 test('unread marks: timestamp catch-up and durable clears', async (t) => {
@@ -40,9 +43,9 @@ test('unread marks: timestamp catch-up and durable clears', async (t) => {
 
 test('/unread-marks: ownership, idempotence, count and validation', async (t) => {
   const { s, alice, box, client } = await fleet(t)
-  append(s.db, { userId: alice.id, convoId: 'c1', sender: 'agent:box-a', type: 'text', payload: { body: 'hi' } })
+  for (let i = 0; i < 2; i++) append(s.db, { userId: alice.id, convoId: 'c1', sender: 'agent:box-a', type: 'text', payload: { body: 'hi' } })
   const count = () => s.db.prepare("SELECT unread_count FROM conversations WHERE id='c1'").get().unread_count
-  assert.equal(count(), 1)
+  assert.equal(count(), 2)
   assert.equal((await s.http('/unread-marks')).status, 401)
   assert.equal((await s.http('/unread-marks', { token: box.token })).status, 403)
   assert.equal((await post(s, box.token, true)).status, 403)
@@ -52,14 +55,14 @@ test('/unread-marks: ownership, idempotence, count and validation', async (t) =>
   assert.equal((await s.http('/unread-marks?since=-1', { token: client })).status, 400)
   const r = await post(s, client, true, ['c1', 'c1', 'b1', 'missing'])
   assert.equal(r.status, 200)
-  assert.deepEqual(r.json, { changes: [change(true)] })
+  assert.deepEqual(r.json, { changes: [change(true, 2)] })
   assert.deepEqual((await post(s, client, true)).json, { changes: [] })
-  assert.deepEqual((await s.http('/unread-marks', { token: client })).json.changes, [change(true)])
-  assert.equal(count(), 1)
-  assert.deepEqual((await post(s, client, false)).json, { changes: [change(false)] })
+  assert.deepEqual((await s.http('/unread-marks', { token: client })).json.changes, [change(true, 2)])
+  assert.equal(count(), 2)
+  assert.deepEqual((await post(s, client, false)).json, { changes: [change(false, 2)] })
   assert.deepEqual((await post(s, client, false)).json, { changes: [] })
   assert.deepEqual((await s.http('/unread-marks', { token: client })).json.changes, [])
-  assert.equal(count(), 1)
+  assert.equal(count(), 2)
 })
 
 test('unread marks: live frames, hello opt-in and read marker clearing', async (t) => {
@@ -80,19 +83,84 @@ test('unread marks: live frames, hello opt-in and read marker clearing', async (
   const bridge = await connect(box.token, { unread_marks_since: 0 })
   assert.equal(bridge.frames.find((f) => f.op === 'hello_ok').unread_marks, undefined)
   await post(s, client, false)
-  await phone.waitFor((f) => f.kind === 'unread_marks' && !f.changes[0].marked_unread)
+  assert.deepEqual((await phone.waitFor((f) => f.kind === 'unread_marks' && !f.changes[0].marked_unread)).changes, [change(false)])
   await post(s, client, true)
   const marked = await phone.waitFor((f) => f.kind === 'unread_marks' && f.changes[0].marked_unread)
+  assert.deepEqual(marked.changes, [change(true)])
   bridge.send({ op: 'read_marker', convo_id: 'c1' })
   await mac.waitFor((f) => f.type === 'read_marker')
   assert.deepEqual((await s.http('/unread-marks', { token: client })).json.changes, [change(true)])
+  assert.equal(unreadBadge(s.db, alice.id), 1)
+  append(s.db, { userId: alice.id, convoId: 'c1', sender: 'agent:box-a', type: 'text', payload: { body: 'hi' } })
+  assert.equal(unreadBadge(s.db, alice.id), 1)
   phone.frames.length = 0
   mac.frames.length = 0
   mac.send({ op: 'read_marker', convo_id: 'c1' })
   const cleared = await phone.waitFor((f) => f.kind === 'unread_marks')
   assert.deepEqual(cleared.changes, [change(false)])
+  assert.equal(unreadBadge(s.db, alice.id), 0)
   assert.deepEqual((await s.http('/unread-marks?since=' + marked.at, { token: client })).json, { changes: [change(false)], at: cleared.at })
   assert.deepEqual((await s.http('/unread-marks', { token: client })).json.changes, [])
   assert.equal(bob.frames.some((f) => f.kind === 'unread_marks'), false)
   assert.equal(bridge.frames.some((f) => f.kind === 'unread_marks'), false)
+})
+
+test('pure: mark contribution, bridge/client reads and badge', async (t) => {
+  const db = openDb(':memory:')
+  t.after(() => db.close())
+  const alice = await createUser(db, 'alice', 'pw')
+  upsertConversation(db, { id: 'c1', ownerUserId: alice.id })
+  const count = () => db.prepare("SELECT unread_count FROM conversations WHERE id='c1'").get().unread_count
+  const bumped = () => db.prepare("SELECT bumped FROM convo_unread_marks WHERE convo_id='c1'").get().bumped
+  const mark = (value) => setMarkedUnread(db, alice.id, ['c1'], value)
+  const message = (sender = 'agent:box-a', payload = { body: 'hi' }) => append(db, { userId: alice.id, convoId: 'c1', sender, type: 'text', payload })
+  assert.deepEqual(mark(true), [change(true)])
+  assert.equal(count(), 1)
+  assert.equal(bumped(), 1)
+  assert.equal(unreadBadge(db, alice.id), 1)
+  assert.deepEqual(mark(false), [change(false)])
+  assert.equal(count(), 0)
+  assert.equal(bumped(), 0)
+  assert.equal(unreadBadge(db, alice.id), 0)
+  message()
+  message()
+  assert.deepEqual(mark(true), [change(true, 2)])
+  assert.equal(bumped(), 0)
+  assert.deepEqual(mark(false), [change(false, 2)])
+  assert.equal(count(), 2)
+  markRead(db, alice.id, 'c1', null)
+  mark(true)
+  message('user:alice')
+  message('agent:box-a', { body: 'quiet', silent: true })
+  assert.equal(bumped(), 1)
+  markRead(db, alice.id, 'c1', null, 'agent:box-a')
+  assert.equal(count(), 1)
+  assert.deepEqual(unreadMarkChanges(db, alice.id).changes, [change(true)])
+  message()
+  assert.equal(count(), 1)
+  assert.equal(bumped(), 0)
+  message()
+  assert.equal(count(), 2)
+  markRead(db, alice.id, 'c1', null, 'agent:box-a')
+  assert.equal(count(), 1)
+  assert.equal(bumped(), 1)
+  message()
+  assert.equal(count(), 1)
+  assert.deepEqual(markRead(db, alice.id, 'c1', null).unreadMarkChange, change(false))
+  assert.equal(count(), 0)
+  assert.equal(unreadBadge(db, alice.id), 0)
+  assert.deepEqual(unreadMarkChanges(db, alice.id).changes, [])
+
+  upsertConversation(db, { id: 'child', ownerUserId: alice.id, parentConvoId: 'c1' })
+  assert.deepEqual(setMarkedUnread(db, alice.id, ['child'], true), [{ convo_id: 'child', marked_unread: true, unread_count: 0 }])
+  markRead(db, alice.id, 'child', null, 'agent:box-a')
+  assert.equal(unreadBadge(db, alice.id), 0)
+})
+
+test('/unread-marks: marking and unmarking never call the push pipeline', async (t) => {
+  const { s, client } = await fleet(t)
+  const appendPush = t.mock.method(s.pushPipeline, 'onAppend')
+  assert.equal((await post(s, client, true)).status, 200)
+  assert.equal((await post(s, client, false)).status, 200)
+  assert.equal(appendPush.mock.callCount(), 0)
 })
