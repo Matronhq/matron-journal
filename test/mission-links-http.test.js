@@ -43,6 +43,40 @@ test('POST /missions/:id/join: a conversation on another mission now joins (200,
   assert.equal(markerCount(s, 'c1', 'joined'), 1)
 })
 
+test('POST /missions/:id/join with role: sets the conversation\'s role and title, echoes it, 400 on a bad role, absent leaves it alone', async (t) => {
+  const { s, alice, agent } = await fleet(t)
+  upsertConversation(s.db, { id: 'c1', ownerUserId: alice.id, title: '[ab] topic', agentDeviceId: agent.deviceId })
+  const a = (await start(s, agent.token, { name: 'Mission A' })).json.mission
+  const title = () => s.db.prepare('SELECT title FROM conversations WHERE id=?').get('c1').title
+  const withRole = (role) => s.http(`/missions/${a.id}/join`, { method: 'POST', token: agent.token, body: { convo_id: 'c1', role } })
+  const r = await withRole('  Track D ')
+  assert.equal(r.status, 200); assert.equal(r.json.role, 'Track D')
+  assert.equal(title(), '[ab] Mission A · Track D')
+  const plain = await join(s, agent.token, a.id, 'c1')
+  assert.equal('role' in plain.json, false, 'a join without role answers as it always did')
+  assert.equal(title(), '[ab] Mission A · Track D', 'and leaves the role')
+  const refused = async (role, detail) => {
+    const res = await withRole(role)
+    assert.equal(res.status, 400, JSON.stringify(role))
+    assert.deepEqual(res.json, { error: 'bad_request', detail })
+  }
+  await refused('x'.repeat(31), 'role_too_long')
+  await refused(5, 'bad_role')
+  await refused('Track\u0000D', 'bad_role')
+  await refused('\u001b[31mTrack', 'bad_role')
+  await refused('Track\u2028D', 'bad_role')
+  assert.equal(title(), '[ab] Mission A · Track D')
+  // Format characters are stripped before storing: a bidi override never reaches the title.
+  assert.equal((await withRole('Track\u202e E\u200b')).json.role, 'Track E')
+  assert.equal(title(), '[ab] Mission A · Track E')
+  // A role of only zero-width characters clears it.
+  assert.equal((await withRole('\u200b\u200b')).json.role, null)
+  assert.equal(title(), '[ab] Mission A')
+  await withRole('Track D')
+  assert.equal((await withRole(null)).json.role, null)
+  assert.equal(title(), '[ab] Mission A')
+})
+
 test('POST /missions/:id/leave: ends the link, moves current, writes left + current_changed; repeat is a 200 no-op; no link, foreign or unknown convo is 404', async (t) => {
   const { s, agent, client } = await fleet(t)
   const a = (await start(s, agent.token, {})).json.mission

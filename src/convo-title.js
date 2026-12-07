@@ -21,6 +21,11 @@ import { markerTitleAllowed } from './privacy.js'
 // missions.name: an optional short name, trimmed, at most this many UTF-16
 // code units (JS .length, like the mission TITLE_MAX).
 export const MISSION_NAME_MAX = 40
+// A conversation's role on its mission (mission_conversations.role): one
+// line, trimmed, at most this many UTF-16 code units. Appended to the label
+// as " · <role>" so conversations sharing a mission can be told apart.
+export const MISSION_ROLE_MAX = 30
+const ROLE_SEPARATOR = ' · '
 // A mission label cut from the title is at most this long, "…" included.
 export const MISSION_LABEL_MAX = 40
 const ELLIPSIS = '…'
@@ -47,7 +52,36 @@ export function missionLabel(mission) {
   return `${cut.replace(/[\s,.;:!?–—-]+$/u, '')}${ELLIPSIS}`
 }
 
-// Pure: the display title. `mission` is { name, title } or null; `excluded`
+// A role follows the mission name's rule (missions.js validateMissionFields):
+// trimmed first, then one short line, so any C0/C1 control or U+2028/2029
+// left inside is refused, not folded.
+const ROLE_BAD_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+// Format characters (zero-width, bidi overrides such as U+202E) are stripped,
+// keeping U+200C/U+200D for emoji sequences, as sanitizeConsentText does.
+const ROLE_FORMAT_CHARS = /(?![\u200c\u200d])\p{Cf}/gu
+
+// A role as stored: trimmed, format characters stripped, inner whitespace
+// folded to one space; '' when none, or when only joiners and spaces are
+// left. → { role } or { detail }: 'bad_role' (not a string, or a control
+// character) or 'role_too_long' (over MISSION_ROLE_MAX after cleaning).
+export function checkRole(raw) {
+  if (raw == null) return { role: '' }
+  if (typeof raw !== 'string') return { detail: 'bad_role' }
+  const trimmed = raw.trim()
+  if (ROLE_BAD_CHARS.test(trimmed)) return { detail: 'bad_role' }
+  const role = trimmed.replace(ROLE_FORMAT_CHARS, '').replace(/\s+/g, ' ').trim()
+  if (!role.replace(/[\u200c\u200d\s]/g, '')) return { role: '' }
+  if (role.length > MISSION_ROLE_MAX) return { detail: 'role_too_long' }
+  return { role }
+}
+
+// checkRole's role, or null when it refuses one.
+export function normalizeRole(raw) {
+  const out = checkRole(raw)
+  return 'role' in out ? out.role : null
+}
+
+// Pure: the display title. `mission` is { name, title, role? } or null; `excluded`
 // is the caller's verdict on the row (system, sub-chat, room, private
 // mission) — see recomputeConvoTitle.
 export function composeTitle({ autoTitle, marker = '', short = '', mission = null, excluded = false }) {
@@ -56,7 +90,8 @@ export function composeTitle({ autoTitle, marker = '', short = '', mission = nul
   if (base.includes(' ↔️ ') || ROOM_MARKERS.some((m) => (marker || '').includes(m))) return base
   const label = missionLabel(mission)
   if (!label) return base
-  return `${marker ? `${marker} ` : ''}[${short}] ${label}`
+  const role = normalizeRole(mission.role) || ''
+  return `${marker ? `${marker} ` : ''}[${short}] ${label}${role ? `${ROLE_SEPARATOR}${role}` : ''}`
 }
 
 // The three columns a published title writes. Stored as NULL, not '', when
@@ -86,15 +121,17 @@ export function recomputeConvoTitle(db, convoId) {
   const row = db.prepare(`
     SELECT c.id, c.title, c.auto_title, c.session_short, c.title_marker, c.mission_id, c.parent_convo_id, c.system,
       m.name AS mission_name, m.title AS mission_title, m.origin_convo_id AS mission_origin,
+      l.role AS mission_role,
       (EXISTS (SELECT 1 FROM convo_agents ca WHERE ca.convo_id = c.id)
         OR EXISTS (SELECT 1 FROM agent_spawn_requests s WHERE s.room_id = c.id)
         OR EXISTS (SELECT 1 FROM person_rooms pr WHERE pr.owner_room_id = c.id OR pr.guest_room_id = c.id)) AS is_room
     FROM conversations c LEFT JOIN missions m ON m.id = c.mission_id AND m.user_id = c.owner_user_id
+    LEFT JOIN mission_conversations l ON l.mission_id = c.mission_id AND l.convo_id = c.id
     WHERE c.id = ?`).get(convoId)
   if (!row || row.auto_title == null) return null
   const excluded = row.system != null || row.parent_convo_id != null || !!row.is_room
   const mission = row.mission_title != null && !excluded && markerTitleAllowed(db, row.mission_origin, row.id)
-    ? { name: row.mission_name, title: row.mission_title }
+    ? { name: row.mission_name, title: row.mission_title, role: row.mission_role }
     : null
   const next = composeTitle({ autoTitle: row.auto_title, marker: row.title_marker || '', short: row.session_short || '', mission, excluded })
   if (next === row.title) return null
