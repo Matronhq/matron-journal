@@ -340,3 +340,14 @@ test('a second opener migrating between the other one\'s probe and ALTER', async
   addIntegrations(b)
   assert.equal(a.prepare('SELECT filed_by_device_id AS d FROM items WHERE id=?').get(id).d, 4242)
 })
+
+test('the audit pages read by index, newest first, with no sort of the whole history', () => {
+  const db = openDb(':memory:')
+  const plans = [
+    'SELECT id FROM integration_writes WHERE integration_device_id=? AND id < ? ORDER BY id DESC LIMIT ?',
+    "SELECT l.id FROM integration_admin_log l LEFT JOIN devices d ON d.id = l.actor_device_id AND d.kind = 'client' AND l.actor = 'client' WHERE l.integration_device_id=? AND l.id < ? ORDER BY l.id DESC LIMIT ?",
+  ].map((q) => db.prepare(`EXPLAIN QUERY PLAN ${q}`).all(1, 2, 3).map((r) => r.detail).join('; '))
+  assert.match(plans[0], /idx_integration_writes_device_id/)
+  assert.match(plans[1], /idx_integration_admin_log_device_id/)
+  for (const p of plans) assert.doesNotMatch(p, /TEMP B-TREE/)
+})

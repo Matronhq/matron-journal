@@ -3368,6 +3368,10 @@ function addIntegrationsLocked(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_integration_writes_device ON integration_writes(integration_device_id, ts);
     CREATE INDEX IF NOT EXISTS idx_integration_writes_ts ON integration_writes(ts);
+    -- The audit pages (src/integration-manage.js writesOf, adminLogOf) go
+    -- newest first by id: without these SQLite sorts the device's whole
+    -- history before LIMIT.
+    CREATE INDEX IF NOT EXISTS idx_integration_writes_device_id ON integration_writes(integration_device_id, id);
     CREATE TABLE IF NOT EXISTS integration_admin_log(
       id                     INTEGER PRIMARY KEY AUTOINCREMENT,
       integration_device_id  INTEGER NOT NULL,
@@ -3379,6 +3383,7 @@ function addIntegrationsLocked(db) {
       detail                 TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_integration_admin_log_device ON integration_admin_log(integration_device_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_integration_admin_log_device_id ON integration_admin_log(integration_device_id, id);
     CREATE TABLE IF NOT EXISTS integration_held_markers(
       id         INTEGER PRIMARY KEY AUTOINCREMENT,
       item_id    TEXT NOT NULL,
