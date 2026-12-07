@@ -154,6 +154,8 @@ export const ROUTES = [
   gated('POST', '/grants/:id/answer'),
   gated('GET', '/missions/:id/shares'),
   gated('POST', '/missions/:id/shares'),
+  gated('PATCH', '/missions/:id/shares/:grant'),
+  gated('DELETE', '/missions/:id/shares/:grant'),
   gated('GET', '/projects/:id/shares'),
   gated('POST', '/projects/:id/shares'),
   gated('GET', '/contacts'),

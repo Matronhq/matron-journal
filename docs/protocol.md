@@ -7253,6 +7253,8 @@ out of a block, and only a client device may call it.
 ```
 POST   /missions/:id/shares {contact, level, brief?, exclude_media?, keep_level?, convo_id?}   201|202 {grant, pending} | 200 {grant, existing:true}
 GET    /missions/:id/shares                               {grants} — the owner's grants on one mission
+PATCH  /missions/:id/shares/:grant {level}                200 {grant} | 201 {grant, pending:'peer'} — owner client only
+DELETE /missions/:id/shares/:grant                        200 {grant} — owner client only
 POST   /projects/:id/shares {contact, level:'owner', brief, exclude_media?, keep_level?, convo_id?}   hand-over only (below)
 GET    /projects/:id/shares                               {grants} — the owner's grants on one project
 GET    /grants[?direction=in|out][&state=]                {grants} — live rows unless a state is named
@@ -7282,12 +7284,39 @@ change; the owner's side shows the raise's asker as `pending_requested_by`.
 A raise that ends before the owner approves leaves the grantee's view of
 the grant exactly as it was. Asking for the level the contact already has,
 or a lower one, is `200 {existing:true}`.
+**Managing access from a client.** Use `level: 'read'` for Viewer and
+`level: 'contribute'` for Editor. Offer either with the existing POST
+route (no `convo_id` needed): the client's own action is approval, so only
+the recipient gets an acceptance card. List with GET and identify a row
+by its `id`, `contact_id` and `grantee`. Show `pending` and
+`awaiting_owner` as pending; for an active grant with a pending raise,
+show the target `pending_level` as pending but continue to use the actual
+`level` for access. Hand-over offers/records (`level: 'owner'` or
+`pending_level: 'owner'`) are distinct from access levels; an accepted
+owner grant is a record of a transfer, not access.
+
+PATCH sets an active mission grant's level. Lowering `contribute` to
+`read` takes effect immediately (200, no card); raising `read` to
+`contribute` gives 201 with `pending: 'peer'` and a recipient acceptance
+card, leaving read access until acceptance. Repeating the current level
+with no pending ask is 200 `{grant, existing:true}`. A change requires a
+client of the mission owner; the mission and grant must match (404 if
+not owned or not found; 403 for agents). Only the two access levels are
+accepted (400 otherwise). Conflicts (409) include `not_active` for
+non-active rows, `pending` for an outstanding ask, and
+`level_unavailable` for a hand-over record or a federated downgrade.
+Federated raises use the existing grant-offer raise protocol; that protocol
+has no immediate downgrade operation. Removing with DELETE revokes the
+grant immediately, including its pending offer, and returns the revoked
+row. The existing DELETE /grants/:id also permits a grantee to leave.
+Use POST with `level: 'owner'` and `brief` for a hand-over, not PATCH.
+
 States: `awaiting_owner` (the owner's agent asked, 24 h) → `pending` (the
 grantee's accept card is open) → `active`; `declined`, `revoked`
 (`revoked_by`: `owner` | `grantee` | `contact_removed`), `expired`.
 
-`contact` is the owner's contact row id or a same-journal user name; the
-two must be mutual contacts (409 `not_contact`). `level` defaults to
+`contact` is the owner's contact row id, a same-journal user name, or a
+federated address; the two must be mutual contacts (409 `not_contact`). `level` defaults to
 `read`; `contribute` lets the grantee write (*Contributors*, below);
 `owner` is a hand-over (*Hand-over*, below). A mission born on a private device is 409
 `private_mission`. The mission is resolved through the caller's own sieve.
@@ -7422,14 +7451,14 @@ Every transition appends one `people` event to **each** side's People
 conversation: `{event, summary, contact_id, peer:{name,address}, grant_id?,
 level?, mission?:{id,num,title}, owner?, by?}` with `event` one of
 `contact.requested|received|accepted|declined|removed|blocked|unblocked`
-and `grant.offered|received|accepted|declined|revoked`, and for a
+and `grant.offered|received|accepted|declined|revoked|lowered`, and for a
 hand-over `grant.handover_offered|handover_received|handover_accepted|handover_declined|handover_ended`
 (with `project?:{id,num,title}` for a project). Never a push.
 
 Ephemeral frames, client sockets only:
 
 ```
-{kind:'people', event:'changed', contact_id?|grant_id?}        refetch /contacts and /grants
+{kind:'people', event:'changed', contact_id?|grant_id?|session_share_id?}  refetch contacts, grants/mission shares, or session shares
 {kind:'shared', event:'mission_added',   mission_id, grant_id, owner}
 {kind:'shared', event:'mission_changed', mission_id, what:'milestone'|'item'|'mission'|'grant', owner, grant_id?}
 {kind:'shared', event:'mission_removed', mission_id, grant_id}
@@ -7438,8 +7467,9 @@ Ephemeral frames, client sockets only:
 `mission_changed` fires on every milestone, item write and mission
 update/close on a granted mission. It is an invalidation: the grantee
 refetches through the sieved reads above. `what: 'grant'` (with `grant_id`)
-is the grantee's accept of a raise (read → contribute): the mission was
-already in their list and their level changed, so they refetch the grant
+is the grantee's accept of a raise (read → contribute) or the owner's
+immediate lowering (contribute → read): the mission was already in their
+list and their level changed, so they refetch the grant
 too. `mission_added` is only for a share that is new to them.
 
 ### Contributors
@@ -7710,6 +7740,20 @@ POST   /session-shares {convo_id, contact}   agent: parks (202, pending:'owner')
 DELETE /session-shares/:id                   agent or client of the sharer
 POST   /session-shares/:id/answer {decision} approve|decline, client only
 ```
+
+GET returns `{session_shares:[session_share]}`; POST, DELETE and
+answer return `{session_share}` (a parked POST also has `pending: 'owner'`).
+Each row is `{id, convo_id, title, contact_id, contact, state,
+requested_by, created_at, updated_at, revoked_at}`; `contact` is the
+name or federated address. A client filtering by `convo_id` must own
+that conversation (404 otherwise). Only live rows are listed:
+`awaiting_user` (pending owner approval) and `active`. Session shares
+have no level and no recipient acceptance: the direct client's own
+action activates the share. A room request still requires the separate
+approvals below; session transcripts do not cross. On creation, answer,
+expiry or removal the owner's clients receive
+`{kind:'people', event:'changed', session_share_id}` to refetch.
+This applies to local and federated session shares.
 
 The session must be a top-level, non-system conversation of the caller,
 managed by one of the caller's own non-private agent devices (`404`
