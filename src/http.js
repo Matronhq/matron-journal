@@ -1094,6 +1094,10 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // each be able to start the other's box, so that name stays with the
         // account that has it (see wakeNameShared in src/wake.js).
         const renamedKind = db.prepare('SELECT kind FROM devices WHERE id=? AND user_id=?').get(renamedId, who.userId)?.kind
+        // An integration's name is its display name, changed (and audited)
+        // through PATCH /integrations/:id; after removal its device row
+        // keeps the name as the label of what it wrote.
+        if (renamedKind === 'integration') return json(res, 409, { error: 'integration_device' })
         if (renamedKind === 'agent' && nameClashesForWake(db, who.userId, clean)) return json(res, 409, { error: 'name_taken' })
         if (!renameOwnedDevice(db, who.userId, renamedId, clean)) return json(res, 404, { error: 'not_found' })
         // A consent ask aimed at a protected box names it in its subject

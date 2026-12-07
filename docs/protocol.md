@@ -4350,8 +4350,9 @@ user's integration, or an id that is none, is `404 not_found`.
   what it wrote is `{type: 'integration', slug: null, display_name,
   device_id}`, so a later integration with the same slug is never taken
   for the same author.
-- **Device routes.** `POST /devices/:id/revoke` on an integration answers
-  `409 integration_device` and changes nothing; `GET /devices` leaves
+- **Device routes.** `POST /devices/:id/revoke` and `POST
+  /devices/:id/rename` on an integration answer `409 integration_device`
+  and change nothing (rename it through `PATCH /integrations/:id`); `GET /devices` leaves
   integrations out.
 - **Management audit.** Every change writes one row per thing it changes
   (`create`, `rename`, `scopes`, `push_level`, `caps`, `rotate`,
@@ -9301,7 +9302,9 @@ The name is sanitised (control characters flattened, whitespace collapsed,
 trimmed) and then capped at 40 characters — over the cap is rejected with
 400 `{error:'bad_request'}`, never truncated, as is an empty or non-string
 name. Not-owned and nonexistent ids are indistinguishable (404), same as
-revoke. Any device kind may be renamed, including the caller's own, and
+revoke. Any device kind but an integration (409
+`{error:'integration_device'}`; `PATCH /integrations/:id` renames one) may
+be renamed, including the caller's own, and
 duplicate names are allowed within one account (pairing only warns about
 them). One exception: an agent device may not take a box name (a name the
 wake command could take, see "Wake-before-spawn") that another account's
