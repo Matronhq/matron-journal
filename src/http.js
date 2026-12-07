@@ -964,6 +964,10 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // revocation"): HTTP 401s on the next call, WS closes next-frame or
         // via the ≤60s sweep. Not-owned and nonexistent are indistinguishable.
         const revokedId = Number(dm[1])
+        // An integration is not revoked this way: deleting its device row
+        // would take its feed and every ask it filed out of the user's
+        // counts. Not-owned and nonexistent still fall through to the 404s.
+        if (db.prepare("SELECT 1 FROM devices WHERE id=? AND user_id=? AND kind='integration'").get(revokedId, who.userId)) return json(res, 409, { error: 'integration_device' })
         // Once the account has an approval key, a revoke must not be a way
         // back to an account without one. Signing YOURSELF out needs no
         // signature and leaves your keys enrolled, detached, for the app to
