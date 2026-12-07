@@ -118,13 +118,18 @@ export function requireIntegrationRecord(db, userId, deviceId) {
 // keeps 90 days (src/retention.js), so an integration silent that long
 // reads `last_write_at: null` again.
 // `writes_today` is `today.writes`, flat for the apps' list row.
+// The activity reads share one read transaction: the admin CLI is another
+// connection, and a write the server commits between them must not show in
+// one and not the others.
 export function integrationView(db, row, now = Date.now()) {
-  const last = db.prepare("SELECT MAX(ts) AS ts FROM integration_writes WHERE integration_device_id=? AND result='ok'").get(row.device_id).ts
-  const days = db.prepare(`SELECT (ts / ${DAY}) AS day, COUNT(*) AS writes FROM integration_writes
-    WHERE integration_device_id=? AND result='ok' AND ts>=? GROUP BY day ORDER BY day DESC`)
-    .all(row.device_id, utcDayStart(now) - 6 * DAY)
-    .map((d) => ({ date: utcDate(d.day * DAY), writes: d.writes }))
-  const today = writesToday(db, row.device_id, now)
+  const { last, days, today } = db.transaction(() => ({
+    last: db.prepare("SELECT MAX(ts) AS ts FROM integration_writes WHERE integration_device_id=? AND result='ok'").get(row.device_id).ts,
+    days: db.prepare(`SELECT (ts / ${DAY}) AS day, COUNT(*) AS writes FROM integration_writes
+      WHERE integration_device_id=? AND result='ok' AND ts>=? GROUP BY day ORDER BY day DESC`)
+      .all(row.device_id, utcDayStart(now) - 6 * DAY)
+      .map((d) => ({ date: utcDate(d.day * DAY), writes: d.writes })),
+    today: writesToday(db, row.device_id, now),
+  }))()
   return {
     id: row.device_id, slug: row.slug, display_name: row.display_name, scopes: parseJson(row.scopes, []),
     push_level: row.push_level, caps: parseJson(row.caps, null), feed_convo_id: row.feed_convo_id,

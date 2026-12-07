@@ -4,9 +4,13 @@ import assert from 'node:assert/strict'
 import { startTestServer } from './helpers.js'
 import { createUser, createAgent, createClientDevice } from '../src/auth.js'
 import { setIntegrationsEnabled, setIntegrationLimit } from '../src/integration-api.js'
-import { hashIntegrationToken } from '../src/integrations.js'
+import { hashIntegrationToken, insertIntegration } from '../src/integrations.js'
 import { runAdmin } from '../bin/matron-admin.js'
-import { adminLogOf, adminLogSummary } from '../src/integration-manage.js'
+import { adminLogOf, adminLogSummary, integrationView } from '../src/integration-manage.js'
+import { openDb } from '../src/db.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { feedSnippet } from '../src/journal.js'
 import { revokeDevice } from '../src/auth.js'
 
@@ -683,4 +687,42 @@ test('create and change: a device signed out while the body arrives writes nothi
   const changed = await slowSend(s, 'PATCH', `/integrations/${v.id}`, third.token, { display_name: 'Renamed' }, () => revokeDevice(s.db, third.deviceId))
   assert.equal(changed.status, 401)
   assert.equal(s.db.prepare('SELECT display_name FROM integrations WHERE device_id=?').get(v.id).display_name, 'CI')
+})
+
+test('the view reads its activity from one snapshot: a write committed by another connection midway shows in all of it or none', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'integ-view-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const a = openDb(path.join(dir, 'j.db'))
+  const b = openDb(path.join(dir, 'j.db'))
+  t.after(() => { a.close(); b.close() })
+  const alice = await createUser(a, 'alice', 'pw')
+  const { deviceId } = insertIntegration(a, { userId: alice.id, slug: 'ci', displayName: 'CI', scopes: ['messages'] })
+  const row = a.prepare('SELECT * FROM integrations WHERE device_id=?').get(deviceId)
+  const now = Date.now()
+  // The server (connection b) commits the first accepted write right
+  // after the view's first read.
+  let fired = false
+  const racing = new Proxy(a, {
+    get(target, k) {
+      if (k !== 'prepare') { const v = target[k]; return typeof v === 'function' ? v.bind(target) : v }
+      return (sql) => {
+        const st = target.prepare(sql)
+        if (!sql.includes('MAX(ts)')) return st
+        return {
+          get: (...args) => {
+            const r = st.get(...args)
+            if (!fired) {
+              fired = true
+              b.prepare("INSERT INTO integration_writes(integration_device_id, ts, route, http_status, result) VALUES(?, ?, 'POST /integration/v1/messages', 201, 'ok')").run(deviceId, now)
+            }
+            return r
+          },
+        }
+      }
+    },
+  })
+  const v = integrationView(racing, row, now)
+  assert.ok(fired)
+  assert.deepEqual([v.last_write_at, v.writes_today, v.days.length], [null, 0, 0])
+  assert.equal(integrationView(a, row, now).writes_today, 1)
 })
