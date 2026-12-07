@@ -537,6 +537,9 @@ async function handleCreate(ctx, req, res, who) {
 async function handlePatch(ctx, req, res, who, item) {
   const { db } = ctx
   const body = await readBody(req)
+  // As in handleItemSubRoute: the item may have moved while the body was read.
+  item = visibleItem(db, who, item.id, { write: true })
+  if (!item) return notFound(res)
   // Body attachments are set at create only (v1). Silently dropping them
   // told a client its blob had landed when nothing was written, so an
   // attempt is a bad request rather than a no-op field.

@@ -274,6 +274,41 @@ test('a closed item\'s held replies wait until it is reopened', async (t) => {
   assert.equal(w.held().length, 0)
 })
 
+// Sends the headers of an agent's write, runs `between`, then the body.
+async function slowWrite(w, method, path, payload, between) {
+  const body = JSON.stringify(payload)
+  const { request } = await import('node:http')
+  const u = new URL(w.s.base)
+  return new Promise((resolve, reject) => {
+    const req = request({ host: u.hostname, port: u.port, path, method,
+      headers: { authorization: `Bearer ${w.box.token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (r) => {
+      let data = ''
+      r.on('data', (c) => { data += c })
+      r.on('end', () => resolve({ status: r.statusCode, data }))
+    })
+    req.on('error', reject)
+    req.flushHeaders()
+    setTimeout(async () => {
+      try { await between(); req.end(body) } catch (err) { reject(err) }
+    }, 100)
+  })
+}
+
+test('an agent\'s edit of an item that moves into a private conversation while its body is read answers 404', async (t) => {
+  const w = await world(t)
+  pinDevicePrivate(w.db, w.boxB.deviceId, true)
+  const q = await w.file({ kind: 'question', title: 'Merge it?', actions: ['Merge'] })
+  assert.equal((await w.comment(q.id, { body: 'on it' })).json.forwarded, true)
+  assert.equal(w.row(q.id).origin_convo_id, 'coord')
+  const res = await slowWrite(w, 'PATCH', `/items/${q.id}`, { title: 'Renamed' }, async () => {
+    assert.equal((await w.point('coord2')).status, 200)
+    assert.equal(w.row(q.id).origin_convo_id, 'coord2')
+  })
+  assert.equal(res.status, 404, res.data)
+  assert.ok(!res.data.includes('coord2') && !res.data.includes('Coordinator 2'))
+  assert.equal(w.row(q.id).title, 'Merge it?')
+})
+
 test('an agent\'s comment on an item that moves into a private conversation while its body is read answers 404', async (t) => {
   const w = await world(t)
   pinDevicePrivate(w.db, w.boxB.deviceId, true)
