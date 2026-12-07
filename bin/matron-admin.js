@@ -396,8 +396,12 @@ export async function runAdmin(db, argv, deps = {}) {
   if (a === 'device' && b === 'revoke') {
     const deviceId = Number(argv[2])
     if (!Number.isInteger(deviceId)) throw new Error(USAGE)
-    const existing = db.prepare('SELECT id, user_id FROM devices WHERE id=?').get(deviceId)
+    const existing = db.prepare('SELECT id, user_id, kind FROM devices WHERE id=?').get(deviceId)
     if (!existing) throw new Error(`no such device: ${deviceId}`)
+    // An integration's row carries its feed and the asks it filed: deleting
+    // it here would take them out of the user's counts, as POST
+    // /devices/:id/revoke refuses to.
+    if (existing.kind === 'integration') throw new Error(`device ${deviceId} is an integration; it is not revoked as a device`)
     // Its approval keys go with it (auth.js revokeDevice): each one's
     // removal is announced, as from the device list in the apps.
     const keys = activeKeysOfDevice(db, existing.user_id, deviceId)
