@@ -5865,10 +5865,16 @@ the file named by `MATRON_SECURITY_LOG` (when set):
 A line never carries message or task text, passwords, codes, tokens,
 statements, signatures or public keys. Recording never fails the request
 that caused it: a file that cannot be written is reported once on stderr and
-the event still goes to the database and stdout.
+the event still goes to the database and stdout. The exception is the
+integration management events (`integration_created`,
+`integration_scopes_widened`, `integration_rotated`,
+`integration_revoked`): they are stored in the change's own transaction,
+and if the event cannot be stored in the database the change rolls back
+and the call answers `500`.
 
 An event is recorded once per real occurrence, after the change it
-describes has committed: a refused or rolled-back request records nothing,
+describes has committed (the integration management events above: with
+it, in its transaction): a refused or rolled-back request records nothing,
 and a request that changes nothing (a switch set to the value it has)
 records nothing either. The exceptions are `approval_invalid` and what may
 follow it (`device_signed_out_bad_signatures`, `enrolment_locked`): they
