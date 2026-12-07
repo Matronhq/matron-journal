@@ -86,8 +86,13 @@ export function checkCaps(caps) {
     if (!CAP_KEYS.includes(k) || !Number.isInteger(v) || v < 1 || v > INTEGRATION_LIMIT_MAX) refuse(400, 'caps_invalid', { detail: `caps are {questions?, notices?}, whole numbers from 1 to ${INTEGRATION_LIMIT_MAX}` })
     out[k] = v
   }
-  return Object.keys(out).length ? out : null
+  // Stored in CAP_KEYS order, whatever order they came in.
+  const sorted = Object.fromEntries(CAP_KEYS.filter((k) => k in out).map((k) => [k, out[k]]))
+  return Object.keys(sorted).length ? sorted : null
 }
+
+// Whether two stored caps objects hold the same caps, key order aside.
+const sameCaps = (a, b) => (a == null || b == null ? a == b : CAP_KEYS.every((k) => a[k] === b[k]))
 
 const parseJson = (text, fallback) => {
   if (text == null) return fallback
@@ -368,7 +373,7 @@ export function updateIntegration(ctx, userId, deviceId, input, actor, now = Dat
       logAdmin(db, deviceId, 'push_level', actor, { from: cur.push_level, to: next.push_level }, now)
     }
     const oldCaps = parseJson(cur.caps, null)
-    if (next.caps !== undefined && JSON.stringify(next.caps) !== JSON.stringify(oldCaps)) {
+    if (next.caps !== undefined && !sameCaps(next.caps, oldCaps)) {
       db.prepare('UPDATE integrations SET caps=? WHERE device_id=?').run(next.caps == null ? null : JSON.stringify(next.caps), deviceId)
       logAdmin(db, deviceId, 'caps', actor, { from: oldCaps, to: next.caps }, now)
     }

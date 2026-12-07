@@ -754,3 +754,16 @@ test('create and adopt read the enable switch inside their transaction: a disabl
   assert.equal(a.prepare('SELECT COUNT(*) n FROM integrations').get().n, 0)
   assert.equal(a.prepare('SELECT kind FROM devices WHERE id=?').get(script.deviceId).kind, 'agent')
 })
+
+test('PATCH caps: the same caps in another key order change nothing; a changed cap still does', async (t) => {
+  const { s, client, create } = await world(t)
+  const { integration: v } = (await create({ slug: 'ci', display_name: 'CI', caps: { questions: 3, notices: 5 } })).json
+  // A row stored before caps were kept in one order.
+  s.db.prepare('UPDATE integrations SET caps=? WHERE device_id=?').run('{"notices":5,"questions":3}', v.id)
+  assert.equal((await client('PATCH', `/integrations/${v.id}`, { caps: { questions: 3, notices: 5 } })).status, 200)
+  assert.equal((await client('PATCH', `/integrations/${v.id}`, { caps: { notices: 5, questions: 3 } })).status, 200)
+  assert.deepEqual(adminLog(s.db, v.id).map((x) => x.action), ['create'])
+  assert.equal((await client('PATCH', `/integrations/${v.id}`, { caps: { notices: 5, questions: 4 } })).status, 200)
+  assert.deepEqual(adminLog(s.db, v.id).map((x) => x.action), ['create', 'caps'])
+  assert.equal(s.db.prepare('SELECT caps FROM integrations WHERE device_id=?').get(v.id).caps, '{"questions":4,"notices":5}')
+})
