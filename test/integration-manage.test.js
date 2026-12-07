@@ -39,6 +39,14 @@ async function world(t) {
 
 const adminLog = (db, id) => db.prepare('SELECT * FROM integration_admin_log WHERE integration_device_id=? ORDER BY id').all(id)
 const tick = () => new Promise((r) => setTimeout(r, 20))
+// The daily caps and today's counts are per UTC day, read from the real
+// clock (the server has no clock seam for them): a test that counts them
+// starts outside the last seconds of a UTC day, so its requests share one.
+const DAY_MS = 24 * 3600000
+async function oneUtcDay(margin = 10000) {
+  const left = DAY_MS - (Date.now() % DAY_MS)
+  if (left < margin) await new Promise((r) => setTimeout(r, left + 50))
+}
 
 test('create: defaults, token once, feed titled with the cleaned name, audit and security event', async (t) => {
   const { s, phone, client, as, create, lines } = await world(t)
@@ -187,6 +195,7 @@ test('PATCH: rename retitles the feed in the same change; scopes, push level and
 })
 
 test('caps set through POST and PATCH change only that integration', async (t) => {
+  await oneUtcDay()
   const { s, client, as, create } = await world(t)
   const all = ['messages', 'notices', 'questions', 'update_own']
   const a = (await create({ slug: 'a', display_name: 'A', scopes: all, caps: { questions: 1 } })).json
@@ -207,6 +216,7 @@ test('caps set through POST and PATCH change only that integration', async (t) =
 })
 
 test('list and reads: last write, counts, request audit and management audit, user only', async (t) => {
+  await oneUtcDay()
   const { s, alice, client, as, create } = await world(t)
   const { integration: v, token } = (await create({ slug: 'ci', display_name: 'CI' })).json
   for (let i = 0; i < 3; i++) assert.equal((await as(token)('POST', '/integration/v1/messages', { text: `m${i}` })).status, 201)
@@ -552,6 +562,7 @@ test('the admin CLI refuses an option given without its value, and switches inte
 })
 
 test('list and single GET carry writes_today and last_write_at (null before any write)', async (t) => {
+  await oneUtcDay()
   const { client, as, create } = await world(t)
   const { integration: v, token } = (await create({ slug: 'ci', display_name: 'CI' })).json
   assert.equal(v.writes_today, 0)
