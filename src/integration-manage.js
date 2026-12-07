@@ -114,7 +114,9 @@ export function requireIntegrationRecord(db, userId, deviceId) {
 
 // One integration as the apps see it: what it is, what it may do, and what
 // it did lately (from its request audit: the last accepted write, today's
-// counts and the accepted writes of the last seven UTC days).
+// counts and the accepted writes of the last seven UTC days). The audit
+// keeps 90 days (src/retention.js), so an integration silent that long
+// reads `last_write_at: null` again.
 // `writes_today` is `today.writes`, flat for the apps' list row.
 export function integrationView(db, row, now = Date.now()) {
   const last = db.prepare("SELECT MAX(ts) AS ts FROM integration_writes WHERE integration_device_id=? AND result='ok'").get(row.device_id).ts

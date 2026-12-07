@@ -4280,8 +4280,9 @@ integration's `:id` is its device id.
 A `view` is `{id, slug, display_name, scopes, push_level, caps,
 feed_convo_id, created_at, created_by_device_id, revoked, revoked_at,
 removed, removed_at, last_write_at, writes_today, today: {writes, questions, notices}, days:
-[{date, writes}]}`: `last_write_at` is the newest accepted write (epoch
-ms, `null` before the first), `writes_today` the number of accepted writes
+[{date, writes}]}`: `last_write_at` is the newest accepted write in the
+request audit (epoch ms; `null` before the first, and again once the
+audit has dropped them all: it keeps 90 days), `writes_today` the number of accepted writes
 of the current UTC day (the same as `today.writes`), `today` those writes
 with the filings among them counted by kind, `days` those of the last
 seven UTC days that had any. A removed integration stays in the list
