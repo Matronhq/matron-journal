@@ -120,6 +120,50 @@ test('codex provider: a child that ignores SIGTERM still gets the SIGKILL after 
   assert.equal(alive(pid), false, 'the SIGKILL was not cancelled by the launcher closing')
 })
 
+test('codex provider: a child that left the group and holds stdout does not hold the request past the SIGKILL', async (t) => {
+  const { home, s } = direct(t, 'escape', { timeoutMs: 300, killGraceMs: 300 }, { concurrency: 1 })
+  const pidFile = path.join(home, 'escaped.pids')
+  // Killed here, not in t.after: codexHome's own t.after removes home first.
+  try {
+    const t0 = Date.now()
+    assert.deepEqual(await s.summarise(who, { prompt: 'p' }), { status: 'upstream_failed' })
+    assert.ok(Date.now() - t0 < 3000, 'settled at the SIGKILL, not left hanging')
+    assert.equal((await s.summarise(who, { prompt: 'p' })).status, 'upstream_failed', 'the slot was freed (not busy)')
+    assert.equal(fs.readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).length, 2)
+  } finally {
+    let pids = []
+    try { pids = fs.readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number) } catch { /* none */ }
+    for (const pid of pids) try { process.kill(pid, 'SIGKILL') } catch { /* gone */ }
+  }
+})
+
+for (const [mode, status] of [['leftover', 'ok'], ['leftover-fail', 'upstream_failed']]) {
+  test(`codex provider: a run that ends on its own (${status}) leaves nothing behind in its group`, async (t) => {
+    const { home, s } = direct(t, mode)
+    assert.equal((await s.summarise(who, { prompt: 'p' })).status, status)
+    const pid = Number(fs.readFileSync(path.join(home, 'grandchild.pid'), 'utf8'))
+    t.after(() => { try { process.kill(pid, 'SIGKILL') } catch { /* gone */ } })
+    for (let i = 0; i < 40 && alive(pid); i++) await new Promise((r) => setTimeout(r, 25))
+    assert.equal(alive(pid), false)
+  })
+}
+
+test('codex provider: the boot login check runs with a private HOME, removed after', (t) => {
+  const home = codexHome(t)
+  assert.ok(makeProviderSummariser({ env: codexEnv(home), log: quiet() }))
+  const loginHome = fs.readFileSync(path.join(home, 'login-home.txt'), 'utf8')
+  assert.notEqual(loginHome, os.tmpdir())
+  assert.ok(path.basename(loginHome).startsWith('matron-summarise-login-'))
+  assert.equal(fs.existsSync(loginHome), false)
+})
+
+test('codex provider: MATRON_SUMMARY_PROVIDER ignores case and space; blank is the default', (t) => {
+  const home = codexHome(t)
+  assert.ok(makeProviderSummariser({ env: codexEnv(home, { MATRON_SUMMARY_PROVIDER: ' Codex ' }), log: quiet() }))
+  const s = makeProviderSummariser({ env: { MATRON_SUMMARY_PROVIDER: '   ', MATRON_SUMMARY_ANTHROPIC_KEY: 'sk-x' }, log: quiet() })
+  assert.equal(s.model, DEFAULT_SUMMARY_MODEL)
+})
+
 test('codex provider: a relative MATRON_SUMMARY_CODEX_BIN is resolved at boot, not in the run dir', async (t) => {
   const home = codexHome(t)
   const rel = './' + path.relative(process.cwd(), FAKE)
