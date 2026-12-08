@@ -122,16 +122,19 @@ test('codex provider: a child that ignores SIGTERM still gets the SIGKILL after 
 
 test('codex provider: a child that left the group and holds stdout does not hold the request past the SIGKILL', async (t) => {
   const { home, s } = direct(t, 'escape', { timeoutMs: 300, killGraceMs: 300 }, { concurrency: 1 })
-  t.after(() => {
+  const pidFile = path.join(home, 'escaped.pids')
+  // Killed here, not in t.after: codexHome's own t.after removes home first.
+  try {
+    const t0 = Date.now()
+    assert.deepEqual(await s.summarise(who, { prompt: 'p' }), { status: 'upstream_failed' })
+    assert.ok(Date.now() - t0 < 3000, 'settled at the SIGKILL, not left hanging')
+    assert.equal((await s.summarise(who, { prompt: 'p' })).status, 'upstream_failed', 'the slot was freed (not busy)')
+    assert.equal(fs.readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).length, 2)
+  } finally {
     let pids = []
-    try { pids = fs.readFileSync(path.join(home, 'escaped.pids'), 'utf8').split('\n').filter(Boolean).map(Number) } catch { /* none */ }
+    try { pids = fs.readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number) } catch { /* none */ }
     for (const pid of pids) try { process.kill(pid, 'SIGKILL') } catch { /* gone */ }
-  })
-  const t0 = Date.now()
-  assert.deepEqual(await s.summarise(who, { prompt: 'p' }), { status: 'upstream_failed' })
-  assert.ok(Date.now() - t0 < 3000, 'settled at the SIGKILL, not left hanging')
-  assert.equal((await s.summarise(who, { prompt: 'p' })).status, 'upstream_failed', 'the slot was freed (not busy)')
-  assert.equal(fs.readFileSync(path.join(home, 'escaped.pids'), 'utf8').split('\n').filter(Boolean).length, 2)
+  }
 })
 
 for (const [mode, status] of [['leftover', 'ok'], ['leftover-fail', 'upstream_failed']]) {
