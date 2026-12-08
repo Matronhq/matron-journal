@@ -18,6 +18,7 @@
 // adopted or changed; revoking and removing always work.
 import { randomBytes } from 'node:crypto'
 import { backfillLineageFlags } from './cause-hops.js'
+import { getCoordinatorConvoId } from './coordinator.js'
 import { securityLogOf } from './security-log.js'
 import { append, broadcastAppended, toEventShape } from './journal.js'
 import { createItem, closeItem } from './items.js'
@@ -486,10 +487,14 @@ export function adoptDevice(ctx, deviceId, { slug, scopes, displayName = null, c
     const owned = db.prepare('SELECT id FROM conversations WHERE agent_device_id=? AND owner_user_id=?').all(deviceId, dev.user_id)
     if (owned.length > 1) refuse(409, 'adopt_refused', { reason: 'owns_conversations' })
     if (db.prepare("SELECT 1 FROM convo_agents WHERE agent_device_id=? AND state IN ('joined','invited','awaiting_user') LIMIT 1").get(deviceId)) refuse(409, 'adopt_refused', { reason: 'joined_room' })
-    // An open item someone else filed in its conversation would stay there,
-    // in a feed no agent reads, and the user's reply to it would reach none.
-    if (owned.length === 1 && db.prepare("SELECT 1 FROM items WHERE user_id=? AND origin_convo_id=? AND state='open' AND origin_device_id<>? LIMIT 1")
-      .get(dev.user_id, owned[0].id, deviceId)) refuse(409, 'adopt_refused', { reason: 'open_items' })
+    // The Coordinator's conversation cannot become a feed: point the
+    // Coordinator elsewhere first.
+    if (owned.length === 1 && getCoordinatorConvoId(db, dev.user_id) === owned[0].id) refuse(409, 'adopt_refused', { reason: 'coordinator' })
+    // An open item another device filed, in its conversation or handed over
+    // to it, would stay in a feed no agent reads, and the user's reply to it
+    // would reach none (a reply follows the filer, src/integration-owner.js).
+    if (db.prepare(`SELECT 1 FROM items WHERE user_id=? AND state='open' AND (origin_device_id=?${owned.length === 1 ? ' OR origin_convo_id=?' : ''})
+      AND COALESCE(filed_by_device_id, 0)<>? LIMIT 1`).get(dev.user_id, deviceId, ...(owned.length === 1 ? [owned[0].id] : []), deviceId)) refuse(409, 'adopt_refused', { reason: 'open_items' })
     if (slugTaken(db, dev.user_id, slug)) refuse(409, 'slug_taken')
     let feedConvoId
     let feed

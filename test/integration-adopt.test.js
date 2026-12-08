@@ -122,8 +122,19 @@ test('adopt is refused, changing nothing: two conversations, a room, another dev
   // An open item another device filed in its conversation.
   const shared = scriptDevice(s, alice, 'shared', 'c-shared')
   createItem(s.db, { userId: alice.id, kind: 'task', title: 'from the phone', awaiting: 'agent', originConvoId: 'c-shared', originDeviceId: phone.deviceId, createdBy: 'user' })
+  // An open item another device filed, handed over to it (the owner moves, the filer stays).
+  const handed = scriptDevice(s, alice, 'handed', 'c-handed')
+  const other = createAgent(s.db, alice.id, 'box-b')
+  upsertConversation(s.db, { id: 'c-other', ownerUserId: alice.id, title: 'Other box', agentDeviceId: other.deviceId })
+  const moved = createItem(s.db, { userId: alice.id, kind: 'question', title: 'from box-b', awaiting: 'user', originConvoId: 'c-other', originDeviceId: other.deviceId, createdBy: 'agent' }).item
+  s.db.prepare('UPDATE items SET origin_convo_id=?, origin_device_id=? WHERE id=?').run('c-handed', handed.dev.deviceId, moved.id)
+  // The Coordinator's own conversation.
+  const coord = scriptDevice(s, alice, 'coord-box', 'c-coord')
+  s.db.prepare('INSERT INTO user_settings(user_id, coordinator_convo_id, updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET coordinator_convo_id=excluded.coordinator_convo_id').run(alice.id, 'c-coord', Date.now())
   const cases = [
     [shared.dev.deviceId, ['--slug', 'shared'], {}, /adopt_refused \(open_items\)/],
+    [handed.dev.deviceId, ['--slug', 'handed'], {}, /adopt_refused \(open_items\)/],
+    [coord.dev.deviceId, ['--slug', 'coord'], {}, /adopt_refused \(coordinator\)/],
     [two.dev.deviceId, ['--slug', 'two'], {}, /adopt_refused \(owns_conversations\)/],
     [roomy.dev.deviceId, ['--slug', 'roomy'], {}, /adopt_refused \(joined_room\)/],
     [live.dev.deviceId, ['--slug', 'live'], { isConnected: () => true }, /adopt_refused \(connected\)/],
