@@ -511,7 +511,9 @@ the machine-checkable version of this page.
   fresh argon2id hash and the response is `{ok:true, signed_out}`. With
   `sign_out_others: true` every OTHER client device of the user is revoked
   (as `POST /devices/:id/revoke`) and `signed_out` is how many; agent
-  devices are never touched, since a bridge never held the password.
+  devices are never touched, since a bridge never held the password. It
+  also revokes every integration of the account, and the response adds
+  `integrations_revoked` (*Managing integrations*, "Resets revoke").
   Without it `signed_out` is 0 and **existing device tokens stay valid** —
   the change only affects the credential used to mint new ones via
   `/login`. The device that made the request always stays signed in, and
@@ -4215,10 +4217,17 @@ Every request with one is answered in this order:
 | `401 unauthenticated` | unknown token |
 | `401 integration_revoked` | a revoked integration's token |
 | `423 account_locked` | the user's panic lock is on; nothing is stored |
+| `403 integration_suspended` | suspended by a panic lock and not yet re-confirmed by its owner (*Suspension* below) |
 | `429 rate_limited` (`Retry-After`) | over the per-minute limit (60 calls, every call counts, refused ones included) |
 | `403 integrations_disabled` | `integrations_enabled` is off |
 | `403 integration_route_forbidden` | any other route, made-up paths included (never 404) |
 | `403 scope_missing` (`scopes`) | the route needs a scope the integration lacks |
+
+A call whose integration is revoked, suspended or locked while its body
+is still arriving gets that answer once the body is in (`401
+integration_revoked`, `403 integration_suspended`, `423 account_locked`),
+before any replay, and each write checks again inside its transaction, so
+nothing is written or replayed after the change.
 
 A failed integration token (unknown with the `mti_` prefix, or revoked) is
 charged to the caller address's sign-in budget. The routes that answer
@@ -4296,10 +4305,11 @@ integration's `:id` is its device id.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `GET /integrations` | | `200 {integrations: [view]}` |
-| `POST /integrations` | `{slug, display_name, scopes?, push_level?, caps?}` | `201 {integration: view, token}` |
+| `POST /integrations` | `{slug, display_name, scopes?, push_level?, caps?, approval}` | `201 {integration: view, token}` |
 | `GET /integrations/:id` | | `200 {integration: view}` |
-| `PATCH /integrations/:id` | `{display_name?, scopes?, push_level?, caps?}` | `200 {integration: view}` |
-| `POST /integrations/:id/rotate` | | `200 {integration: view, token}` |
+| `PATCH /integrations/:id` | `{display_name?, scopes?, push_level?, caps?, approval?}` | `200 {integration: view}` |
+| `POST /integrations/:id/rotate` | `{approval}` | `200 {integration: view, token}` |
+| `POST /integrations/:id/confirm` | `{approval}` | `200 {integration: view}`, lifts a suspension |
 | `DELETE /integrations/:id` | | revoke: `200 {integration: view}` |
 | `POST /integrations/:id/remove` | | `200 {removed: true, closed}` |
 | `GET /integrations/:id/writes?limit=&before=` | | `200 {writes, next_before}`, the request audit, newest first |
@@ -4307,30 +4317,61 @@ integration's `:id` is its device id.
 
 A `view` is `{id, slug, display_name, scopes, push_level, caps,
 feed_convo_id, created_at, created_by_device_id, revoked, revoked_at,
-removed, removed_at, last_write_at, writes_today, today: {writes, questions, notices}, days:
+suspended, suspended_at, suspended_reason, removed, removed_at, last_write_at, writes_today, today: {writes, questions, notices}, days:
 [{date, writes}]}`: `last_write_at` is the newest accepted write in the
 request audit (epoch ms; `null` before the first, and again once the
 audit has dropped them all: it keeps 90 days), `writes_today` the number of accepted writes
 of the current UTC day (the same as `today.writes`), `today` those writes
 with the filings among them counted by kind, `days` those of the last
-seven UTC days that had any. A removed integration stays in the list
+seven UTC days that had any. `suspended` is true while a live integration
+is suspended (`suspended_reason: 'panic_lock'`, `suspended_at` epoch ms);
+a revoked one is never suspended. A removed integration stays in the list
 with `removed: true`, `removed_at` (epoch ms), `slug: null` and `revoked:
 true`; `GET /integrations/:id`, `/writes` and `/admin-log` still answer
 for it, and every change to it answers `404 not_found`.
 
 An admin-log entry is `{id, ts, action, actor, actor_device_id,
 actor_device_name, ip, detail, summary}`. `actor_device_name` is the
-acting client device's name (`null` for the admin CLI, or once that
-device is deleted). `summary` is one line of plain English the journal
+acting client device's name (`null` for the admin CLI, the journal, or
+once that device is deleted). `summary` is one line of plain English the journal
 builds from `action` and `detail`, for the apps to show as is: "Created
 with messages, notices, update_own", "Renamed from CI to GitHub",
 "Scopes: added questions" (and "removed …"), "Push level: quiet", "Caps
-changed", "Token rotated", "Revoked", "Removed", "Adopted from a device".
+changed", "Token rotated", "Revoked", "Revoked by a password reset",
+"Revoked when every other device was signed out", "Suspended by the panic
+lock", "Re-confirmed", "Removed", "Adopted from a device".
 It never holds a token or a hash; `detail` is there too. `limit` is 1 to 500 (default 100); `before` is the
 `next_before` of the previous page; it is `null` when no older row is
 left, so a last page that is exactly full has none either. Another
 user's integration, or an id that is none, is `404 not_found`.
 
+- **Step-up.** Creating an integration, a `PATCH` that adds a scope,
+  rotating a token and re-confirming a suspended integration each need
+  `approval`: an account statement (*Approval keys*, type `account`)
+  signed by an approval key attached to the calling device, over a nonce
+  from `POST /approvals/nonce`. The subjects (every value a string;
+  `scopes` lists the scopes the integration ends with, in the order
+  `messages, notices, questions, update_own`, comma-separated, the
+  default scopes when a create names none):
+
+  | Call | Subject |
+  | --- | --- |
+  | create | `{op: 'integration_create', slug, scopes}` |
+  | `PATCH` that adds a scope | `{op: 'integration_scopes', integration: '<id>', scopes}` |
+  | rotate | `{op: 'integration_rotate', integration: '<id>'}` |
+  | confirm | `{op: 'integration_confirm', integration: '<id>'}` |
+
+  The statement is checked inside the change's transaction, after the
+  body's own checks: a refused change spends no nonce, and a signature
+  never makes a change the body could not. Unlike the other account
+  actions there is no unsigned path for an account with no approval key:
+  with no `approval` the answer is `403 approval_required` whatever keys
+  the account has, and a statement that does not check out is `400
+  approval_invalid` with `reason` (counted towards the device's lockdown
+  as any other). A token outlives the session that made it, so a session
+  alone must not be able to mint one. A `PATCH` that only narrows scopes,
+  renames, or sets the push level or caps needs no `approval`; one that
+  adds a scope is refused whole without it. `matron-admin` needs none.
 - **Create.** `slug` matches `^[a-z0-9][a-z0-9-]{0,31}$` (`400
   slug_invalid`), is not `journal` (`400 slug_reserved`) and is unique
   among the user's integrations not yet removed (`409 slug_taken`); it
@@ -4359,7 +4400,7 @@ user's integration, or an id that is none, is `404 not_found`.
   off, create, change and rotate answer `403 integrations_disabled`;
   revoke and remove still work.
 - **Rotate** issues a new token; the old one gets a bare `401` from then
-  on.
+  on. A suspended integration stays suspended.
 - **Revoke** (`DELETE`) stops the token at once: its next call gets `401
   integration_revoked`. The device row stays (its name becomes the display
   name, for the labels of what it wrote), and so does the feed, read-only:
@@ -4375,15 +4416,43 @@ user's integration, or an id that is none, is `404 not_found`.
   what it wrote is `{type: 'integration', slug: null, display_name,
   device_id}`, so a later integration with the same slug is never taken
   for the same author.
+- **Resets revoke.** A password reset by email link (`POST
+  /password/reset`), a password change with `sign_out_others: true` and
+  turning two-factor on with `sign_out_others: true` revoke every
+  integration of the account that is not already revoked or removed, in
+  the same transaction, as `DELETE` does. Their answers add
+  `integrations_revoked` (how many). The audit row's `detail` is `{reason:
+  'password_reset'}` (`actor: 'journal'`, no device) or `{reason:
+  'sign_out_everywhere'}` (the calling device). Revoked rather than
+  suspended: whoever the reset locks out may have read a token as well as
+  held a session, and re-confirming would bring back the same token. The
+  owner creates a new one, signed. A password change that signs nothing
+  else out, and a password set by an administrator, leave integrations as
+  they are.
+- **Suspension.** A panic lock (*Panic lock*) suspends every live
+  integration in the lock's own transaction (audit row `suspend`, `actor:
+  'journal'`, `detail: {reason: 'panic_lock'}`; a `convo_meta` event with
+  `integration_suspended: true`). While the lock holds, its calls get
+  `423 account_locked`; once it is cleared they get `403
+  integration_suspended` (a write already past the gate is refused the
+  same way), because clearing the lock does not lift a suspension. Only
+  the owner does, one integration at a time, with `POST
+  /integrations/:id/confirm` and `approval` (`423 account_locked` while
+  the lock holds, `409 integration_not_suspended` when it is not
+  suspended). The token is the same one; rotate it as well if it may have
+  leaked. A suspended integration can be changed, rotated, revoked and
+  removed as a live one can; a reset revokes it.
 - **Device routes.** `POST /devices/:id/revoke` and `POST
   /devices/:id/rename` on an integration answer `409 integration_device`
   and change nothing (rename it through `PATCH /integrations/:id`); `GET /devices` leaves
   integrations out.
 - **Management audit.** Every change writes one row per thing it changes
   (`create`, `rename`, `scopes`, `push_level`, `caps`, `rotate`,
-  `revoke`, `remove`, `adopt`) naming the acting client device (`actor:
-  'client'`, `actor_device_id`, the caller's address) or the admin CLI
-  (`actor: 'admin_cli'`, no device), with `detail` (for example the old
+  `revoke`, `remove`, `adopt`, `suspend`, `confirm`) naming the acting
+  client device (`actor: 'client'`, `actor_device_id`, the caller's
+  address), the admin CLI (`actor: 'admin_cli'`, no device) or the journal
+  acting on its own (`actor: 'journal'`, no device: a reset's revocation,
+  a lock's suspension), with `detail` (for example the old
   and new scopes; never a token or hash), in the same transaction as the
   change: if the row cannot be written the change fails with `500` and
   nothing changes. These rows are never pruned; the request audit is kept
@@ -4395,12 +4464,16 @@ user's integration, or an id that is none, is `404 not_found`.
   device (or the admin CLI) did it. Once per scope set: a repeated change
   files none.
 - **Security events** `integration_created`, `integration_scopes_widened`,
-  `integration_rotated`, `integration_revoked` (*Security event feed*),
-  written in the same transaction as the change: if the event cannot be
-  stored the change fails with `500` and nothing changes.
+  `integration_rotated`, `integration_revoked`, `integration_suspended`,
+  `integration_confirmed` (*Security event feed*), written in the same
+  transaction as the change: if the event cannot be stored the change
+  fails with `500` and nothing changes. The journal's own revocations and
+  suspensions are the exception: a failure to store their event is
+  logged, and never stops a reset or a lock.
 
-**From the host:** `matron-admin integration list|create|rename|scopes|rotate|revoke|remove`
-does the same as the admin CLI, and `matron-admin integration adopt
+**From the host:** `matron-admin integration list|create|rename|scopes|rotate|revoke|remove|confirm`
+does the same as the admin CLI, with no signature (`confirm` lifts a
+suspension for an owner with no approval key left to sign with), and `matron-admin integration adopt
 <device_id> --slug <slug> [--scopes …] [--name …]` turns an agent device a
 script uses over HTTP into an integration, in one transaction: refused
 (`adopt_refused`, with a reason) when it has spoken over a WebSocket
@@ -4695,7 +4768,7 @@ an exempt user, `GET /2fa` and `GET /me` report `required:false`;
 |---|---|---|
 | `GET /2fa` | — | `{enabled, enabled_at, recovery_codes_left, required, exempt, available}` (`required`: it is required for this user, so false when `exempt`; `available`: the token key is set) |
 | `POST /2fa/setup` | `{password, code?}` — `code` (TOTP or recovery) only when two-factor is already on (moving to a new app) | `{secret, otpauth_uri, issuer, account}`. Starts a pending setup (15 minutes); an active secret stays in force until the new one is confirmed |
-| `POST /2fa/enable` | `{code, sign_out_others?}` | `{recovery_codes, signed_out}` — the codes are shown this once. `sign_out_others:true` revokes the user's other **client** devices (never agents). 409 `no_pending_setup`, 403 `bad_code` |
+| `POST /2fa/enable` | `{code, sign_out_others?}` | `{recovery_codes, signed_out}` — the codes are shown this once. `sign_out_others:true` revokes the user's other **client** devices (never agents) and every integration of the account, and adds `integrations_revoked`. 409 `no_pending_setup`, 403 `bad_code` |
 | `POST /2fa/disable` | `{password, code}` | `{ok:true}`; 409 `not_enabled` / `two_factor_required` |
 | `POST /2fa/recovery-codes` | `{password, code}` | `{recovery_codes}` — a new set replaces the old |
 | `PUT /2fa/policy` | `{required}` (admins only) | `{required}`; 503 when the token key is not set |
@@ -5944,7 +6017,9 @@ back.
 | `integration_created` | `POST /integrations`, `matron-admin integration create`, `matron-admin integration adopt`. | `integration:<id>:<slug>` | `user` (the calling device named), `admin_cli` |
 | `integration_scopes_widened` | A `PATCH /integrations/:id` or `matron-admin integration scopes` that adds a scope. | `integration:<id>:<slug>` | `user`, `admin_cli` |
 | `integration_rotated` | `POST /integrations/:id/rotate`, `matron-admin integration rotate`. | `integration:<id>:<slug>` | `user`, `admin_cli` |
-| `integration_revoked` | `DELETE /integrations/:id`, `matron-admin integration revoke`. | `integration:<id>:<slug>` | `user`, `admin_cli` |
+| `integration_revoked` | `DELETE /integrations/:id`, `matron-admin integration revoke`; every integration of the account on a password reset, or on a password change or two-factor enable with `sign_out_others`. | `integration:<id>:<slug>` | `user`, `admin_cli`, `journal` (a reset by email link) |
+| `integration_suspended` | A panic lock, for each live integration. | `integration:<id>:<slug>` | `journal` |
+| `integration_confirmed` | `POST /integrations/:id/confirm`. | `integration:<id>:<slug>` | `user` |
 
 Events are recorded for every account; only the feed is bound to one.
 
@@ -5992,7 +6067,9 @@ one request. The journal then signs out every client device of the
 account (but one that holds an approval key, which is *frozen* instead:
 below), refuses new sign-ins, device links and pairs for it, turns the
 Coordinator's consent switches off, refuses to deliver new work to its
-boxes, and tells every bridge of the account to lock. The token can only
+boxes, suspends every integration (which stays suspended after the
+clear until its owner re-confirms it, signed: *Managing integrations*,
+"Suspension"), and tells every bridge of the account to lock. The token can only
 lock the one account it is bound to, and read whether it is locked:
 unlocking is done on the journal host, or by a frozen device with a
 statement signed by its approval key (*Unlocking from a frozen device*).
@@ -7312,8 +7389,10 @@ mail (README: `MATRON_RESEND_API_KEY`, `MATRON_MAIL_FROM`,
   links per account per hour, whoever asks; past that the request is
   quietly not sent.
 - `POST /password/reset` (no auth) `{token, new_password}` (≥ 8) ->
-  `{ok:true, signed_out}`. Sets the password, spends every link for the
-  account, revokes every **client** device (`signed_out` is how many) and
+  `{ok:true, signed_out, integrations_revoked}`. Sets the password, spends
+  every link for the account, revokes every **client** device
+  (`signed_out` is how many) and every integration
+  (`integrations_revoked`; *Managing integrations*, "Resets revoke"), and
   clears the account's sign-in lockout and any pending two-factor sign-in
   ticket. Agent devices stay connected; the
   user can revoke any of them from their devices list. Two-factor still

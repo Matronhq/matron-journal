@@ -186,7 +186,7 @@ export function authToken(db, token, opts) {
   // integration routes alone: no other handler ever sees this caller.
   let integration = null
   if (row.kind === 'integration') {
-    const i = db.prepare('SELECT slug, display_name, feed_convo_id, scopes, push_level, caps, revoked_at FROM integrations WHERE device_id=? AND user_id=?').get(row.id, row.user_id)
+    const i = db.prepare('SELECT slug, display_name, feed_convo_id, scopes, push_level, caps, revoked_at, suspended_at FROM integrations WHERE device_id=? AND user_id=?').get(row.id, row.user_id)
     if (!i || i.revoked_at != null) return null
     let scopes = []
     try { scopes = JSON.parse(i.scopes) } catch { /* no scopes */ }
@@ -195,6 +195,9 @@ export function authToken(db, token, opts) {
     integration = {
       slug: i.slug, displayName: i.display_name, feedConvoId: i.feed_convo_id, pushLevel: i.push_level,
       scopes: Array.isArray(scopes) ? scopes.filter((x) => typeof x === 'string') : [], caps: caps && typeof caps === 'object' ? caps : null,
+      // Suspended (the panic lock, src/integration-manage.js): it still
+      // authenticates, so the gate can say why it is refused.
+      suspended: i.suspended_at != null,
     }
   }
   if (!touchDevice(db, row, opts)) return null
