@@ -486,6 +486,10 @@ export function adoptDevice(ctx, deviceId, { slug, scopes, displayName = null, c
     const owned = db.prepare('SELECT id FROM conversations WHERE agent_device_id=? AND owner_user_id=?').all(deviceId, dev.user_id)
     if (owned.length > 1) refuse(409, 'adopt_refused', { reason: 'owns_conversations' })
     if (db.prepare("SELECT 1 FROM convo_agents WHERE agent_device_id=? AND state IN ('joined','invited','awaiting_user') LIMIT 1").get(deviceId)) refuse(409, 'adopt_refused', { reason: 'joined_room' })
+    // An open item someone else filed in its conversation would stay there,
+    // in a feed no agent reads, and the user's reply to it would reach none.
+    if (owned.length === 1 && db.prepare("SELECT 1 FROM items WHERE user_id=? AND origin_convo_id=? AND state='open' AND origin_device_id<>? LIMIT 1")
+      .get(dev.user_id, owned[0].id, deviceId)) refuse(409, 'adopt_refused', { reason: 'open_items' })
     if (slugTaken(db, dev.user_id, slug)) refuse(409, 'slug_taken')
     let feedConvoId
     let feed

@@ -104,7 +104,7 @@ test('adopt: a device with no conversation gets a new feed; questions in its sco
   assert.equal(s.db.prepare('SELECT COUNT(*) n FROM items WHERE origin_convo_id=?').get(row.feed_convo_id).n, 1)
 })
 
-test('adopt is refused, changing nothing: two conversations, a room, a live socket, a taken slug, not an agent', async (t) => {
+test('adopt is refused, changing nothing: two conversations, a room, another device\'s open item, a live socket, a taken slug, not an agent', async (t) => {
   const { s, alice, phone, adopt } = await world(t)
   const two = scriptDevice(s, alice, 'two', 'c-two')
   upsertConversation(s.db, { id: 'c-two-b', ownerUserId: alice.id, title: 'Other', agentDeviceId: two.dev.deviceId })
@@ -119,7 +119,11 @@ test('adopt is refused, changing nothing: two conversations, a room, a live sock
   s.db.prepare('UPDATE devices SET cursor=5 WHERE id=?').run(acked.dev.deviceId)
   await runAdmin(s.db, ['integration', 'create', 'alice', 'taken', 'Taken'], { securityLog: { record() {} } })
   const fine = scriptDevice(s, alice, 'fine', 'c-fine')
+  // An open item another device filed in its conversation.
+  const shared = scriptDevice(s, alice, 'shared', 'c-shared')
+  createItem(s.db, { userId: alice.id, kind: 'task', title: 'from the phone', awaiting: 'agent', originConvoId: 'c-shared', originDeviceId: phone.deviceId, createdBy: 'user' })
   const cases = [
+    [shared.dev.deviceId, ['--slug', 'shared'], {}, /adopt_refused \(open_items\)/],
     [two.dev.deviceId, ['--slug', 'two'], {}, /adopt_refused \(owns_conversations\)/],
     [roomy.dev.deviceId, ['--slug', 'roomy'], {}, /adopt_refused \(joined_room\)/],
     [live.dev.deviceId, ['--slug', 'live'], { isConnected: () => true }, /adopt_refused \(connected\)/],

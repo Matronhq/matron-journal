@@ -4379,7 +4379,9 @@ does the same as the admin CLI, and `matron-admin integration adopt
 <device_id> --slug <slug> [--scopes …] [--name …]` turns an agent device a
 script uses over HTTP into an integration, in one transaction: refused
 (`adopt_refused`, with a reason) when it has spoken over a WebSocket
-(`connected`), owns more than one conversation, or is joined to a room.
+(`connected`), owns more than one conversation, is joined to a room, or
+has open items in its conversation that another device filed
+(`open_items`: no agent reads a feed, so a reply to them would reach none).
 The CLI runs apart from the server and cannot see its sockets, so
 `connected` is read from what the database keeps: a hello that announced
 `features`, or an event the device acknowledged; it refuses a bridge
