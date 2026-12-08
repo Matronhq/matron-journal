@@ -52,3 +52,17 @@ test('roomTitle cuts a long topic to 24 characters with an ellipsis', () => {
   assert.equal(roomTitle('D:ab', 'E:cd', 'New-look web build live on main vps'), 'D:ab ↔️ E:cd — New-look web build live…')
   assert.equal(roomTitle('D:ab', 'E:cd', 'x'.repeat(24)), `D:ab ↔️ E:cd — ${'x'.repeat(24)}`)
   assert.equal(roomTitle('D:ab', 'E:cd', '🚀'.repeat(30)), `D:ab ↔️ E:cd — ${'🚀'.repeat(23)}…`)})
+
+test('roomTitle keeps the participants and gives the topic what is left, with an ellipsis whenever it is shortened', () => {
+  const peer = `👤 ${'p'.repeat(20)}`
+  const head = `D:ab ↔️ ${peer}`
+  assert.equal([...head].length, 30)
+  assert.equal(roomTitle('D:ab', peer, 'x'.repeat(20)), `${head} — ${'x'.repeat(14)}…`)
+  assert.match(roomTitle('D:ab', peer, 'y'.repeat(16)), /…$/)
+  // No room for a topic: the participants alone. Participants over the cap: cut as before.
+  const wide = `👤 ${'p'.repeat(34)}`
+  assert.equal(roomTitle('D:ab', wide, 'topic'), `D:ab ↔️ ${wide}`)
+  assert.equal([...roomTitle('D:ab', `👤 ${'p'.repeat(64)}`, 'topic')].length, ROOM_TITLE_MAX)
+  // Never inside a ZWJ emoji.
+  assert.equal(roomTitle('D:ab', 'E:cd', `${'a'.repeat(22)}👩‍💻 and more`), `D:ab ↔️ E:cd — ${'a'.repeat(22)}…`)
+})
