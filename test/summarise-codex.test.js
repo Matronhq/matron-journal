@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
 import { createUser, createAgent } from '../src/auth.js'
 import { makeSummariser, SummariseError, DEFAULT_SUMMARY_MODEL } from '../src/summarise.js'
 import { makeProviderSummariser, makeCodexCall, DISABLED_FEATURES } from '../src/summarise-codex.js'
@@ -154,6 +155,23 @@ test('fake codex: a grandchild no test kills still ends on its own, so it cannot
     assert.equal(alive(pid), false, 'gone by itself after its lifetime')
   } finally {
     if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch { /* gone */ }
+  }
+})
+
+test('fake codex: run bare, as a bare `node --test` runs it, it exits at once', async () => {
+  // No CODEX_HOME, and a stdin that stays open, as the test runner gives it.
+  const env = { ...process.env }
+  delete env.CODEX_HOME
+  const child = spawn(process.execPath, [FAKE], { env, stdio: ['pipe', 'ignore', 'ignore'] })
+  try {
+    const code = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('still running after 10 s')), 10000)
+      child.on('exit', (c) => { clearTimeout(timer); resolve(c) })
+    })
+    assert.equal(code, 0)
+  } finally {
+    child.stdin.destroy()
+    if (child.exitCode === null) child.kill('SIGKILL')
   }
 })
 

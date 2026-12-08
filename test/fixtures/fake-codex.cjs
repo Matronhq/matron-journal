@@ -9,6 +9,10 @@ const path = require('node:path')
 const { spawn } = require('node:child_process')
 
 const home = process.env.CODEX_HOME
+// Run by anything but the tests (a bare `node --test` picks up every
+// .cjs under test/, this file included, with a stdin that never ends):
+// nothing to do, so go at once rather than wait on that stdin for ever.
+if (!home) process.exit(0)
 const read = (name) => { try { return fs.readFileSync(path.join(home, name), 'utf8').trim() } catch { return '' } }
 
 // Nothing this fake starts lives for ever. A process a test fails to kill
