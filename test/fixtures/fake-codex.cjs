@@ -11,6 +11,16 @@ const { spawn } = require('node:child_process')
 const home = process.env.CODEX_HOME
 const read = (name) => { try { return fs.readFileSync(path.join(home, name), 'utf8').trim() } catch { return '' } }
 
+// Nothing this fake starts lives for ever. A process a test fails to kill
+// (an escaped grandchild whose pid was never written, a test cut short)
+// would otherwise run on and hold any pipe it inherited, keeping the whole
+// `npm test` open. So the fake and each process it spawns end on their own
+// after `lifetime-ms` (from the same dir; 15 s by default, far past any
+// test's timings).
+const LIFETIME_MS = Number(read('lifetime-ms')) || 15000
+const linger = () => setTimeout(() => process.exit(0), LIFETIME_MS)
+const LINGER_SRC = `setTimeout(() => process.exit(0), ${LIFETIME_MS})`
+
 if (process.argv[2] === 'login') {
   fs.writeFileSync(path.join(home, 'login-home.txt'), String(process.env.HOME))
   process.exit(read('logged-out') ? 1 : 0)
@@ -41,19 +51,19 @@ process.stdin.on('end', () => {
     process.exit(3)
   } else if (mode === 'hang') {
     // A grandchild in the same process group, which a timeout must kill too.
-    const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    const g = spawn(process.execPath, ['-e', LINGER_SRC], { stdio: 'ignore' })
     fs.writeFileSync(path.join(home, 'grandchild.pid'), String(g.pid))
-    setInterval(() => {}, 1000)
+    linger()
   } else if (mode === 'escape') {
     // A grandchild in a session of its own (out of the group, so the kill
     // misses it) that keeps stdout open, so 'close' never comes.
-    const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
+    const g = spawn(process.execPath, ['-e', LINGER_SRC], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
     // One line per run: the test kills each of them, as nothing else will.
     fs.appendFileSync(path.join(home, 'escaped.pids'), `${g.pid}\n`)
-    setInterval(() => {}, 1000)
+    linger()
   } else if (mode === 'leftover' || mode === 'leftover-fail') {
     // Exits on its own and leaves a grandchild behind in its group.
-    const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    const g = spawn(process.execPath, ['-e', LINGER_SRC], { stdio: 'ignore' })
     fs.writeFileSync(path.join(home, 'grandchild.pid'), String(g.pid))
     say({ type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: 'Done' } })
     say({ type: 'turn.completed', usage: { input_tokens: 5, cached_input_tokens: 0, output_tokens: 1 } })
@@ -62,7 +72,7 @@ process.stdin.on('end', () => {
     // A grandchild that ignores SIGTERM and holds no stdout: it outlives the
     // launcher, which goes on SIGTERM, so only the SIGKILL reaches it.
     const pidFile = path.join(home, 'grandchild.pid')
-    spawn(process.execPath, ['-e', `process.on('SIGTERM', () => {}); require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`], { stdio: 'ignore' })
-    setInterval(() => {}, 1000)
+    spawn(process.execPath, ['-e', `process.on('SIGTERM', () => {}); require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${LINGER_SRC}`], { stdio: 'ignore' })
+    linger()
   }
 })
