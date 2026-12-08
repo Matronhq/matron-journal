@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { feedSnippet } from '../src/journal.js'
 import { revokeDevice } from '../src/auth.js'
+import { attachKey, signingClient, TEST_PUBLIC_URL } from './integration-stepup-helpers.js'
 
 // Managing integrations (spec: integration identities §6.1, §8.1, §8.2;
 // AC 11, 21, 22, and the display_name rules of AC 5).
@@ -20,21 +21,28 @@ import { revokeDevice } from '../src/auth.js'
 let ipSeq = 0
 const freshIp = () => `198.51.100.${++ipSeq % 250 + 1}`
 
+// The phone holds an approval key, and `client` (and `as` for a token with
+// a key attached through `withKey`) signs what needs signing
+// (test/integration-stepup-helpers.js).
 async function world(t) {
   const lines = []
-  const s = await startTestServer({ securityLog: { out: (l) => lines.push(JSON.parse(l)), file: null } })
+  const s = await startTestServer({ publicUrl: TEST_PUBLIC_URL, securityLog: { out: (l) => lines.push(JSON.parse(l)), file: null } })
   t.after(() => s.close())
   const alice = await createUser(s.db, 'alice', 'pw')
   const phone = createClientDevice(s.db, alice.id, 'phone')
   setIntegrationsEnabled(s.db, true)
   setIntegrationLimit(s.db, 'perMinute', 100000)
-  const as = (token) => (method, p, body = null) => s.http(p, { method, token, body, headers: { 'cf-connecting-ip': freshIp() } })
+  const keys = new Map()
+  const withKey = (device) => { keys.set(device.token, attachKey(s.db, alice.id, device.deviceId, { name: `key-${device.deviceId}` })); return device }
+  withKey(phone)
+  const plain = (token) => (method, p, body = null) => s.http(p, { method, token, body, headers: { 'cf-connecting-ip': freshIp() } })
+  const as = (token) => signingClient(s, token, keys.get(token), plain(token))
   const client = as(phone.token)
   const create = async (body) => {
     const res = await client('POST', '/integrations', body)
     return res
   }
-  return { s, alice, phone, client, as, create, lines }
+  return { s, alice, phone, client, as, plain, withKey, create, lines }
 }
 
 const adminLog = (db, id) => db.prepare('SELECT * FROM integration_admin_log WHERE integration_device_id=? ORDER BY id').all(id)
@@ -584,10 +592,10 @@ test('list and single GET carry writes_today and last_write_at (null before any 
 })
 
 test('admin-log: a plain-English summary per action, the acting device name, detail kept', async (t) => {
-  const { s, alice, phone, client, create } = await world(t)
+  const { s, alice, phone, client, as, withKey, create } = await world(t)
   const { integration: v } = (await create({ slug: 'ci', display_name: 'CI' })).json
-  const tablet = createClientDevice(s.db, alice.id, 'tablet')
-  const other = (method, p, body = null) => s.http(p, { method, token: tablet.token, body, headers: { 'cf-connecting-ip': freshIp() } })
+  const tablet = withKey(createClientDevice(s.db, alice.id, 'tablet'))
+  const other = as(tablet.token)
   assert.equal((await client('PATCH', `/integrations/${v.id}`, { display_name: 'GitHub' })).status, 200)
   assert.equal((await other('PATCH', `/integrations/${v.id}`, { scopes: ['messages', 'notices', 'update_own', 'questions'] })).status, 200)
   assert.equal((await client('PATCH', `/integrations/${v.id}`, { scopes: ['messages', 'questions'] })).status, 200)

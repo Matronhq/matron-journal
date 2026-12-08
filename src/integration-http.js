@@ -10,6 +10,8 @@
 //   401 integration_revoked      a revoked one (refuseIntegrationToken);
 //                                both charged to the per-IP limiter
 //   423 account_locked           the user's panic lock is on; nothing stored
+//   403 integration_suspended    suspended by a panic lock and not yet
+//                                re-confirmed by its owner; recorded
 //   429 rate_limited             over the per-minute limit, which counts
 //                                every authenticated call, refused or not
 //   403 integrations_disabled    the journal's integrations_enabled is off
@@ -60,6 +62,7 @@ export function integrationWhoOf(who) {
   return Object.freeze({
     integrationDeviceId: who.deviceId, ownerUserId: who.userId, slug: i.slug ?? null, displayName: i.displayName,
     feedConvoId: i.feedConvoId, pushLevel: i.pushLevel, scopes: Object.freeze([...i.scopes]), caps: i.caps ?? null,
+    suspended: !!i.suspended,
   })
 }
 
@@ -100,6 +103,10 @@ export function makeIntegrationHandler({ db, hub = null, pushPipeline = null, mi
     const withinMinute = minuteLimiter.allow(iw.integrationDeviceId, perMinute)
     const lock = panicLock(db, iw.ownerUserId)
     if (lock) return rejectEarly(req, res, 423, lockedBody(lock))
+    if (iw.suspended) {
+      collapse(403, 'forbidden')
+      return rejectEarly(req, res, 403, { error: 'integration_suspended' })
+    }
     if (!withinMinute) {
       res.setHeader('Retry-After', String(Math.max(1, Math.ceil(minuteLimiter.retryAfterMs(iw.integrationDeviceId, perMinute) / 1000))))
       collapse(429, 'limited')

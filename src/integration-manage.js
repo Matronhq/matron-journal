@@ -16,6 +16,20 @@
 //
 // While the journal's integrations_enabled is off nothing can be created,
 // adopted or changed; revoking and removing always work.
+//
+// Step-up: from the apps, creating an integration, widening its scopes,
+// rotating its token and re-confirming a suspended one each need an account
+// statement signed by an approval key attached to the calling device
+// (src/approval-keys.js), checked inside the change's transaction. Unlike
+// the other account actions there is no unsigned path for an account with
+// no key: it gets 403 approval_required. A token outlives the session that
+// made it, so a lifted session alone must not be able to mint one. The
+// host's admin CLI needs no signature.
+//
+// The journal also acts on its own (actor 'journal'): a password reset or
+// a sign-out of every other device revokes every integration of the
+// account (revokeAllIntegrations), and a panic lock suspends every live
+// one (suspendAllIntegrations) until the owner re-confirms it, signed.
 import { randomBytes } from 'node:crypto'
 import { backfillLineageFlags } from './cause-hops.js'
 import { getCoordinatorConvoId } from './coordinator.js'
@@ -29,6 +43,8 @@ import {
   newIntegrationToken, hashIntegrationToken,
 } from './integrations.js'
 import { integrationsEnabled, INTEGRATION_LIMIT_MAX, writesToday, utcDate, utcDayStart } from './integration-api.js'
+import { checkApproval, boundedSubject } from './approval-keys.js'
+import { panicLock } from './panic.js'
 
 const JOURNAL = 'journal'
 const DAY = 24 * 60 * 60 * 1000
@@ -142,6 +158,8 @@ export function integrationView(db, row, now = Date.now()) {
     push_level: row.push_level, caps: parseJson(row.caps, null), feed_convo_id: row.feed_convo_id,
     created_at: row.created_at, created_by_device_id: row.created_by_device_id ?? null,
     revoked: row.revoked_at != null, revoked_at: row.revoked_at ?? null,
+    suspended: row.revoked_at == null && row.suspended_at != null, suspended_at: row.suspended_at ?? null,
+    suspended_reason: row.suspended_reason ?? null,
     removed: row.removed_at != null, removed_at: row.removed_at ?? null,
     last_write_at: last ?? null, writes_today: today.writes, today, days,
   }
@@ -172,6 +190,12 @@ export function writesOf(db, deviceId, { limit = PAGE_DEFAULT, before = null } =
 
 const listOf = (xs) => xs.join(', ')
 
+// Why the journal revoked an integration on its own (the audit's detail).
+const REVOKE_REASONS = Object.freeze({
+  password_reset: 'Revoked by a password reset',
+  sign_out_everywhere: 'Revoked when every other device was signed out',
+})
+
 // One line of plain English for a management audit row, built from its
 // action and detail. Detail never holds a token or a hash, and neither
 // does this.
@@ -192,7 +216,9 @@ export function adminLogSummary(action, detail) {
     case 'push_level': return `Push level: ${d.to}`
     case 'caps': return 'Caps changed'
     case 'rotate': return 'Token rotated'
-    case 'revoke': return 'Revoked'
+    case 'revoke': return REVOKE_REASONS[d.reason] ?? 'Revoked'
+    case 'suspend': return d.reason === 'panic_lock' ? 'Suspended by the panic lock' : 'Suspended'
+    case 'confirm': return 'Re-confirmed'
     case 'remove': return 'Removed'
     case 'adopt': return 'Adopted from a device'
     default: return String(action)
@@ -219,8 +245,12 @@ export function adminLogOf(db, deviceId, { limit = PAGE_DEFAULT, before = null }
 
 // `actor`: who acts. A client: {actor: 'client', deviceId, deviceName, ip};
 // the host: {actor: 'admin_cli'} (no device, no address).
+// The journal itself: {actor: 'journal'}, for what it does on its own (a
+// reset's revocation, a panic lock's suspension).
 export const ADMIN_CLI = Object.freeze({ actor: 'admin_cli', deviceId: null, deviceName: null, ip: null })
-const actorLabel = (actor) => (actor.actor === 'admin_cli' ? 'the admin CLI' : (actor.deviceName || `device ${actor.deviceId}`))
+export const JOURNAL_ACTOR = Object.freeze({ actor: 'journal', deviceId: null, deviceName: null, ip: null })
+const actorLabel = (actor) => (actor.actor === 'admin_cli' ? 'the admin CLI' : actor.actor === 'journal' ? 'the journal' : (actor.deviceName || `device ${actor.deviceId}`))
+const DECIDED_BY = Object.freeze({ client: 'user', admin_cli: 'admin_cli', journal: 'journal' })
 
 // One management audit row. Throws on failure: called inside the change's
 // transaction, which then fails whole.
@@ -237,13 +267,41 @@ export const integrationTarget = (deviceId, slug) => `integration:${deviceId}${s
 // widening, rotation or revocation never happens without its event. A
 // caller that passes no log gets the one installed for its database
 // (securityLogOf), as the other routes do.
-function securityEvent(ctx, userId, event, actor, row) {
+function securityEvent(ctx, userId, event, actor, row, { strict = true } = {}) {
   securityLogOf(ctx).record(userId, event, {
     deviceId: actor.actor === 'client' ? actor.deviceId : null,
     ...(actor.actor === 'client' ? {} : { deviceName: null, sourceIp: null }),
     target: integrationTarget(row.device_id, row.slug),
-    decidedBy: actor.actor === 'client' ? 'user' : 'admin_cli',
-  }, { strict: true })
+    decidedBy: DECIDED_BY[actor.actor],
+  }, { strict })
+}
+
+// --- step-up ------------------------------------------------------------------
+
+// The account statement subjects (type 'account') the apps sign. Every value
+// is a string; `scopes` is the scopes the integration will have, in
+// INTEGRATION_SCOPES order, comma-separated.
+export const createSubject = (slug, scopes) => boundedSubject({ op: 'integration_create', slug, scopes: scopes.join(',') })
+export const scopesSubject = (deviceId, scopes) => boundedSubject({ op: 'integration_scopes', integration: String(deviceId), scopes: scopes.join(',') })
+export const rotateSubject = (deviceId) => ({ op: 'integration_rotate', integration: String(deviceId) })
+export const confirmSubject = (deviceId) => ({ op: 'integration_confirm', integration: String(deviceId) })
+
+// The guard for an app's change, given as `approval` (the request's
+// {statement, signature}) and checked against `subject` inside the change's
+// transaction: a refusal throws, the transaction rolls back and the nonce
+// stays unspent. Always a signature: checkApproval, not requireApproval, so
+// an account with no key is refused too (approval_required). The admin
+// CLI's changes are not guarded; any other caller must bring an approval,
+// so a new route cannot forget it.
+function stepUp(ctx, actor, userId, approval, subject) {
+  if (actor.actor === 'admin_cli') return null
+  if (actor.actor !== 'client' || approval === undefined) throw new Error('integration: an app change needs its approval passed through')
+  const r = checkApproval({ db: ctx.db, journalHost: ctx.journalHost ?? null }, { userId, deviceId: actor.deviceId }, approval, { type: 'account', subject })
+  if (!r.ok) {
+    const { error, ...extra } = r.body
+    refuse(r.status, error, extra)
+  }
+  return r.keyId
 }
 
 // --- fan-out ----------------------------------------------------------------
@@ -297,7 +355,8 @@ const slugTaken = (db, userId, slug) => !!db.prepare('SELECT 1 FROM integrations
 // --- create -----------------------------------------------------------------
 
 // → {integration (the view), token}: the token is shown this once.
-export function createIntegration(ctx, userId, input, actor, now = Date.now()) {
+// `approval`: the app's signed statement over createSubject (step-up above).
+export function createIntegration(ctx, userId, input, actor, now = Date.now(), { approval } = {}) {
   const { db } = ctx
   const slug = checkSlug(input.slug)
   const displayName = checkDisplayName(input.display_name)
@@ -311,6 +370,7 @@ export function createIntegration(ctx, userId, input, actor, now = Date.now()) {
     // first is seen here.
     requireEnabled(db)
     if (slugTaken(db, userId, slug)) refuse(409, 'slug_taken')
+    stepUp(ctx, actor, userId, approval, createSubject(slug, scopes))
     const made = insertIntegration(db, {
       userId, slug, displayName, scopes, createdByDeviceId: actor.actor === 'client' ? actor.deviceId : null,
       tokenHash: hashIntegrationToken(token), now,
@@ -334,8 +394,10 @@ const PATCH_FIELDS = new Set(['display_name', 'scopes', 'push_level', 'caps'])
 
 // PATCH: any of display_name, scopes, push_level, caps. One audit row per
 // field that changes; a field set to the value it has changes nothing.
-// → the view.
-export function updateIntegration(ctx, userId, deviceId, input, actor, now = Date.now()) {
+// A change that adds a scope needs the app's signature over scopesSubject
+// (the scopes it ends with); narrowing, renaming, push level and caps do
+// not. → the view.
+export function updateIntegration(ctx, userId, deviceId, input, actor, now = Date.now(), { approval } = {}) {
   const { db } = ctx
   if (!input || typeof input !== 'object' || Array.isArray(input)) refuse(400, 'bad_request')
   if ('slug' in input) refuse(400, 'slug_immutable')
@@ -362,9 +424,10 @@ export function updateIntegration(ctx, userId, deviceId, input, actor, now = Dat
     }
     const oldScopes = parseJson(cur.scopes, [])
     if (next.scopes !== undefined && JSON.stringify(next.scopes) !== JSON.stringify(oldScopes)) {
+      const added = next.scopes.filter((s) => !oldScopes.includes(s))
+      if (added.length) stepUp(ctx, actor, userId, approval, scopesSubject(deviceId, next.scopes))
       db.prepare('UPDATE integrations SET scopes=? WHERE device_id=?').run(JSON.stringify(next.scopes), deviceId)
       const logId = logAdmin(db, deviceId, 'scopes', actor, { from: oldScopes, to: next.scopes }, now)
-      const added = next.scopes.filter((s) => !oldScopes.includes(s))
       const r = db.prepare('SELECT * FROM integrations WHERE device_id=?').get(deviceId)
       if (added.length) securityEvent(ctx, userId, 'integration_scopes_widened', actor, r)
       if (added.includes('questions')) questionsNotice(db, fan, r, next.scopes, actor, { created: false, logId }, now)
@@ -387,14 +450,17 @@ export function updateIntegration(ctx, userId, deviceId, input, actor, now = Dat
 // --- rotate -----------------------------------------------------------------
 
 // A new token; the old one stops working at once (a bare 401: it is not a
-// revoked integration's). → {integration, token}
-export function rotateIntegration(ctx, userId, deviceId, actor, now = Date.now()) {
+// revoked integration's). Signed (rotateSubject): a new token is as good as
+// a new integration. A suspended integration stays suspended.
+// → {integration, token}
+export function rotateIntegration(ctx, userId, deviceId, actor, now = Date.now(), { approval } = {}) {
   const { db } = ctx
   const token = newIntegrationToken()
   const row = db.transaction(() => {
     const cur = requireIntegration(db, userId, deviceId)
     requireLive(cur)
     requireEnabled(db)
+    stepUp(ctx, actor, userId, approval, rotateSubject(deviceId))
     db.prepare('UPDATE devices SET token_hash=? WHERE id=?').run(hashIntegrationToken(token), deviceId)
     logAdmin(db, deviceId, 'rotate', actor, null, now)
     securityEvent(ctx, userId, 'integration_rotated', actor, cur)
@@ -416,12 +482,105 @@ export function revokeIntegration(ctx, userId, deviceId, actor, now = Date.now()
   const row = db.transaction(() => {
     const cur = requireIntegration(db, userId, deviceId)
     requireLive(cur)
-    const dev = db.prepare('SELECT token_hash FROM devices WHERE id=?').get(deviceId)
-    db.prepare('UPDATE integrations SET revoked_at=?, revoked_token_hash=? WHERE device_id=?').run(now, dev?.token_hash ?? null, deviceId)
-    db.prepare('UPDATE devices SET token_hash=?, name=? WHERE id=?').run(`revoked:${deviceId}:${randomBytes(16).toString('hex')}`, cur.display_name, deviceId)
-    say(db, fan, { userId, convoId: cur.feed_convo_id, type: 'convo_meta', payload: feedMeta(cur, { integration_revoked: true }) })
-    logAdmin(db, deviceId, 'revoke', actor, null, now)
-    securityEvent(ctx, userId, 'integration_revoked', actor, cur)
+    revokeLocked(ctx, fan, cur, actor, null, now)
+    return db.prepare('SELECT * FROM integrations WHERE device_id=?').get(deviceId)
+  })()
+  deliver(ctx, fan)
+  return integrationView(db, row, now)
+}
+
+// One revocation, inside the caller's transaction. `detail`: the audit's
+// ({reason} when the journal revokes on its own).
+function revokeLocked(ctx, fan, cur, actor, detail, now, { strict = true } = {}) {
+  const { db } = ctx
+  const deviceId = cur.device_id
+  const dev = db.prepare('SELECT token_hash FROM devices WHERE id=?').get(deviceId)
+  // A suspension ends with the revocation: revoked is the stronger state.
+  db.prepare('UPDATE integrations SET revoked_at=?, revoked_token_hash=?, suspended_at=NULL, suspended_reason=NULL WHERE device_id=?').run(now, dev?.token_hash ?? null, deviceId)
+  db.prepare('UPDATE devices SET token_hash=?, name=? WHERE id=?').run(`revoked:${deviceId}:${randomBytes(16).toString('hex')}`, cur.display_name, deviceId)
+  say(db, fan, { userId: cur.user_id, convoId: cur.feed_convo_id, type: 'convo_meta', payload: feedMeta(cur, { integration_revoked: true }) })
+  logAdmin(db, deviceId, 'revoke', actor, detail, now)
+  securityEvent(ctx, cur.user_id, 'integration_revoked', actor, cur, { strict })
+}
+
+// The account's integrations that are neither revoked nor removed.
+const liveIntegrations = (db, userId) => db.prepare('SELECT * FROM integrations WHERE user_id=? AND revoked_at IS NULL AND removed_at IS NULL ORDER BY device_id').all(userId)
+
+// --- what the journal does on its own -------------------------------------------
+
+// A password reset, or signing out every other device (a password change or
+// turning two-factor on with sign_out_others), revokes every integration of
+// the account. Revoked, not suspended: whoever the reset locks out may have
+// read a token as well as held a session, and a re-confirmed token would be
+// the same token. The owner makes a new one, signed.
+// Runs inside the caller's transaction (the reset's), so the reset and the
+// revocations commit together; `actor` is the client device that asked, or
+// JOURNAL_ACTOR for a reset by email link. Its security events are not
+// strict: a failure to store one must not undo a reset. → {ids (the
+// integrations revoked), fan (for deliverIntegrationFan once the caller has
+// committed)}.
+export const REVOKE_ALL_REASONS = Object.freeze(Object.keys(REVOKE_REASONS))
+export function revokeAllIntegrations(ctx, userId, actor, reason, now = Date.now()) {
+  if (!REVOKE_ALL_REASONS.includes(reason)) throw new Error(`integration: unknown revoke reason ${reason}`)
+  if (!ctx.db.inTransaction) throw new Error('integration: revokeAllIntegrations runs inside the caller\'s transaction')
+  const fan = []
+  const ids = []
+  for (const cur of liveIntegrations(ctx.db, userId)) {
+    revokeLocked(ctx, fan, cur, actor, { reason }, now, { strict: false })
+    ids.push(cur.device_id)
+  }
+  return { ids, fan }
+}
+
+// The panic lock (src/panic-lock.js lockAccount) suspends every live
+// integration of the account, inside the lock's transaction. While
+// suspended the token still authenticates, but every integration call is
+// refused (423 while the lock holds, then 403 integration_suspended), and
+// clearing the lock does not lift it: the owner re-confirms each one,
+// signed (confirmIntegration). One already suspended is left as it is.
+// Security events not strict: nothing may stop a lock. → {ids, fan}, as
+// revokeAllIntegrations.
+export function suspendAllIntegrations(ctx, userId, reason, now = Date.now()) {
+  const { db } = ctx
+  if (!db.inTransaction) throw new Error('integration: suspendAllIntegrations runs inside the caller\'s transaction')
+  const fan = []
+  const ids = []
+  for (const cur of liveIntegrations(db, userId)) {
+    if (cur.suspended_at != null) continue
+    ids.push(cur.device_id)
+    db.prepare('UPDATE integrations SET suspended_at=?, suspended_reason=? WHERE device_id=?').run(now, reason, cur.device_id)
+    say(db, fan, { userId, convoId: cur.feed_convo_id, type: 'convo_meta', payload: feedMeta(cur, { integration_suspended: true }) })
+    logAdmin(db, cur.device_id, 'suspend', JOURNAL_ACTOR, { reason }, now)
+    securityEvent(ctx, userId, 'integration_suspended', JOURNAL_ACTOR, cur, { strict: false })
+  }
+  return { ids, fan }
+}
+
+// Sends what revokeAllIntegrations or suspendAllIntegrations collected,
+// once the caller's transaction has committed. Never throws.
+export function deliverIntegrationFan(ctx, fan) {
+  if (fan?.length) deliver(ctx, fan)
+}
+
+// --- confirm ----------------------------------------------------------------
+
+// Lifts a suspension: signed (confirmSubject), and only once the panic lock
+// is cleared (423 account_locked while it holds). The token is the same
+// one; rotate it as well if it may have leaked. → the view.
+export function confirmIntegration(ctx, userId, deviceId, actor, now = Date.now(), { approval } = {}) {
+  const { db } = ctx
+  const fan = []
+  const row = db.transaction(() => {
+    const cur = requireIntegration(db, userId, deviceId)
+    requireLive(cur)
+    if (cur.suspended_at == null) refuse(409, 'integration_not_suspended')
+    if (panicLock(db, userId)) refuse(423, 'account_locked')
+    requireEnabled(db)
+    stepUp(ctx, actor, userId, approval, confirmSubject(deviceId))
+    db.prepare('UPDATE integrations SET suspended_at=NULL, suspended_reason=NULL WHERE device_id=?').run(deviceId)
+    say(db, fan, { userId, convoId: cur.feed_convo_id, type: 'convo_meta', payload: feedMeta(cur, { integration_suspended: false }) })
+    logAdmin(db, deviceId, 'confirm', actor, { reason: cur.suspended_reason ?? null }, now)
+    securityEvent(ctx, userId, 'integration_confirmed', actor, cur)
     return db.prepare('SELECT * FROM integrations WHERE device_id=?').get(deviceId)
   })()
   deliver(ctx, fan)

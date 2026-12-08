@@ -69,9 +69,10 @@ import { isInboundSystem } from './inbound.js'
 import { isIntegrationSystem } from './integrations.js'
 import { makeIntegrationHandler, refuseIntegrationToken } from './integration-http.js'
 import { handleIntegrationsManageRoute } from './integration-manage-http.js'
+import { revokeAllIntegrations, deliverIntegrationFan } from './integration-manage.js'
 import { readerOf, shapeEvents } from './integration-text.js'
 import { handleSummariseRoute } from './summarise-http.js'
-import { securityLogFor, withRequestScope, handleSecurityFeed, deviceTarget, keyTarget } from './security-log.js'
+import { securityLogFor, withRequestScope, handleSecurityFeed, deviceTarget, keyTarget, requestSourceIp } from './security-log.js'
 import { panicLock, lockedBody, refuseLockedClient, clientAuthDead } from './panic.js'
 import { handlePanic, handlePanicUnlock } from './panic-lock.js'
 
@@ -249,7 +250,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         return json(res, 200, { token: d.token, device_id: d.deviceId, user_id: u.userId })
       }
       if (await handleTwoFactorLogin({ db, tokenBox: twoFactorBox, tickets: signInTickets, twoFactorLimiter: codeLimiter, loginGuard, securityLog }, req, res, url, { rejectEarly })) return
-      if (await handlePasswordResetRoute({ db, mailer, resetLimiter: passwordResetLimiter, loginGuard, signInTickets, securityLog }, req, res, url, { rejectEarly })) return
+      if (await handlePasswordResetRoute({ db, hub, pushPipeline, mailer, resetLimiter: passwordResetLimiter, loginGuard, signInTickets, securityLog }, req, res, url, { rejectEarly })) return
       if (req.method === 'POST' && url.pathname === '/pair/start') {
         // Unauthenticated by design: this grants nothing — the pair becomes
         // an agent only if an authenticated client approves the code, and
@@ -454,7 +455,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
       // The signed clear of the lock by a frozen device (src/panic-lock.js).
       if (await handlePanicUnlock({ db, hub, json, securityLog, journalHost }, req, res, url, who)) return
       // Managing integrations (src/integration-manage-http.js): client tokens only.
-      if (await handleIntegrationsManageRoute({ db, hub, pushPipeline, securityLog }, req, res, url, who)) return
+      if (await handleIntegrationsManageRoute({ db, hub, pushPipeline, securityLog, journalHost }, req, res, url, who)) return
       // The tracker's own surface (src/items-http.js) — mounted first so
       // its /items* paths never collide with the chain below, and inside the
       // outer try/catch so readBody's 400/413 map like every other route's.
@@ -494,7 +495,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
       }
       if (await handleUsersRoute({ db, links, journalHost, securityLog }, req, res, url, who)) return
       if (await handleAccountEmailRoute({ db, mailer, loginGuard, passwordChecks }, req, res, url, who)) return
-      if (await handleTwoFactorRoute({ db, tokenBox: twoFactorBox, loginGuard, journalHost, securityLog }, req, res, url, who)) return
+      if (await handleTwoFactorRoute({ db, hub, pushPipeline, tokenBox: twoFactorBox, loginGuard, journalHost, securityLog }, req, res, url, who)) return
       // Approval keys (src/approval-keys-http.js). `journalHost` is the host of
       // the configured public URL, null while approval keys are off.
       if (await handleApprovalKeysRoute({ db, hub, pushPipeline, tokenBox: twoFactorBox, loginGuard, journalHost, passwordChecks, securityLog }, req, res, url, who)) return
@@ -674,6 +675,12 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
             write: () => {
               out = applyPasswordChange(db, who.userId, prepared, { deviceId: who.deviceId, signOutOthers: sign_out_others === true })
               if (!out.ok) refuse(401, { error: 'bad_password' })
+              // Signing out everywhere else revokes every integration too
+              // (src/integration-manage.js revokeAllIntegrations).
+              if (sign_out_others === true) {
+                out.integrations = revokeAllIntegrations({ db, securityLog }, who.userId,
+                  { actor: 'client', deviceId: who.deviceId, deviceName: who.name, ip: requestSourceIp(req) }, 'sign_out_everywhere')
+              }
             },
           })
           // The guard refused (the write never ran): no count either way.
@@ -692,7 +699,8 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         if (!r.ok) return json(res, 401, { error: 'bad_password' })
         securityLog.record(who.userId, 'password_changed', { deviceId: who.deviceId, deviceName: who.name, decidedBy: 'user' })
         for (const id of r.signedOutIds ?? []) securityLog.record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(id), decidedBy: 'user' })
-        return json(res, 200, { ok: true, signed_out: r.signedOut })
+        deliverIntegrationFan({ db, hub, pushPipeline }, r.integrations?.fan)
+        return json(res, 200, { ok: true, signed_out: r.signedOut, ...(r.integrations ? { integrations_revoked: r.integrations.ids.length } : {}) })
       }
       if (req.method === 'GET' && url.pathname === '/devices') {
         // Management surface: client devices only, same gating as /password —

@@ -209,10 +209,14 @@ const fail = (status, error, extra = {}) => ({ status, body: { error, ...extra }
 const strayField = (input, allowed) => Object.keys(input).find((k) => !allowed.has(k)) ?? null
 const scopeMissing = (iw, scope) => (iw.scopes.includes(scope) ? null : fail(403, 'scope_missing', { scopes: [scope] }))
 // A panic-locked account takes nothing, even a write already under way:
-// checked again inside each write's transaction.
+// checked again inside each write's transaction. So is a suspension (the
+// lock suspends every integration, src/integration-manage.js), which
+// outlives the lock until the owner re-confirms.
 const locked = (db, iw) => {
   const lock = panicLock(db, iw.ownerUserId)
-  return lock ? { status: 423, body: lockedBody(lock), noAudit: true } : null
+  if (lock) return { status: 423, body: lockedBody(lock), noAudit: true }
+  const suspended = db.prepare('SELECT 1 FROM integrations WHERE device_id=? AND suspended_at IS NOT NULL').get(iw.integrationDeviceId)
+  return suspended ? { status: 403, body: { error: 'integration_suspended' }, noAudit: true } : null
 }
 const overCap = (over, now) => ({ status: 429, body: { error: 'daily_cap', daily_cap: over.cap }, retryAfter: secondsToUtcMidnight(now), limited: over.cap, limitMax: over.max, at: now })
 
