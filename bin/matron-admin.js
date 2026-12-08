@@ -202,11 +202,20 @@ const saidHello = (db, deviceId) => {
 
 // Refuses any word after the first `from` that is not one of the `valued`
 // options and its value or one of the `bare` ones: a misspelt option
-// (`--scope`) must not leave the default in place.
+// (`--scope`) must not leave the default in place. Each option may come
+// once, and a valued one needs its value (`flag` reads only the first).
 function onlyOptions(argv, from, valued, bare = []) {
+  const seen = new Set()
   for (let i = from; i < argv.length; i++) {
-    if (valued.includes(argv[i])) i++
-    else if (!bare.includes(argv[i])) throw new Error(`${USAGE}\n\nunknown option: ${argv[i]}`)
+    const a = argv[i]
+    if (!valued.includes(a) && !bare.includes(a)) throw new Error(`${USAGE}\n\nunknown option: ${a}`)
+    if (valued.includes(a)) {
+      const v = argv[i + 1]
+      if (v == null || v.startsWith('--')) throw new Error(`${USAGE}\n\n${a} needs a value`)
+      i++
+    }
+    if (seen.has(a)) throw new Error(`${USAGE}\n\n${a} given twice`)
+    seen.add(a)
   }
 }
 
