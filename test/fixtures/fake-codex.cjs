@@ -48,7 +48,8 @@ process.stdin.on('end', () => {
     // A grandchild in a session of its own (out of the group, so the kill
     // misses it) that keeps stdout open, so 'close' never comes.
     const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
-    fs.writeFileSync(path.join(home, 'grandchild.pid'), String(g.pid))
+    // One line per run: the test kills each of them, as nothing else will.
+    fs.appendFileSync(path.join(home, 'escaped.pids'), `${g.pid}\n`)
     setInterval(() => {}, 1000)
   } else if (mode === 'leftover' || mode === 'leftover-fail') {
     // Exits on its own and leaves a grandchild behind in its group.
