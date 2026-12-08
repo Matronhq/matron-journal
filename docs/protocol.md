@@ -3879,8 +3879,11 @@ not reach it; such a flag-only row is no relay hop. This holds for any ask, incl
 ordinary session the Coordinator did not relay, and whether or not the other
 causes include the user's own words. `POST /consent/answer` refuses a
 Coordinator approval of one with **403** `integration_ask` before any state
-changes, and the opt-in auto-approval of Coordinator spawns skips it. A decline and the
-user's own answer are unaffected. A memory write with such a cause already
+changes, and the opt-in auto-approval of Coordinator spawns skips it. It
+refuses the same way an ask whose asking device (a spawn's asker, a chat
+ask's inviter or joiner, a transfer's sender) has since been adopted as an
+integration (`matron-admin integration adopt`), whatever its causes say. A
+decline and the user's own answer are unaffected. A memory write with such a cause already
 waits for the user.
 
 **User-only boxes.** `devices.consent_user_only`, set and cleared only by
@@ -4266,7 +4269,9 @@ the items it filed).
   call with the key of an accepted write and the same body (same path,
   same JSON, key order aside) gets the original answer again and stores
   nothing, before any scope or cap check; another body answers `409
-  idem_key_conflict`.
+  idem_key_conflict`. A key is honoured for a year from its accepted
+  write, although the request audit keeps the write's row only 90 days; a
+  key older than a year is forgotten, and a call with it is a new write.
 - **Daily caps** per UTC day, counted from the accepted writes, so they
   hold across a restart: 2000 writes, of which 20 question and 50 notice
   filings (a reopen counts as a filing of its kind). Over one: `429
@@ -4282,6 +4287,145 @@ the items it filed).
   the row cannot be written, the call fails with 500 and stores nothing),
   a rejected call or a replay on its own, and 429s and gate refusals as one
   row per minute with a count.
+
+#### Managing integrations (Bearer, client devices only; agents get 403)
+
+(`src/integration-manage.js`, `src/integration-manage-http.js`.) An
+integration's `:id` is its device id.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /integrations` | | `200 {integrations: [view]}` |
+| `POST /integrations` | `{slug, display_name, scopes?, push_level?, caps?}` | `201 {integration: view, token}` |
+| `GET /integrations/:id` | | `200 {integration: view}` |
+| `PATCH /integrations/:id` | `{display_name?, scopes?, push_level?, caps?}` | `200 {integration: view}` |
+| `POST /integrations/:id/rotate` | | `200 {integration: view, token}` |
+| `DELETE /integrations/:id` | | revoke: `200 {integration: view}` |
+| `POST /integrations/:id/remove` | | `200 {removed: true, closed}` |
+| `GET /integrations/:id/writes?limit=&before=` | | `200 {writes, next_before}`, the request audit, newest first |
+| `GET /integrations/:id/admin-log?limit=&before=` | | `200 {entries, next_before}`, the management audit, newest first |
+
+A `view` is `{id, slug, display_name, scopes, push_level, caps,
+feed_convo_id, created_at, created_by_device_id, revoked, revoked_at,
+removed, removed_at, last_write_at, writes_today, today: {writes, questions, notices}, days:
+[{date, writes}]}`: `last_write_at` is the newest accepted write in the
+request audit (epoch ms; `null` before the first, and again once the
+audit has dropped them all: it keeps 90 days), `writes_today` the number of accepted writes
+of the current UTC day (the same as `today.writes`), `today` those writes
+with the filings among them counted by kind, `days` those of the last
+seven UTC days that had any. A removed integration stays in the list
+with `removed: true`, `removed_at` (epoch ms), `slug: null` and `revoked:
+true`; `GET /integrations/:id`, `/writes` and `/admin-log` still answer
+for it, and every change to it answers `404 not_found`.
+
+An admin-log entry is `{id, ts, action, actor, actor_device_id,
+actor_device_name, ip, detail, summary}`. `actor_device_name` is the
+acting client device's name (`null` for the admin CLI, or once that
+device is deleted). `summary` is one line of plain English the journal
+builds from `action` and `detail`, for the apps to show as is: "Created
+with messages, notices, update_own", "Renamed from CI to GitHub",
+"Scopes: added questions" (and "removed …"), "Push level: quiet", "Caps
+changed", "Token rotated", "Revoked", "Removed", "Adopted from a device".
+It never holds a token or a hash; `detail` is there too. `limit` is 1 to 500 (default 100); `before` is the
+`next_before` of the previous page; it is `null` when no older row is
+left, so a last page that is exactly full has none either. Another
+user's integration, or an id that is none, is `404 not_found`.
+
+- **Create.** `slug` matches `^[a-z0-9][a-z0-9-]{0,31}$` (`400
+  slug_invalid`), is not `journal` (`400 slug_reserved`) and is unique
+  among the user's integrations not yet removed (`409 slug_taken`); it
+  never changes (`400 slug_immutable` on `PATCH`). `display_name` is
+  cleaned (format characters stripped, whitespace collapsed and trimmed)
+  and must then be 1 to 80 characters of letters, marks, digits, spaces
+  and `. _ - + & : ' @ # /` (`400 display_name_invalid`). `scopes` defaults
+  to `messages, notices, update_own` (`400 scopes_invalid` for an unknown
+  one); `push_level` is `normal` (default) or `quiet`; `caps` is null (the
+  journal's) or `{questions?, notices?}`, whole numbers from 1 (`400
+  caps_invalid`), overriding the journal's daily question and notice caps
+  for this integration only. The token is in this answer and in no other.
+  The feed is created with it and announced by a `convo_meta` event.
+- **Change.** A rename retitles the feed in the same change (a
+  `convo_meta` event carries the new title); past events keep the sender
+  they were stored with.
+- **The feed's preview line** (the snapshot's `snippet` for the feed)
+  names the integration: `<display_name>: <text>` for its message,
+  `<display_name>: <title>` for a notice or question it files (or
+  reopens; a filing changes the line but not the unread count). The name
+  is the one the integration had when it wrote, so after a rename the
+  next line uses the new one and the current line stays. Agents never
+  read it: the snapshot omits `snippet` for every agent, and feeds are
+  hidden from agents. Narrowing `scopes` affects only later calls.
+- **Integrations off.** While the journal setting `integrations_enabled` is
+  off, create, change and rotate answer `403 integrations_disabled`;
+  revoke and remove still work.
+- **Rotate** issues a new token; the old one gets a bare `401` from then
+  on.
+- **Revoke** (`DELETE`) stops the token at once: its next call gets `401
+  integration_revoked`. The device row stays (its name becomes the display
+  name, for the labels of what it wrote), and so does the feed, read-only:
+  a `convo_meta` event and the feed's snapshot row carry
+  `integration_revoked: true`. Rotating, changing or revoking a revoked
+  integration answers `409 integration_revoked`. Its items stay where they
+  are.
+- **Remove**, only once revoked (`409 integration_live` before), closes
+  the open items its feed owns as `cancelled` (a journal thread line says
+  why), archives the feed, and marks the integration removed: its slug is
+  cleared, which frees it, and it stays listed with its history readable.
+  Its old token gets a plain `401`. Its device row stays as a tombstone: from then on the `source` of
+  what it wrote is `{type: 'integration', slug: null, display_name,
+  device_id}`, so a later integration with the same slug is never taken
+  for the same author.
+- **Device routes.** `POST /devices/:id/revoke` and `POST
+  /devices/:id/rename` on an integration answer `409 integration_device`
+  and change nothing (rename it through `PATCH /integrations/:id`); `GET /devices` leaves
+  integrations out.
+- **Management audit.** Every change writes one row per thing it changes
+  (`create`, `rename`, `scopes`, `push_level`, `caps`, `rotate`,
+  `revoke`, `remove`, `adopt`) naming the acting client device (`actor:
+  'client'`, `actor_device_id`, the caller's address) or the admin CLI
+  (`actor: 'admin_cli'`, no device), with `detail` (for example the old
+  and new scopes; never a token or hash), in the same transaction as the
+  change: if the row cannot be written the change fails with `500` and
+  nothing changes. These rows are never pruned; the request audit is kept
+  90 days.
+- **Questions notice.** Creating an integration with `questions`, or
+  adding `questions` to a live one, files one `notice` in its feed from
+  the journal (sender `journal`, `created_by: 'agent'`, filed by no
+  device, no `source`): "<name> can now ask you questions", saying which
+  device (or the admin CLI) did it. Once per scope set: a repeated change
+  files none.
+- **Security events** `integration_created`, `integration_scopes_widened`,
+  `integration_rotated`, `integration_revoked` (*Security event feed*),
+  written in the same transaction as the change: if the event cannot be
+  stored the change fails with `500` and nothing changes.
+
+**From the host:** `matron-admin integration list|create|rename|scopes|rotate|revoke|remove`
+does the same as the admin CLI, and `matron-admin integration adopt
+<device_id> --slug <slug> [--scopes …] [--name …]` turns an agent device a
+script uses over HTTP into an integration, in one transaction: refused
+(`adopt_refused`, with a reason) when it has spoken over a WebSocket
+(`connected`), owns more than one conversation, is joined to a room, owns
+the Coordinator's conversation (`coordinator`: point the Coordinator
+elsewhere first), or has open items that another device filed, in its
+conversation or handed over to it (`open_items`: no agent reads a feed,
+so a reply to them would reach none).
+The CLI runs apart from the server and cannot see its sockets, so
+`connected` is read from what the database keeps: a hello that announced
+`features`, or an event the device acknowledged; it refuses a bridge
+that is offline now just the same.
+Its one conversation becomes its feed (marked `integration:<id>`, no
+agent), or a new feed is made; its open items awaiting the agent now await
+the user; its past comments are tagged with it as their source; its token
+keeps working, under the integration routes only (rotate it once for an
+`mti_` token). A socket the device still has open is closed by the
+server's revocation recheck, on its next frame or at the next revocation
+sweep, whichever comes first. `matron-admin device revoke` refuses an
+integration. An option given without its value (`--scopes` as the last
+word, or followed by another option) is refused, never read as left out.
+So is an option `create` or `adopt` does not know (`--scope` for
+`--scopes`), rather than leaving the default scopes in place.
+`matron-admin integrations enable|disable|status` sets and shows the
+journal setting `integrations_enabled`.
 
 ### Notice items
 
@@ -5754,10 +5898,16 @@ the file named by `MATRON_SECURITY_LOG` (when set):
 A line never carries message or task text, passwords, codes, tokens,
 statements, signatures or public keys. Recording never fails the request
 that caused it: a file that cannot be written is reported once on stderr and
-the event still goes to the database and stdout.
+the event still goes to the database and stdout. The exception is the
+integration management events (`integration_created`,
+`integration_scopes_widened`, `integration_rotated`,
+`integration_revoked`): they are stored in the change's own transaction,
+and if the event cannot be stored in the database the change rolls back
+and the call answers `500`.
 
 An event is recorded once per real occurrence, after the change it
-describes has committed: a refused or rolled-back request records nothing,
+describes has committed (the integration management events above: with
+it, in its transaction): a refused or rolled-back request records nothing,
 and a request that changes nothing (a switch set to the value it has)
 records nothing either. The exceptions are `approval_invalid` and what may
 follow it (`device_signed_out_bad_signatures`, `enrolment_locked`): they
@@ -5791,6 +5941,10 @@ back.
 | `enrolment_locked` | The password-and-code path locks (*The enrolment lock*). | `1h`, `6h`, `24h` | `journal` |
 | `panic_locked` | `POST /panic` locks an account that was not locked (*Panic lock*); the caller's address. | the request's `source`, or null | `journal` |
 | `panic_cleared` | `matron-admin panic clear` on a locked account (no device), or a signed `POST /panic/unlock` from a frozen device (that device). | null | `admin_cli`, or `user` for the signed unlock |
+| `integration_created` | `POST /integrations`, `matron-admin integration create`, `matron-admin integration adopt`. | `integration:<id>:<slug>` | `user` (the calling device named), `admin_cli` |
+| `integration_scopes_widened` | A `PATCH /integrations/:id` or `matron-admin integration scopes` that adds a scope. | `integration:<id>:<slug>` | `user`, `admin_cli` |
+| `integration_rotated` | `POST /integrations/:id/rotate`, `matron-admin integration rotate`. | `integration:<id>:<slug>` | `user`, `admin_cli` |
+| `integration_revoked` | `DELETE /integrations/:id`, `matron-admin integration revoke`. | `integration:<id>:<slug>` | `user`, `admin_cli` |
 
 Events are recorded for every account; only the feed is bound to one.
 
@@ -9177,7 +9331,9 @@ The name is sanitised (control characters flattened, whitespace collapsed,
 trimmed) and then capped at 40 characters — over the cap is rejected with
 400 `{error:'bad_request'}`, never truncated, as is an empty or non-string
 name. Not-owned and nonexistent ids are indistinguishable (404), same as
-revoke. Any device kind may be renamed, including the caller's own, and
+revoke. Any device kind but an integration (409
+`{error:'integration_device'}`; `PATCH /integrations/:id` renames one) may
+be renamed, including the caller's own, and
 duplicate names are allowed within one account (pairing only warns about
 them). One exception: an agent device may not take a box name (a name the
 wake command could take, see "Wake-before-spawn") that another account's

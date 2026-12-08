@@ -374,3 +374,18 @@ test('rename patches the live socket, so a connected box mints the new name at o
   assert.equal(card.payload.from_name, 'dev-y')
   assert.equal(card.sender, 'agent:dev-y')
 })
+
+test('POST /devices/:id/rename refuses an integration device, live or removed, and leaves its name', async (t) => {
+  const s = await startTestServer()
+  t.after(() => s.close())
+  const alice = await createUser(s.db, 'alice', 'hunter22')
+  const login = await s.http('/login', { method: 'POST', body: { username: 'alice', password: 'hunter22', device_name: 'mac' } })
+  const integ = insertIntegration(s.db, { userId: alice.id, slug: 'ci', displayName: 'CI' })
+  const rename = () => s.http(`/devices/${integ.deviceId}/rename`, { method: 'POST', token: login.json.token, body: { name: 'Bank' } })
+  const live = await rename()
+  assert.equal(live.status, 409)
+  assert.deepEqual(live.json, { error: 'integration_device' })
+  s.db.prepare('UPDATE integrations SET removed_at=?, slug=NULL WHERE device_id=?').run(Date.now(), integ.deviceId)
+  assert.equal((await rename()).status, 409)
+  assert.equal(s.db.prepare('SELECT name FROM devices WHERE id=?').get(integ.deviceId).name, 'CI')
+})

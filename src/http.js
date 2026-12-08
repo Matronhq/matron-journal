@@ -68,6 +68,7 @@ import { isInboundFileBlob } from './inbound-files.js'
 import { isInboundSystem } from './inbound.js'
 import { isIntegrationSystem } from './integrations.js'
 import { makeIntegrationHandler, refuseIntegrationToken } from './integration-http.js'
+import { handleIntegrationsManageRoute } from './integration-manage-http.js'
 import { readerOf, shapeEvents } from './integration-text.js'
 import { handleSummariseRoute } from './summarise-http.js'
 import { securityLogFor, withRequestScope, handleSecurityFeed, deviceTarget, keyTarget } from './security-log.js'
@@ -136,6 +137,10 @@ const rejectEarly = (req, res, status, obj) => {
   // not the resource, and a stored copy would be served back after the
   // credential or throttle window has changed.
   res.setHeader('Cache-Control', 'private, no-store')
+  // The connection goes with the answer (above): say so, or a keep-alive
+  // client puts it back in its pool and may send its next request down it
+  // just as it closes, and that request fails with a reset.
+  res.setHeader('Connection', 'close')
   return json(res, status, obj)
 }
 
@@ -448,6 +453,8 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
       }
       // The signed clear of the lock by a frozen device (src/panic-lock.js).
       if (await handlePanicUnlock({ db, hub, json, securityLog, journalHost }, req, res, url, who)) return
+      // Managing integrations (src/integration-manage-http.js): client tokens only.
+      if (await handleIntegrationsManageRoute({ db, hub, pushPipeline, securityLog }, req, res, url, who)) return
       // The tracker's own surface (src/items-http.js) — mounted first so
       // its /items* paths never collide with the chain below, and inside the
       // outer try/catch so readBody's 400/413 map like every other route's.
@@ -968,7 +975,8 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         const revokedId = Number(dm[1])
         // An integration is not revoked this way: deleting its device row
         // would take its feed and every ask it filed out of the user's
-        // counts. Not-owned and nonexistent still fall through to the 404s.
+        // counts. DELETE /integrations/:id revokes one and keeps the row.
+        // Not-owned and nonexistent still fall through to the 404s.
         if (db.prepare("SELECT 1 FROM devices WHERE id=? AND user_id=? AND kind='integration'").get(revokedId, who.userId)) return json(res, 409, { error: 'integration_device' })
         // Once the account has an approval key, a revoke must not be a way
         // back to an account without one. Signing YOURSELF out needs no
@@ -1086,6 +1094,10 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // each be able to start the other's box, so that name stays with the
         // account that has it (see wakeNameShared in src/wake.js).
         const renamedKind = db.prepare('SELECT kind FROM devices WHERE id=? AND user_id=?').get(renamedId, who.userId)?.kind
+        // An integration's name is its display name, changed (and audited)
+        // through PATCH /integrations/:id; after removal its device row
+        // keeps the name as the label of what it wrote.
+        if (renamedKind === 'integration') return json(res, 409, { error: 'integration_device' })
         if (renamedKind === 'agent' && nameClashesForWake(db, who.userId, clean)) return json(res, 409, { error: 'name_taken' })
         if (!renameOwnedDevice(db, who.userId, renamedId, clean)) return json(res, 404, { error: 'not_found' })
         // A consent ask aimed at a protected box names it in its subject
