@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
 import { createUser, createAgent } from '../src/auth.js'
 import { makeSummariser, SummariseError, DEFAULT_SUMMARY_MODEL } from '../src/summarise.js'
 import { makeProviderSummariser, makeCodexCall, DISABLED_FEATURES } from '../src/summarise-codex.js'
@@ -134,6 +135,43 @@ test('codex provider: a child that left the group and holds stdout does not hold
     let pids = []
     try { pids = fs.readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number) } catch { /* none */ }
     for (const pid of pids) try { process.kill(pid, 'SIGKILL') } catch { /* gone */ }
+  }
+})
+
+test('fake codex: a grandchild no test kills still ends on its own, so it cannot hold the run open', async (t) => {
+  // Wide margins, so a slow machine fails neither check: the request
+  // settles at about 1.3 s, the grandchild lives 6 s, and the wait for it
+  // to go allows 15 s.
+  const { home, s } = direct(t, 'escape', { timeoutMs: 1000, killGraceMs: 300 })
+  fs.writeFileSync(path.join(home, 'lifetime-ms'), '6000')
+  const pidFile = path.join(home, 'escaped.pids')
+  let pid
+  try {
+    assert.deepEqual(await s.summarise(who, { prompt: 'p' }), { status: 'upstream_failed' })
+    pid = Number(fs.readFileSync(pidFile, 'utf8').trim())
+    // Out of the group, so the SIGKILL missed it; nothing here kills it.
+    assert.equal(alive(pid), true)
+    for (let i = 0; i < 300 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50))
+    assert.equal(alive(pid), false, 'gone by itself after its lifetime')
+  } finally {
+    if (pid && alive(pid)) try { process.kill(pid, 'SIGKILL') } catch { /* gone */ }
+  }
+})
+
+test('fake codex: run bare, as a bare `node --test` runs it, it exits at once', async () => {
+  // No CODEX_HOME, and a stdin that stays open, as the test runner gives it.
+  const env = { ...process.env }
+  delete env.CODEX_HOME
+  const child = spawn(process.execPath, [FAKE], { env, stdio: ['pipe', 'ignore', 'ignore'] })
+  try {
+    const code = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('still running after 10 s')), 10000)
+      child.on('exit', (c) => { clearTimeout(timer); resolve(c) })
+    })
+    assert.equal(code, 0)
+  } finally {
+    child.stdin.destroy()
+    if (child.exitCode === null) child.kill('SIGKILL')
   }
 })
 
