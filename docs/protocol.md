@@ -9377,6 +9377,16 @@ revocation clears room membership" under agent chat. A private device's
 privacy does not: it leaves a tombstone (see "Revocation keeps it private"
 under Device privacy).
 
+Open tracker items the device owns (`origin_device_id`) move, in the same
+transaction, to the box that now runs their conversation
+(`conversations.agent_device_id`): another of the user's agent devices, in
+one of their own non-system conversations. Only the device changes; the
+conversation, the thread and `updated_at` stay. With no such box the item
+stays as it is, and its owner counts as offline (the stale-awaiting sweep
+hands it back to the user). Closed items and consent mirrors are not
+touched. The same holds for a device signing itself out. An integration's
+revoke keeps its device row, so its items are not affected.
+
 Owners can also revoke from a client device over HTTP:
 `POST /devices/:id/revoke` (Bearer, client devices only — agents get 403)
 deletes the row exactly like `matron-admin device revoke`; not-owned and

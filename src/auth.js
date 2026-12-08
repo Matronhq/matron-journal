@@ -222,9 +222,29 @@ export function revokedIntegrationFor(db, token) {
 const revokeDeviceKeys = (db, deviceId) =>
   db.prepare('UPDATE approval_keys SET revoked_at=? WHERE device_id=? AND revoked_at IS NULL').run(Date.now(), deviceId)
 
+// Every path that deletes a device row by id (revoke, sign-out) first hands
+// the device's open items to the box that runs their conversation now
+// (conversations.agent_device_id, the owner a handover moves items to), in
+// the same transaction: otherwise their owner is a device that no longer
+// exists. Only to another live box of the same user, in one of the user's
+// own non-system conversations. With none the item stays as it is, and
+// readers of the owner box treat the missing device as offline. Closed
+// items keep their history. Consent mirrors are left alone: their
+// origin_device_id names the agent that asked, and they never move.
+// Only the device changes, as when integration-owner.js finds a box has
+// taken the conversation over: the conversation, its thread and
+// updated_at stay as they are.
+const rehomeOpenItems = (db, deviceId) => db.prepare(`UPDATE items
+    SET origin_device_id = (SELECT c.agent_device_id FROM conversations c WHERE c.id = items.origin_convo_id AND c.owner_user_id = items.user_id)
+  WHERE user_id = (SELECT user_id FROM devices WHERE id = ?) AND state = 'open' AND origin_device_id = ? AND consent IS NULL
+    AND EXISTS (SELECT 1 FROM conversations c JOIN devices d ON d.id = c.agent_device_id AND d.user_id = c.owner_user_id
+      WHERE c.id = items.origin_convo_id AND c.owner_user_id = items.user_id AND c.system IS NULL
+        AND d.kind = 'agent' AND d.id <> ?)`).run(deviceId, deviceId, deviceId)
+
 export function revokeDevice(db, deviceId) {
   db.transaction(() => {
     revokeDeviceKeys(db, deviceId)
+    rehomeOpenItems(db, deviceId)
     db.prepare('DELETE FROM devices WHERE id=?').run(deviceId)
   })()
 }
@@ -236,6 +256,7 @@ export function revokeOwnedDevice(db, userId, deviceId) {
   return db.transaction(() => {
     if (!db.prepare("SELECT 1 FROM devices WHERE id=? AND user_id=? AND kind<>'integration'").get(deviceId, userId)) return false
     revokeDeviceKeys(db, deviceId)
+    rehomeOpenItems(db, deviceId)
     db.prepare('DELETE FROM devices WHERE id=?').run(deviceId)
     return true
   })()
@@ -249,7 +270,11 @@ export function revokeOwnedDevice(db, userId, deviceId) {
 // away, or either would be a way back to an account with none. Same
 // boolean as revokeOwnedDevice.
 export function signOutOwnedDevice(db, userId, deviceId) {
-  return db.prepare('DELETE FROM devices WHERE id=? AND user_id=?').run(deviceId, userId).changes > 0
+  return db.transaction(() => {
+    if (!db.prepare('SELECT 1 FROM devices WHERE id=? AND user_id=?').get(deviceId, userId)) return false
+    rehomeOpenItems(db, deviceId)
+    return db.prepare('DELETE FROM devices WHERE id=?').run(deviceId).changes > 0
+  })()
 }
 
 // A new token for a client device, the old one dead at once: the row, and

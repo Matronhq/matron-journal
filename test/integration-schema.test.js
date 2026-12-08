@@ -199,12 +199,6 @@ test('a database from before integrations is migrated once, keeping devices, ids
   // A new device still allocates above the high-water.
   const integ = insertIntegration(db, { userId: alice.id, slug: 'ci', displayName: 'CI' })
   assert.equal(integ.deviceId, gone.deviceId + 1)
-  // The cascades still work: the row survived the rebuild, and goes with
-  // its device.
-  const seenRow = () => db.prepare('SELECT device_id, first_at FROM seen_devices WHERE device_id=?').get(phone.deviceId)
-  assert.deepEqual(seenRow(), { device_id: phone.deviceId, first_at: 1234 })
-  revokeDevice(db, phone.deviceId)
-  assert.equal(seenRow(), undefined)
   db.close()
 
   // Re-opening is a no-op: the table is not rebuilt, a stored filer is
@@ -225,6 +219,13 @@ test('a database from before integrations is migrated once, keeping devices, ids
   assert.equal(db.prepare('SELECT filed_by_device_id AS d FROM items WHERE id=?').get(handedGone).d, null)
   assert.equal(db.prepare('SELECT filed_by_device_id AS d FROM items WHERE id=?').get(journalOwn).d, null)
   assert.equal(db.prepare("SELECT kind FROM devices WHERE id=?").get(integ.deviceId).kind, 'integration')
+  // The cascades still work: the row survived the rebuild, and goes with
+  // its device. Last, as the revoke moves the phone's open items to the
+  // box running their conversation.
+  const seenRow = () => db.prepare('SELECT device_id, first_at FROM seen_devices WHERE device_id=?').get(phone.deviceId)
+  assert.deepEqual(seenRow(), { device_id: phone.deviceId, first_at: 1234 })
+  revokeDevice(db, phone.deviceId)
+  assert.equal(seenRow(), undefined)
   db.close()
 })
 
