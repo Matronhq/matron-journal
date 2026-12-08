@@ -7482,14 +7482,21 @@ PATCH sets an active mission grant's level. Lowering `contribute` to
 `read` takes effect immediately (200, no card); raising `read` to
 `contribute` gives 201 with `pending: 'peer'` and a recipient acceptance
 card, leaving read access until acceptance. Repeating the current level
-with no pending ask is 200 `{grant, existing:true}`. A change requires a
+with no pending ask is 200 `{grant, existing:true}`. On a same-journal
+active read grant with a pending raise to contribute, PATCH with
+`level: 'read'` withdraws just the raise (200 `{grant}`, with both pending
+fields cleared), leaving read access intact. The outstanding card closes;
+if the raise was already offered to the recipient, both sides receive a
+`people.changed` frame. If it was still awaiting owner approval, it
+ends without notifying the recipient. A change requires a
 client of the mission owner; the mission and grant must match (404 if
 not owned or not found; 403 for agents). Only the two access levels are
 accepted (400 otherwise). Conflicts (409) include `not_active` for
-non-active rows, `pending` for an outstanding ask, and
+non-active rows, `pending` for other outstanding asks (including hand-overs
+and federated raises), and
 `level_unavailable` for a hand-over record or a federated downgrade.
 Federated raises use the existing grant-offer raise protocol; that protocol
-has no immediate downgrade operation. Removing with DELETE revokes the
+has no immediate downgrade or raise-withdrawal operation. Removing with DELETE revokes the
 grant immediately, including its pending offer, and returns the revoked
 row. The existing DELETE /grants/:id also permits a grantee to leave.
 Use POST with `level: 'owner'` and `brief` for a hand-over, not PATCH.
@@ -7634,7 +7641,7 @@ Every transition appends one `people` event to **each** side's People
 conversation: `{event, summary, contact_id, peer:{name,address}, grant_id?,
 level?, mission?:{id,num,title}, owner?, by?}` with `event` one of
 `contact.requested|received|accepted|declined|removed|blocked|unblocked`
-and `grant.offered|received|accepted|declined|revoked|lowered`, and for a
+and `grant.offered|received|accepted|declined|withdrawn|revoked|lowered`, and for a
 hand-over `grant.handover_offered|handover_received|handover_accepted|handover_declined|handover_ended`
 (with `project?:{id,num,title}` for a project). Never a push.
 
@@ -7929,7 +7936,11 @@ answer return `{session_share}` (a parked POST also has `pending: 'owner'`).
 Each row is `{id, convo_id, title, contact_id, contact, state,
 requested_by, created_at, updated_at, revoked_at}`; `contact` is the
 name or federated address. A client filtering by `convo_id` must own
-that conversation (404 otherwise). Only live rows are listed:
+that conversation (404 otherwise). Ordinary agents do not see shares
+of sessions owned by a private device, even with a `convo_id` filter
+(an empty list, as for an unknown conversation). Private agents and
+clients see all of their user's live shares, including private-owned
+sessions. Only live rows are listed:
 `awaiting_user` (pending owner approval) and `active`. Session shares
 have no level and no recipient acceptance: the direct client's own
 action activates the share. A room request still requires the separate
