@@ -24,7 +24,7 @@ import { panicLock, clearPanic } from '../src/panic.js'
 import { integrationsEnabled, setIntegrationsEnabled } from '../src/integration-api.js'
 import {
   ManageError, ADMIN_CLI, listIntegrations, createIntegration, updateIntegration, rotateIntegration, revokeIntegration,
-  removeIntegration, adoptDevice,
+  removeIntegration, adoptDevice, confirmIntegration,
 } from '../src/integration-manage.js'
 import { createSource, listSources, getSource, setSourceCaps, rotateSourceKey, setSourceEnabled, setSourceReplies, DEFAULT_HOURLY_MAX, DEFAULT_DAILY_MAX } from '../src/inbound.js'
 import {
@@ -70,7 +70,7 @@ const USAGE = `usage:
   matron-admin integration create <username> <slug> <display name> [--scopes a,b,...] [--quiet]
   matron-admin integration rename <integration_id> <display name>
   matron-admin integration scopes <integration_id> <a,b,...>
-  matron-admin integration rotate|revoke|remove <integration_id>
+  matron-admin integration rotate|revoke|remove|confirm <integration_id>
   matron-admin integration adopt <device_id> --slug <slug> [--scopes a,b,...] [--name <display name>]
   matron-admin agent-chat pending <username>
   matron-admin agent-chat approve <username> <room_id> <device_id>
@@ -186,7 +186,7 @@ const BY_ADMIN = 'by the journal administrator'
 // apps see the change on their next fetch.
 const scopesArg = (text) => (text == null ? undefined : text.split(',').map((x) => x.trim()).filter(Boolean))
 const integrationLine = (v) => `${v.id} slug=${v.slug} name=${JSON.stringify(v.display_name)} scopes=${v.scopes.join(',') || '-'}${v.removed ? ' removed' : v.revoked ? ' revoked' : ''}`
-  + ` push=${v.push_level}${v.caps ? ` caps=${JSON.stringify(v.caps)}` : ''} ${v.revoked ? 'revoked' : 'live'}`
+  + ` push=${v.push_level}${v.caps ? ` caps=${JSON.stringify(v.caps)}` : ''} ${v.revoked ? 'revoked' : v.suspended ? 'suspended' : 'live'}`
   + ` last_write_at=${v.last_write_at ?? 'never'} writes_today=${v.writes_today}`
 
 // Whether a device has spoken over a WebSocket, as far as the database
@@ -258,6 +258,12 @@ function integrationCommand(db, argv, ctx, deps) {
   if (b === 'revoke') {
     const id = idArg()
     return integrationLine(revokeIntegration(ctx, ownerOf(id), id, ADMIN_CLI))
+  }
+  // Lifts a panic lock's suspension, as the owner's signed confirm does
+  // (for an account whose owner has no approval key left to sign with).
+  if (b === 'confirm') {
+    const id = idArg()
+    return integrationLine(confirmIntegration(ctx, ownerOf(id), id, ADMIN_CLI))
   }
   if (b === 'remove') {
     const id = idArg()

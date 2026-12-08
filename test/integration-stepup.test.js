@@ -310,3 +310,18 @@ test('a reset revokes a suspended integration outright', async (t) => {
   assert.equal(row.suspended_at, null)
   assert.equal((await whoami(s, a.token)).json.error, 'integration_revoked')
 })
+
+test('the admin CLI shows a suspension and can lift it', async (t) => {
+  const { s, alice } = await world(t, { key: false })
+  const a = mkIntegration(s.db, alice.id, 'ci')
+  const cli = (...args) => runAdmin(s.db, ['integration', ...args], { securityLog: { record: () => {} } })
+  lockAccount({ db: s.db, hub: s.hub, securityLog: { record() {} } }, alice.id, {})
+  await assert.rejects(cli('confirm', String(a.id)), /account_locked/)
+  clearPanic(s.db, alice.id)
+  assert.match(await cli('list', 'alice'), / suspended last_write_at/)
+  assert.match(await cli('confirm', String(a.id)), / live last_write_at/)
+  assert.equal((await whoami(s, a.token)).status, 200)
+  const last = adminRows(s.db, a.id).at(-1)
+  assert.equal(last.action, 'confirm')
+  assert.equal(last.actor, 'admin_cli')
+})

@@ -4465,8 +4465,9 @@ user's integration, or an id that is none, is `404 not_found`.
   suspensions are the exception: a failure to store their event is
   logged, and never stops a reset or a lock.
 
-**From the host:** `matron-admin integration list|create|rename|scopes|rotate|revoke|remove`
-does the same as the admin CLI, and `matron-admin integration adopt
+**From the host:** `matron-admin integration list|create|rename|scopes|rotate|revoke|remove|confirm`
+does the same as the admin CLI, with no signature (`confirm` lifts a
+suspension for an owner with no approval key left to sign with), and `matron-admin integration adopt
 <device_id> --slug <slug> [--scopes …] [--name …]` turns an agent device a
 script uses over HTTP into an integration, in one transaction: refused
 (`adopt_refused`, with a reason) when it has spoken over a WebSocket
