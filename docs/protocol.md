@@ -586,8 +586,8 @@ the machine-checkable version of this page.
   **Codex provider** (`src/summarise-codex.js`, off unless set):
   `MATRON_SUMMARY_PROVIDER=codex` writes the completions with the Codex CLI
   and its ChatGPT login instead of an Anthropic key (`anthropic`, the
-  default, or unset is the above; any other value is logged at boot and
-  leaves the route at 503). `MATRON_SUMMARY_CODEX_BIN` (default `codex` on
+  default, or unset or blank is the above; case and surrounding space are
+  ignored; any other value is logged at boot and leaves the route at 503). `MATRON_SUMMARY_CODEX_BIN` (default `codex` on
   `PATH`), `MATRON_SUMMARY_CODEX_MODEL` (default: Codex's own; the response's
   `model` is then `codex`) and `MATRON_SUMMARY_CODEX_HOME`: the Codex home
   holding the login (default `CODEX_HOME`, else `~/.codex` of the service

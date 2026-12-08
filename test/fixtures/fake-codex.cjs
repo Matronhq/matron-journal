@@ -11,7 +11,10 @@ const { spawn } = require('node:child_process')
 const home = process.env.CODEX_HOME
 const read = (name) => { try { return fs.readFileSync(path.join(home, name), 'utf8').trim() } catch { return '' } }
 
-if (process.argv[2] === 'login') process.exit(read('logged-out') ? 1 : 0)
+if (process.argv[2] === 'login') {
+  fs.writeFileSync(path.join(home, 'login-home.txt'), String(process.env.HOME))
+  process.exit(read('logged-out') ? 1 : 0)
+}
 
 let input = ''
 process.stdin.on('data', (c) => { input += c })
@@ -41,6 +44,19 @@ process.stdin.on('end', () => {
     const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
     fs.writeFileSync(path.join(home, 'grandchild.pid'), String(g.pid))
     setInterval(() => {}, 1000)
+  } else if (mode === 'escape') {
+    // A grandchild in a session of its own (out of the group, so the kill
+    // misses it) that keeps stdout open, so 'close' never comes.
+    const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true })
+    fs.writeFileSync(path.join(home, 'grandchild.pid'), String(g.pid))
+    setInterval(() => {}, 1000)
+  } else if (mode === 'leftover' || mode === 'leftover-fail') {
+    // Exits on its own and leaves a grandchild behind in its group.
+    const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    fs.writeFileSync(path.join(home, 'grandchild.pid'), String(g.pid))
+    say({ type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: 'Done' } })
+    say({ type: 'turn.completed', usage: { input_tokens: 5, cached_input_tokens: 0, output_tokens: 1 } })
+    process.exit(mode === 'leftover' ? 0 : 4)
   } else if (mode === 'stubborn') {
     // A grandchild that ignores SIGTERM and holds no stdout: it outlives the
     // launcher, which goes on SIGTERM, so only the SIGKILL reaches it.
