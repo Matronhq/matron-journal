@@ -1,4 +1,5 @@
 import test from 'node:test'
+import http from 'node:http'
 import assert from 'node:assert/strict'
 import { startTestServer } from './helpers.js'
 import { createUser, createClientDevice } from '../src/auth.js'
@@ -12,7 +13,7 @@ import { authToken } from '../src/auth.js'
 import { securityLogFor } from '../src/security-log.js'
 import { runAdmin } from '../bin/matron-admin.js'
 import {
-  createSubject, scopesSubject, rotateSubject, confirmSubject, confirmIntegration, adminLogOf, ADMIN_CLI,
+  createSubject, scopesSubject, rotateSubject, confirmSubject, confirmIntegration, revokeIntegration, adminLogOf, ADMIN_CLI,
 } from '../src/integration-manage.js'
 import { signAccount, forgetApprovalFailures } from './approval-helpers.js'
 import { attachKey, signingClient, TEST_PUBLIC_URL } from './integration-stepup-helpers.js'
@@ -324,4 +325,50 @@ test('the admin CLI shows a suspension and can lift it', async (t) => {
   const last = adminRows(s.db, a.id).at(-1)
   assert.equal(last.action, 'confirm')
   assert.equal(last.actor, 'admin_cli')
+})
+
+// A POST whose body arrives in two parts, `between` run in the gap.
+function slowPost(s, token, p, body, between) {
+  const u = new URL(s.base + p)
+  const data = Buffer.from(JSON.stringify(body))
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: u.hostname, port: u.port, path: u.pathname, method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': data.length, 'cf-connecting-ip': freshIp() } }, (res) => {
+      let out = ''
+      res.on('data', (c) => { out += c })
+      res.on('end', () => resolve({ status: res.statusCode, json: out ? JSON.parse(out) : null }))
+    })
+    req.on('error', reject)
+    req.write(data.subarray(0, 5))
+    setTimeout(() => { between(); req.end(data.subarray(5)) }, 100)
+  })
+}
+
+test('a suspension that lands while the body arrives answers 403 and replays nothing', async (t) => {
+  const { s, alice } = await world(t, { key: false })
+  const a = mkIntegration(s.db, alice.id, 'ci')
+  const first = await s.http('/integration/v1/messages', { method: 'POST', token: a.token, body: { text: 'hello', idem_key: 'k1' }, headers: { 'cf-connecting-ip': freshIp() } })
+  assert.equal(first.status, 201)
+  const writes = () => s.db.prepare('SELECT COUNT(*) AS n FROM integration_writes').get().n
+  const before = writes()
+  const suspend = () => s.db.prepare("UPDATE integrations SET suspended_at=?, suspended_reason='panic_lock' WHERE device_id=?").run(Date.now(), a.id)
+  const replay = await slowPost(s, a.token, '/integration/v1/messages', { text: 'hello', idem_key: 'k1' }, suspend)
+  assert.equal(replay.status, 403)
+  assert.equal(replay.json.error, 'integration_suspended')
+  assert.equal(writes(), before)
+})
+
+test('a revocation that lands while the body arrives, or once a write is past the gate, writes nothing', async (t) => {
+  const { s, alice } = await world(t, { key: false })
+  const a = mkIntegration(s.db, alice.id, 'ci')
+  const feed = s.db.prepare('SELECT feed_convo_id FROM integrations WHERE device_id=?').get(a.id).feed_convo_id
+  const texts = () => s.db.prepare("SELECT COUNT(*) n FROM events WHERE convo_id=? AND type='text'").get(feed).n
+  const iw = integrationWhoOf(authToken(s.db, a.token))
+  const slow = await slowPost(s, a.token, '/integration/v1/messages', { text: 'late' }, () => revokeIntegration({ db: s.db }, alice.id, a.id, ADMIN_CLI))
+  assert.equal(slow.status, 401)
+  assert.equal(slow.json.error, 'integration_revoked')
+  const out = postMessage({ db: s.db, hub: null, clock: Date.now }, iw, { text: 'later' }, { route: 'POST /integration/v1/messages', ip: null, idemKey: null, bytes: null })
+  assert.equal(out.status, 401)
+  assert.equal(out.body.error, 'integration_revoked')
+  assert.equal(texts(), 0)
 })

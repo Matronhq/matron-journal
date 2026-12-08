@@ -26,7 +26,7 @@ import { makeRateLimiter, revokedIntegrationFor } from './auth.js'
 import { panicLock, lockedBody } from './panic.js'
 import { isIntegrationToken } from './integrations.js'
 import {
-  ROUTE, IDEM_KEY_MAX, integrationsEnabled, integrationLimit, recordCollapsed, recordOnItsOwn, requestHash, priorWrite,
+  ROUTE, IDEM_KEY_MAX, heldBack, integrationsEnabled, integrationLimit, recordCollapsed, recordOnItsOwn, requestHash, priorWrite,
   postMessage, fileItem, commentOwn, closeOwn, reopenOwn, noteRateLimit, whoami,
 } from './integration-api.js'
 
@@ -129,13 +129,14 @@ export function makeIntegrationHandler({ db, hub = null, pushPipeline = null, mi
       recordOnItsOwn(db, { deviceId: iw.integrationDeviceId, route, status, result: 'rejected', ip, bytes, now, ...extra })
       return json(res, status, body)
     }
-    // The account may have been locked while the body was arriving: the
-    // check above is then stale, and a locked account gets 423 with
-    // nothing replayed or recorded, whatever the body turned out to be.
+    // The account may have been locked, or the integration revoked or
+    // suspended, while the body was arriving: the checks above are then
+    // stale, and the call gets that answer (heldBack) with nothing replayed
+    // or recorded, whatever the body turned out to be.
     const lockedSince = () => {
-      const l = panicLock(db, iw.ownerUserId)
-      if (l) json(res, 423, lockedBody(l))
-      return !!l
+      const held = heldBack(db, iw)
+      if (held) json(res, held.status, held.body)
+      return !!held
     }
     let input
     try {
