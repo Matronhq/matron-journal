@@ -145,6 +145,9 @@ test('checkRole refuses control characters like a mission name and strips format
   // A role of only format characters, joiners or spaces is no role.
   assert.deepEqual(checkRole('\u200b\u200b'), { role: '' })
   assert.deepEqual(checkRole('\u200d \u200c'), { role: '' })
+  // Joiners at either end are dropped, with the spaces next to them.
+  assert.deepEqual(checkRole('\u200dTrack D\u200c'), { role: 'Track D' })
+  assert.deepEqual(checkRole('\u200c \u200dhub \u200d'), { role: 'hub' })
   // ZWJ is kept inside an emoji sequence.
   assert.deepEqual(checkRole('hub \u{1F469}\u200d\u{1F4BB}'), { role: 'hub \u{1F469}\u200d\u{1F4BB}' })
   // The cap counts the cleaned role, and an over-long one says so.

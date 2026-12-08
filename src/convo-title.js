@@ -59,18 +59,22 @@ const ROLE_BAD_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 // Format characters (zero-width, bidi overrides such as U+202E) are stripped,
 // keeping U+200C/U+200D for emoji sequences, as sanitizeConsentText does.
 const ROLE_FORMAT_CHARS = /(?![\u200c\u200d])\p{Cf}/gu
+const ROLE_EDGE_JOINERS = /^[\u200c\u200d\s]+|[\u200c\u200d\s]+$/g
 
 // A role as stored: trimmed, format characters stripped, inner whitespace
-// folded to one space; '' when none, or when only joiners and spaces are
-// left. → { role } or { detail }: 'bad_role' (not a string, or a control
-// character) or 'role_too_long' (over MISSION_ROLE_MAX after cleaning).
+// folded to one space, ZWNJ/ZWJ at either end dropped; '' when none, or
+// when only joiners and spaces are left. → { role } or { detail }:
+// 'bad_role' (not a string, or a control character) or 'role_too_long'
+// (over MISSION_ROLE_MAX after cleaning).
 export function checkRole(raw) {
   if (raw == null) return { role: '' }
   if (typeof raw !== 'string') return { detail: 'bad_role' }
   const trimmed = raw.trim()
   if (ROLE_BAD_CHARS.test(trimmed)) return { detail: 'bad_role' }
-  const role = trimmed.replace(ROLE_FORMAT_CHARS, '').replace(/\s+/g, ' ').trim()
-  if (!role.replace(/[\u200c\u200d\s]/g, '')) return { role: '' }
+  // Joiners only mean something between two characters, so any at either
+  // end go too; a role of only joiners and spaces is then ''.
+  const role = trimmed.replace(ROLE_FORMAT_CHARS, '').replace(/\s+/g, ' ').replace(ROLE_EDGE_JOINERS, '')
+  if (!role) return { role: '' }
   if (role.length > MISSION_ROLE_MAX) return { detail: 'role_too_long' }
   return { role }
 }
