@@ -20,8 +20,9 @@
 // it changes everywhere or the journal's baked tag contradicts the coloured
 // one the app draws beside it.
 
-// Same cap as the bridge's ROOM_TITLE_MAX.
-export const ROOM_TITLE_MAX = 120
+// Same caps as the bridge's ROOM_TITLE_MAX and ROOM_TOPIC_TITLE_MAX.
+export const ROOM_TITLE_MAX = 48
+export const ROOM_TOPIC_TITLE_MAX = 24
 
 // The first letter or digit, uppercased. Uppercasing can EXPAND some letters
 // (ß → SS); the tag is one character by contract, so keep the original when
@@ -109,6 +110,16 @@ export function sideTag({ name, short, names, override = null, label = name }) {
   return short && name ? `${boxLetterFor(name, names, override)}:${short}` : label
 }
 
+// The topic as it reads in a room title: at most ROOM_TOPIC_TITLE_MAX
+// characters, "…" included, cut by code point. The full topic stays in the
+// invite text.
+export function roomTopicForTitle(topic) {
+  const chars = [...String(topic)]
+  if (chars.length <= ROOM_TOPIC_TITLE_MAX) return String(topic)
+  return `${chars.slice(0, ROOM_TOPIC_TITLE_MAX - 1).join('').trimEnd()}…`
+}
+
 export function roomTitle(selfTag, peerTag, topic = '') {
-  return `${selfTag} ↔️ ${peerTag}${topic ? ` — ${topic}` : ''}`.slice(0, ROOM_TITLE_MAX)
+  const title = `${selfTag} ↔️ ${peerTag}${topic ? ` — ${roomTopicForTitle(topic)}` : ''}`
+  return [...title].slice(0, ROOM_TITLE_MAX).join('')
 }

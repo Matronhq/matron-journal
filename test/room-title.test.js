@@ -43,5 +43,12 @@ test('sideTag is Letter:short when the short is known, else the plain label', ()
 test('roomTitle joins the two sides with an optional topic and caps the length', () => {
   assert.equal(roomTitle('D:ab', 'E:cd', 'ci triage'), 'D:ab ↔️ E:cd — ci triage')
   assert.equal(roomTitle('D:ab', 'opal', ''), 'D:ab ↔️ opal')
-  assert.equal(roomTitle('D:ab', 'E:cd', 'x'.repeat(300)).length, ROOM_TITLE_MAX)
+  assert.equal(roomTitle('D:ab', 'E:cd', 'x'.repeat(300)).length, 'D:ab ↔️ E:cd — '.length + 24)
+  assert.equal(roomTitle('D:ab'.repeat(8), 'E:cd'.repeat(8), 'x'.repeat(300)).length, ROOM_TITLE_MAX)
+  assert.equal(ROOM_TITLE_MAX, 48)
 })
+
+test('roomTitle cuts a long topic to 24 characters with an ellipsis', () => {
+  assert.equal(roomTitle('D:ab', 'E:cd', 'New-look web build live on main vps'), 'D:ab ↔️ E:cd — New-look web build live…')
+  assert.equal(roomTitle('D:ab', 'E:cd', 'x'.repeat(24)), `D:ab ↔️ E:cd — ${'x'.repeat(24)}`)
+  assert.equal(roomTitle('D:ab', 'E:cd', '🚀'.repeat(30)), `D:ab ↔️ E:cd — ${'🚀'.repeat(23)}…`)})
