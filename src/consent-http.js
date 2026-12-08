@@ -130,6 +130,9 @@ export async function handleConsentRoute(ctx, req, res, url, who) {
       }
       const ask = spawnAsk(db, who, body, row)
       const verdict = await verifyOwnAsk(ctx, { who, convoId: body.convo_id, reason, ask })
+      // Again after the wait: the asking device may have been adopted as an
+      // integration (or a lineage flag raised) meanwhile.
+      if (integrationRefused(res, db, who.userId, row.causes, row.created_at, row.from_convo_id, row.from_device_id)) return true
       if (!approvalAllowed(ctx, res, who, ask, verdict, decidedBy)) return true
     }
     const r = answerSpawnAsk(ctx, { userId: who.userId, requestId: body.id, decision: body.decision, decidedBy })
@@ -151,6 +154,7 @@ export async function handleConsentRoute(ctx, req, res, url, who) {
       !resolveRelayedAsk(db, { who, userId: who.userId, causes: parseCauses(ask.causes), createdAt: ask.createdAt, fromConvoId: ask.askConvoId }).relayed
     if (ownSession) Object.assign(decidedBy, { causeKind: 'setting', causeRef: OWN_SESSION_CHATS_REF })
     const verdict = ask && !ownSession ? await verifyOwnAsk(ctx, { who, convoId: body.convo_id, reason, ask }) : null
+    if (ask && integrationRefused(res, db, who.userId, ask.causes, ask.createdAt, ask.askConvoId, ask.initiatorDeviceId)) return true
     if (!approvalAllowed(ctx, res, who, ask, verdict, decidedBy, { ownSession })) return true
   }
   const r = answerChatAsk(ctx, { userId: who.userId, roomId: key.roomId, targetDeviceId: key.targetDeviceId, decision: body.decision, decidedBy })
