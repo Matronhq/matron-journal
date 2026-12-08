@@ -4223,6 +4223,12 @@ Every request with one is answered in this order:
 | `403 integration_route_forbidden` | any other route, made-up paths included (never 404) |
 | `403 scope_missing` (`scopes`) | the route needs a scope the integration lacks |
 
+A call whose integration is revoked, suspended or locked while its body
+is still arriving gets that answer once the body is in (`401
+integration_revoked`, `403 integration_suspended`, `423 account_locked`),
+before any replay, and each write checks again inside its transaction, so
+nothing is written or replayed after the change.
+
 A failed integration token (unknown with the `mti_` prefix, or revoked) is
 charged to the caller address's sign-in budget. The routes that answer
 before device auth (sign-in, pairing, link codes, password reset, the GitHub
