@@ -50,19 +50,18 @@ import { AUTO_APPROVE_REASON } from './consent.js'
 import { getTransfer, isTransferId } from './transfers.js'
 import { verifyOwnAsk, confirmOwnAsk, spawnAsk, chatAsk, ownSessionChat } from './consent-own-ask.js'
 import { getSpawn } from './spawns.js'
-import { resolveRelayedAsk, integrationInLineage, WHY_INTEGRATION_LINEAGE } from './cause-hops.js'
+import { resolveRelayedAsk, integrationAskRefusal } from './cause-hops.js'
 import { parseCauses } from './ask-causes.js'
 
-// An ask with an integration cause anywhere in its lineage is the user's to
-// answer, whoever made it and whatever the user has switched on
-// (src/cause-hops.js integrationInLineage). So is one whose asking device
-// (`askerDeviceId`) has since been adopted as an integration
-// (src/integration-manage.js adoptDevice): its causes predate that and
-// cannot say so. → true once refused.
+// An ask with an integration cause anywhere in its lineage, or from a
+// device since adopted as an integration, is the user's to answer
+// (src/cause-hops.js integrationAskRefusal). Checked here first, for an
+// early answer before the verifier is asked; the approval's own
+// transaction checks it again (src/consent-answer.js). → true once refused.
 function integrationRefused(res, db, userId, causesText, createdAt, convoId = null, askerDeviceId = null) {
-  const adopted = Number.isInteger(askerDeviceId) && !!db.prepare("SELECT 1 FROM devices WHERE id=? AND kind='integration'").get(askerDeviceId)
-  if (!adopted && !integrationInLineage(db, { userId, causes: parseCauses(causesText), createdAt, convoId })) return false
-  json(res, 403, { error: 'forbidden', detail: 'integration_ask', why: WHY_INTEGRATION_LINEAGE })
+  const r = integrationAskRefusal(db, { userId, causes: causesText, createdAt, convoId, askerDeviceId })
+  if (!r) return false
+  json(res, r.status, r.body)
   return true
 }
 
@@ -130,9 +129,6 @@ export async function handleConsentRoute(ctx, req, res, url, who) {
       }
       const ask = spawnAsk(db, who, body, row)
       const verdict = await verifyOwnAsk(ctx, { who, convoId: body.convo_id, reason, ask })
-      // Again after the wait: the asking device may have been adopted as an
-      // integration (or a lineage flag raised) meanwhile.
-      if (integrationRefused(res, db, who.userId, row.causes, row.created_at, row.from_convo_id, row.from_device_id)) return true
       if (!approvalAllowed(ctx, res, who, ask, verdict, decidedBy)) return true
     }
     const r = answerSpawnAsk(ctx, { userId: who.userId, requestId: body.id, decision: body.decision, decidedBy })
@@ -154,7 +150,6 @@ export async function handleConsentRoute(ctx, req, res, url, who) {
       !resolveRelayedAsk(db, { who, userId: who.userId, causes: parseCauses(ask.causes), createdAt: ask.createdAt, fromConvoId: ask.askConvoId }).relayed
     if (ownSession) Object.assign(decidedBy, { causeKind: 'setting', causeRef: OWN_SESSION_CHATS_REF })
     const verdict = ask && !ownSession ? await verifyOwnAsk(ctx, { who, convoId: body.convo_id, reason, ask }) : null
-    if (ask && integrationRefused(res, db, who.userId, ask.causes, ask.createdAt, ask.askConvoId, ask.initiatorDeviceId)) return true
     if (!approvalAllowed(ctx, res, who, ask, verdict, decidedBy, { ownSession })) return true
   }
   const r = answerChatAsk(ctx, { userId: who.userId, roomId: key.roomId, targetDeviceId: key.targetDeviceId, decision: body.decision, decidedBy })

@@ -458,6 +458,19 @@ export function resolveRelayedAsk(db, { who, userId, causes, createdAt, fromConv
 // had one, they would only turn every busy room's lineage into an
 // integration's. An `integration` cause itself always counts.
 export const WHY_INTEGRATION_LINEAGE = 'an integration is in the ask\'s lineage; the user alone answers it'
+
+// The Coordinator's approval of an ask is refused when an integration is in
+// its lineage, or when its asking device (`askerDeviceId`) has since been
+// adopted as an integration (src/integration-manage.js adoptDevice): its
+// causes predate that and cannot say so. Read inside the approval's own
+// transaction (src/consent-answer.js guardedApprove), so an adoption from
+// another process cannot commit between the check and the claim.
+// `causes` is the row's raw text. → the 403 refusal, or null.
+export function integrationAskRefusal(db, { userId, causes, createdAt, convoId = null, askerDeviceId = null }) {
+  const adopted = Number.isInteger(askerDeviceId) && !!db.prepare("SELECT 1 FROM devices WHERE id=? AND kind='integration'").get(askerDeviceId)
+  if (!adopted && !integrationInLineage(db, { userId, causes: parseCauses(causes), createdAt, convoId })) return null
+  return { ok: false, status: 403, body: { error: 'forbidden', detail: 'integration_ask', why: WHY_INTEGRATION_LINEAGE } }
+}
 const LINEAGE_DEPTH_MAX = 8
 const LINEAGE_LOOKUPS_MAX = 64
 

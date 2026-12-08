@@ -14,6 +14,7 @@ import { createAgent, createUser } from '../src/auth.js'
 import { createItem } from '../src/items.js'
 import { adoptDevice } from '../src/integration-manage.js'
 import { setIntegrationsEnabled } from '../src/integration-api.js'
+import { answerSpawnAsk, answerChatAsk } from '../src/consent-answer.js'
 
 // An ask with an integration cause anywhere in its lineage is the user's
 // alone: the Coordinator's approval is refused, whoever made the ask and
@@ -515,4 +516,21 @@ test('a spawn or chat ask made by a device since adopted as an integration goes 
   refused(await approve(f, 'chat', `room/${f.targetDev.deviceId}`))
   assert.equal(getParticipant(f.s.db, 'room', f.targetDev.deviceId).state, 'awaiting_user')
   assert.deepEqual(decisions(f), [])
+})
+
+test('the approval transaction itself refuses a Coordinator approval of an ask whose device is now an integration', async (t) => {
+  // The route checks first, but an adoption from another process can commit
+  // between that check and the claim: the claim's own transaction checks again.
+  const f = await fleet(t)
+  const spawnId = await parkSpawn(f, { causes: [userWords(f)] })
+  await parkInviteAsk(f, { causes: [userWords(f)] })
+  f.s.db.prepare("UPDATE devices SET kind='integration' WHERE id=?").run(f.askerDev.deviceId)
+  const ctx = { db: f.s.db, hub: { sendToDevice() {}, sendToClients() {}, broadcast() {} } }
+  const decidedBy = { kind: 'coordinator', deviceId: f.coordDev.deviceId, convoId: 'coord', reason: 'ok' }
+  const s = answerSpawnAsk(ctx, { userId: f.alice.id, requestId: spawnId, decision: 'approve', decidedBy })
+  assert.equal(s.status, 403); assert.equal(s.body.detail, 'integration_ask')
+  assert.equal(getSpawn(f.s.db, spawnId).state, 'awaiting_user')
+  const c = answerChatAsk(ctx, { userId: f.alice.id, roomId: 'room', targetDeviceId: f.targetDev.deviceId, decision: 'approve', decidedBy })
+  assert.equal(c.status, 403); assert.equal(c.body.detail, 'integration_ask')
+  assert.equal(getParticipant(f.s.db, 'room', f.targetDev.deviceId).state, 'awaiting_user')
 })
