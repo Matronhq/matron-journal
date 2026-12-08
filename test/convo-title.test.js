@@ -137,6 +137,13 @@ test('composeTitle appends the role after the mission label; normalizeRole trims
   assert.equal(MISSION_ROLE_MAX, 12)
   // Display: a role saved under the old 30-character cap is cut with an ellipsis.
   assert.equal(composeTitle({ autoTitle: '[ab] topic', short: 'ab', mission: { ...m, role: 'a very long legacy role name' } }), '[ab] Site redesign · a very long…')
+  // Seven 🚀 are 14 UTF-16 units but 7 characters: nothing to cut, so no "…".
+  assert.equal(composeTitle({ autoTitle: '[ab] topic', short: 'ab', mission: { ...m, role: '🚀'.repeat(7) } }), `[ab] Site redesign · ${'🚀'.repeat(7)}`)
+  assert.deepEqual(checkRole('🚀'.repeat(7), { cut: true }), { role: '🚀'.repeat(7) })
+  // Thirteen 🚀 are over the cap: cut to 11 plus "…", never mid-character.
+  assert.deepEqual(checkRole('🚀'.repeat(13), { cut: true }), { role: `${'🚀'.repeat(11)}…` })
+  // Writes stay strict: the stored cap still counts UTF-16 units.
+  assert.deepEqual(checkRole('🚀'.repeat(7)), { detail: 'role_too_long' })
 })
 
 test('checkRole refuses control characters like a mission name and strips format characters', () => {

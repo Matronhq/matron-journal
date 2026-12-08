@@ -79,7 +79,10 @@ export function checkRole(raw, { cut = false } = {}) {
   if (role.length > MISSION_ROLE_MAX) {
     if (!cut) return { detail: 'role_too_long' }
     // Display only: a role saved under an older, longer cap is cut with "…".
+    // Counted by code point, so an astral character is never split and "…"
+    // is added only when the cut removes text.
     const chars = [...role]
+    if (chars.length <= MISSION_ROLE_MAX) return { role }
     return { role: `${chars.slice(0, MISSION_ROLE_MAX - ELLIPSIS.length).join('').replace(ROLE_EDGE_JOINERS, '')}${ELLIPSIS}` }
   }
   return { role }
