@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { startTestServer, makeWsClient } from './helpers.js'
 import { createUser, createAgent } from '../src/auth.js'
 import { deviceStatuses } from '../src/db.js'
+import { createItem } from '../src/items.js'
+import { upsertConversation } from '../src/journal.js'
 import { sanitizeBoxLogins } from '../src/spawns.js'
 
 // Box status lives in the journal (spec 2026-09-21): a bridge reports its
@@ -518,7 +520,7 @@ test('box_status login notices deduplicate broken streaks, close on recovery and
   const checked_at = since + 100
   const claude = { state: 'expired', checked_at, since }
   const codex = { state: 'logged_out', checked_at, since }
-  const notices = () => s.db.prepare("SELECT * FROM items WHERE user_id=? AND idem_key LIKE 'login-broken:%' ORDER BY num").all(alice.id)
+  const notices = () => s.db.prepare("SELECT * FROM items WHERE user_id=? AND (idem_key LIKE 'login-broken:%' OR idem_key LIKE '%:claude-login-expired-%') ORDER BY num").all(alice.id)
   async function report(blocks) {
     client.frames.length = 0
     agent.send({ op: 'box_status', ...blocks })
@@ -532,7 +534,9 @@ test('box_status login notices deduplicate broken streaks, close on recovery and
   assert.equal(a.title, 'box-a: Claude login expired')
   assert.equal(b.title, 'box-a: not logged in to Codex')
   for (const [notice, provider, command] of [[a, 'claude', 'claude auth login'], [b, 'codex', 'codex login --device-auth']]) {
-    assert.equal(notice.idem_key, `login-broken:${agDev.deviceId}:${provider}:${since}`)
+    assert.equal(notice.idem_key, provider === 'claude'
+      ? `${agDev.deviceId}:claude-login-expired-${new Date(since).toISOString().split('T')[0]}`
+      : `login-broken:${agDev.deviceId}:${provider}:${since}`)
     assert.equal(notice.kind, 'notice')
     assert.equal(notice.created_by, 'agent')
     assert.equal(notice.awaiting, 'user')
@@ -541,6 +545,15 @@ test('box_status login notices deduplicate broken streaks, close on recovery and
     assert.ok(notice.body.includes(new Date(since).toISOString()))
     assert.ok(client.frames.some((f) => f.type === 'item' && f.payload.action === 'created' && f.payload.item_id === notice.id))
   }
+  assert.ok(a.body.includes('Send `/login` in any Claude conversation on that box'))
+  upsertConversation(s.db, { id: 'c1', ownerUserId: alice.id, title: 'C1', agentDeviceId: agDev.deviceId })
+  const duplicate = await s.http('/items', {
+    method: 'POST', token: agDev.token,
+    headers: { 'idempotency-key': a.idem_key.split(':')[1] },
+    body: { kind: 'notice', title: 'Claude login expired', convo_id: 'c1' },
+  })
+  assert.equal(duplicate.status, 200)
+  assert.equal(duplicate.json.item.id, a.id)
   await report({ logins: { claude: { ...claude, checked_at: checked_at + 1 }, codex } })
   assert.equal(notices().length, 2)
   assert.equal(client.frames.some((f) => f.type === 'item' && f.payload.action === 'created'), false)
@@ -556,12 +569,57 @@ test('box_status login notices deduplicate broken streaks, close on recovery and
   await report({ logins: { claude } })
   assert.equal(notices().length, 2, 'same streak never creates another notice even after closure')
   await report({ logins: { claude: { ...claude, since: checked_at + 300, checked_at: checked_at + 400 } } })
+  assert.equal(notices().length, 2, 'a new Claude break on the same UTC day is deduplicated')
+  await report({ logins: { claude: { ...claude, since: since + 86400000, checked_at: checked_at + 86400000 } } })
   assert.equal(notices().length, 3)
   assert.equal(notices()[2].state, 'open')
   assert.equal(pushes.length, 3, 'only new breaks push')
   await report({ logins: { codex: recovered } })
   assert.equal(notices()[1].resolution, 'done')
   assert.equal(notices()[2].state, 'open')
+})
+
+test('bridge-filed Claude notice deduplicates journal notice and recovery closes both key formats on only that box', async (t) => {
+  const { s, alice, agDev, otherDev, agent, client } = await fleet(t, 'box-a')
+  const pushes = []
+  t.mock.method(s.pushPipeline, 'onAppend', (...args) => pushes.push(args))
+  const since = Date.parse('2025-09-21T23:59:59Z')
+  const checked_at = since + 2000
+  const key = 'claude-login-expired-2025-09-21'
+  upsertConversation(s.db, { id: 'c1', ownerUserId: alice.id, title: 'C1', agentDeviceId: agDev.deviceId })
+  const bridge = await s.http('/items', {
+    method: 'POST', token: agDev.token,
+    headers: { 'idempotency-key': key },
+    body: { kind: 'notice', title: 'Claude login expired', convo_id: 'c1' },
+  })
+  assert.equal(bridge.status, 201)
+  const seed = (idemKey) => createItem(s.db, {
+    userId: alice.id, kind: 'notice', title: 'Login broken', body: '',
+    originConvoId: 'c1', originDeviceId: agDev.deviceId, createdBy: 'agent', idemKey,
+  }).item
+  const legacy = seed(`login-broken:${agDev.deviceId}:claude:${since}`)
+  const codex = seed(`login-broken:${agDev.deviceId}:codex:${since}`)
+  const other = seed(`${otherDev.deviceId}:${key}`)
+  const row = (id) => s.db.prepare('SELECT * FROM items WHERE id=?').get(id)
+  assert.equal(row(bridge.json.item.id).idem_key, `${agDev.deviceId}:${key}`)
+  const pushCount = pushes.length
+  async function report(claude) {
+    client.frames.length = 0
+    agent.send({ op: 'box_status', logins: { claude } })
+    await client.waitFor((f) => f.kind === 'box_status')
+  }
+  await report({ state: 'expired', since, checked_at })
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM items').get().n, 4)
+  assert.equal(pushes.length, pushCount)
+  assert.equal(client.frames.some((f) => f.type === 'item' && f.payload.action === 'created'), false)
+  await report({ state: 'ok', checked_at: checked_at + 100 })
+  for (const id of [bridge.json.item.id, legacy.id]) {
+    assert.equal(row(id).state, 'closed')
+    assert.equal(row(id).resolution, 'done')
+    const marker = await client.waitFor((f) => f.type === 'item' && f.payload.action === 'closed' && f.payload.item_id === id)
+    assert.equal(marker.payload.comment.body, `Works again since ${new Date(checked_at + 100).toISOString()}`)
+  }
+  for (const id of [codex.id, other.id]) assert.equal(row(id).state, 'open')
 })
 
 test('box_status drops malformed logins without losing other blocks', async (t) => {
@@ -574,7 +632,7 @@ test('box_status drops malformed logins without losing other blocks', async (t) 
   agent.send({ op: 'box_status', logins: { codex: { state: 'logged_out', checked_at: LIMITS.as_of } } })
   const partial = await client.waitFor((f) => f.kind === 'box_status' && f.logins)
   assert.equal(partial.logins.codex.state, 'logged_out')
-  assert.equal(s.db.prepare("SELECT count(*) AS n FROM items WHERE idem_key LIKE 'login-broken:%'").get().n, 0)
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM items WHERE idem_key LIKE 'login-broken:%' OR idem_key LIKE '%:claude-login-expired-%'").get().n, 0)
 })
 
 test('box_status still stores and fans login health if a notice write fails', async (t) => {

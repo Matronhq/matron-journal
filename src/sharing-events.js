@@ -158,7 +158,7 @@ function safelyLoginNotice(what, fn) {
   }
 }
 
-// One notice per broken login streak, even across journal restarts. Only
+// Claude shares the bridge's daily notice key; Codex uses one per streak. Only
 // providers in the new report participate; a missing provider is not recovery.
 export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
   if (!logins) return
@@ -168,10 +168,11 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
     try {
       const name = provider === 'claude' ? 'Claude' : 'Codex'
       const prefix = `login-broken:${deviceId}:${provider}:`
+      const claudePrefix = `${deviceId}:claude-login-expired-`
       if (login.state === 'ok') {
         // Close every still-open streak, including one whose recovery report
         // was missed. A notice already closed by the user stays as it was.
-        const open = db.prepare("SELECT id FROM items WHERE user_id=? AND kind='notice' AND state='open' AND idem_key LIKE ?").all(userId, prefix + '%')
+        const open = db.prepare("SELECT id FROM items WHERE user_id=? AND kind='notice' AND state='open' AND (idem_key LIKE ? OR idem_key LIKE ?)").all(userId, prefix + '%', provider === 'claude' ? claudePrefix + '%' : null)
         for (const { id } of open) {
           const out = closeItem(db, {
             userId, itemId: id, resolution: 'done', author: 'agent', deviceId: 0,
@@ -184,17 +185,20 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
         }
       } else if (login.since !== undefined) {
         const problem = login.state === 'expired' ? `${name} login expired` : `not logged in to ${name}`
-        const command = provider === 'claude' ? 'claude auth login' : 'codex login --device-auth'
+        const since = new Date(login.since).toISOString()
+        const instruction = provider === 'claude'
+          ? 'Send `/login` in any Claude conversation on that box, or run `claude auth login` on that box.'
+          : 'On that box, run `codex login --device-auth` to log back in.'
         fileNotice({ ...ctx, safe: safelyLoginNotice }, {
           userId, title: `${box}: ${problem}`,
           body: [
-            `${box}: ${problem} since ${new Date(login.since).toISOString()}.`,
+            `${box}: ${problem} since ${since}.`,
             '',
-            `On that box, run \`${command}\` to log back in.`,
+            instruction,
             '',
             `Sessions on that box using ${name} will fail until it is fixed.`,
           ].join('\n'),
-          idemKey: prefix + login.since, push: true,
+          idemKey: provider === 'claude' ? claudePrefix + since.split('T')[0] : prefix + login.since, push: true,
         })
       }
     } catch {
