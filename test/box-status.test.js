@@ -699,3 +699,27 @@ test('box_status from a private box stores its logins but files no journal notic
   assert.deepEqual(frame.logins, { claude })
   assert.equal(s.db.prepare("SELECT count(*) AS n FROM items WHERE user_id=? AND kind='notice'").get(alice.id).n, 0)
 })
+
+test('box_status recovery from a private box closes its own bridge-filed Claude notice', async (t) => {
+  const { s, alice, agDev, agent, client } = await fleet(t, 'box-a')
+  s.db.prepare('UPDATE devices SET private=1 WHERE id=?').run(agDev.deviceId)
+  upsertConversation(s.db, { id: 'c1', ownerUserId: alice.id, title: 'C1', agentDeviceId: agDev.deviceId })
+  const since = Date.parse('2025-09-21T10:00:00Z')
+  const own = createItem(s.db, {
+    userId: alice.id, kind: 'notice', title: 'Claude login expired', body: '',
+    originConvoId: 'c1', originDeviceId: agDev.deviceId, createdBy: 'agent',
+    idemKey: `${agDev.deviceId}:claude-login-expired-2025-09-21`,
+  }).item
+  const row = () => s.db.prepare('SELECT * FROM items WHERE id=?').get(own.id)
+  async function report(claude) {
+    client.frames.length = 0
+    agent.send({ op: 'box_status', logins: { claude } })
+    await client.waitFor((f) => f.kind === 'box_status')
+  }
+  await report({ state: 'expired', since, checked_at: since + 100 })
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM items WHERE user_id=? AND kind='notice'").get(alice.id).n, 1)
+  assert.equal(row().state, 'open')
+  await report({ state: 'ok', checked_at: since + 200 })
+  assert.equal(row().state, 'closed')
+  assert.equal(row().resolution, 'done')
+})

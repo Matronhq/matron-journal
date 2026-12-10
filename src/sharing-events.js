@@ -170,11 +170,11 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
   if (!logins) return
   const { db, hub } = ctx
   // A private box's name must never reach an ordinary agent, and a journal
-  // notice lives in the People conversation, which has no private owner.
-  // The private box's own bridge still files its login-expired notice in its
-  // own (private-owned) conversation.
-  if (isPrivateDevice(db, deviceId)) return
-  const box = plain(sanitizePeerText(deviceName(db, deviceId), 80)) || 'Box'
+  // notice lives in the People conversation, which has no private owner. So
+  // the journal files nothing for a private box; its own bridge files its
+  // login-expired notice in its own (private-owned) conversation, and a
+  // recovery report still closes that one.
+  const isPrivate = isPrivateDevice(db, deviceId)
   for (const [provider, login] of Object.entries(logins)) {
     try {
       const name = provider === 'claude' ? 'Claude' : 'Codex'
@@ -194,10 +194,11 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
             payload: itemMarkerPayload({ item: out.item, action: 'closed', by: 'agent', comment: out.comment }),
           })
         }
-      } else if (login.since !== undefined && open.length === 0) {
+      } else if (login.since !== undefined && open.length === 0 && !isPrivate) {
         // One open notice per box and provider: `since` lives only in the
         // bridge's memory, so a bridge restart mid-break (or a break that
         // crosses UTC midnight) reports a new streak for the same break.
+        const box = plain(sanitizePeerText(deviceName(db, deviceId), 80)) || 'Box'
         const problem = login.state === 'expired' ? `${name} login expired` : `not logged in to ${name}`
         const since = new Date(login.since).toISOString()
         const instruction = provider === 'claude'
