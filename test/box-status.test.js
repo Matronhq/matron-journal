@@ -582,6 +582,46 @@ test('box_status login notices deduplicate broken streaks, close on recovery and
   assert.equal(notices()[2].state, 'open')
 })
 
+test('box_status login notices survive a bridge restart mid-break and a break across UTC midnight', async (t) => {
+  const { s, alice, agent, client } = await fleet(t, 'box-a')
+  const pushes = []
+  t.mock.method(s.pushPipeline, 'onAppend', (...args) => pushes.push(args))
+  const since = Date.parse('2025-09-21T23:50:00Z')
+  const notices = () => s.db.prepare("SELECT * FROM items WHERE user_id=? AND (idem_key LIKE 'login-broken:%' OR idem_key LIKE '%:claude-login-expired-%') ORDER BY num").all(alice.id)
+  async function report(logins) {
+    client.frames.length = 0
+    agent.send({ op: 'box_status', logins })
+    await client.waitFor((f) => f.kind === 'box_status')
+  }
+  await report({
+    claude: { state: 'expired', since, checked_at: since + 1000 },
+    codex: { state: 'expired', since, checked_at: since + 1000 },
+  })
+  assert.equal(notices().length, 2)
+  assert.equal(pushes.length, 2)
+  // The bridge restarts after midnight UTC: both trackers start a new streak
+  // for the same unbroken outage.
+  const restarted = Date.parse('2025-09-22T00:20:00Z')
+  await report({
+    claude: { state: 'expired', since: restarted, checked_at: restarted + 1000 },
+    codex: { state: 'expired', since: restarted, checked_at: restarted + 1000 },
+  })
+  // And another restart later the same day.
+  await report({
+    claude: { state: 'logged_out', since: restarted + 3600000, checked_at: restarted + 3601000 },
+    codex: { state: 'logged_out', since: restarted + 3600000, checked_at: restarted + 3601000 },
+  })
+  assert.equal(notices().length, 2, 'one open notice per box and provider')
+  assert.equal(pushes.length, 2, 'no extra pushes')
+  assert.equal(client.frames.some((f) => f.type === 'item' && f.payload.action === 'created'), false)
+  // After recovery, a later break files a new notice.
+  await report({ codex: { state: 'ok', checked_at: restarted + 7200000 } })
+  const later = restarted + 2 * 86400000
+  await report({ codex: { state: 'expired', since: later, checked_at: later + 1000 } })
+  assert.equal(notices().length, 3)
+  assert.equal(pushes.length, 3)
+})
+
 test('bridge-filed Claude notice deduplicates journal notice and recovery closes both key formats on only that box', async (t) => {
   const { s, alice, agDev, otherDev, agent, client } = await fleet(t, 'box-a')
   const pushes = []

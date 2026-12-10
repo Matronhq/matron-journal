@@ -180,10 +180,10 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
       const name = provider === 'claude' ? 'Claude' : 'Codex'
       const prefix = `login-broken:${deviceId}:${provider}:`
       const claudePrefix = `${deviceId}:claude-login-expired-`
+      const open = db.prepare("SELECT id FROM items WHERE user_id=? AND kind='notice' AND state='open' AND (idem_key LIKE ? OR idem_key LIKE ?)").all(userId, prefix + '%', provider === 'claude' ? claudePrefix + '%' : null)
       if (login.state === 'ok') {
         // Close every still-open streak, including one whose recovery report
         // was missed. A notice already closed by the user stays as it was.
-        const open = db.prepare("SELECT id FROM items WHERE user_id=? AND kind='notice' AND state='open' AND (idem_key LIKE ? OR idem_key LIKE ?)").all(userId, prefix + '%', provider === 'claude' ? claudePrefix + '%' : null)
         for (const { id } of open) {
           const out = closeItem(db, {
             userId, itemId: id, resolution: 'done', author: 'agent', deviceId: 0,
@@ -194,7 +194,10 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
             payload: itemMarkerPayload({ item: out.item, action: 'closed', by: 'agent', comment: out.comment }),
           })
         }
-      } else if (login.since !== undefined) {
+      } else if (login.since !== undefined && open.length === 0) {
+        // One open notice per box and provider: `since` lives only in the
+        // bridge's memory, so a bridge restart mid-break (or a break that
+        // crosses UTC midnight) reports a new streak for the same break.
         const problem = login.state === 'expired' ? `${name} login expired` : `not logged in to ${name}`
         const since = new Date(login.since).toISOString()
         const instruction = provider === 'claude'
