@@ -16,6 +16,7 @@
 //      event into EACH side's People conversation, in that side's words.
 //   3. Another person's words are peer text: single-line, capped, and
 //      stripped of markdown before they sit in a sentence of the journal's.
+import { isPrivateDevice } from './db.js'
 import { appendAndBroadcast, toEventShape, fanRetitled, PEOPLE_EVENT_TYPE } from './journal.js'
 import { createItem, closeItem, TITLE_MAX } from './items.js'
 import { itemMarkerPayload, ITEM_EVENT_TYPE } from './items-marker.js'
@@ -163,6 +164,11 @@ function safelyLoginNotice(what, fn) {
 export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
   if (!logins) return
   const { db, hub } = ctx
+  // A private box's name must never reach an ordinary agent, and a journal
+  // notice lives in the People conversation, which has no private owner.
+  // The private box's own bridge still files its login-expired notice in its
+  // own (private-owned) conversation.
+  if (isPrivateDevice(db, deviceId)) return
   const box = plain(sanitizePeerText(deviceName(db, deviceId), 80)) || 'Box'
   for (const [provider, login] of Object.entries(logins)) {
     try {

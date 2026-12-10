@@ -645,3 +645,14 @@ test('box_status still stores and fans login health if a notice write fails', as
   assert.deepEqual(deviceStatuses(s.db, alice.id).get(agDev.deviceId).logins, logins)
   assert.equal(agent.frames.some((f) => f.op === 'error'), false)
 })
+
+test('box_status from a private box stores its logins but files no journal notice', async (t) => {
+  const { s, alice, agDev, agent, client } = await fleet(t, 'box-a')
+  s.db.prepare('UPDATE devices SET private=1 WHERE id=?').run(agDev.deviceId)
+  const since = LIMITS.as_of
+  const claude = { state: 'expired', checked_at: since + 100, since }
+  agent.send({ op: 'box_status', logins: { claude } })
+  const frame = await client.waitFor((f) => f.kind === 'box_status')
+  assert.deepEqual(frame.logins, { claude })
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM items WHERE user_id=? AND kind='notice'").get(alice.id).n, 0)
+})
