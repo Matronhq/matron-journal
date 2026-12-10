@@ -512,6 +512,9 @@ test('login health validates each provider independently and copies only known f
   })
 })
 
+// The notice's human time, as src/sharing-events.js writes it.
+const loginTime = (ms) => `${new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' }).format(ms)} UTC`
+
 test('box_status login notices deduplicate broken streaks, close on recovery and alert again for a new streak', async (t) => {
   const { s, alice, agDev, agent, client } = await fleet(t, 'box-a')
   const pushes = []
@@ -542,7 +545,7 @@ test('box_status login notices deduplicate broken streaks, close on recovery and
     assert.equal(notice.awaiting, 'user')
     assert.equal(notice.state, 'open')
     assert.ok(notice.body.includes(command))
-    assert.ok(notice.body.includes(new Date(since).toISOString()))
+    assert.ok(notice.body.includes(`since ${loginTime(since)}.`))
     assert.ok(client.frames.some((f) => f.type === 'item' && f.payload.action === 'created' && f.payload.item_id === notice.id))
   }
   assert.ok(a.body.includes('Send `/login` in any Claude conversation on that box'))
@@ -565,7 +568,7 @@ test('box_status login notices deduplicate broken streaks, close on recovery and
   assert.equal(notices()[0].resolution, 'done')
   assert.equal(notices()[1].state, 'open', 'absent provider is not recovered')
   const marker = await client.waitFor((f) => f.type === 'item' && f.payload.action === 'closed' && f.payload.item_id === a.id)
-  assert.equal(marker.payload.comment.body, `Works again since ${new Date(recovered.checked_at).toISOString()}`)
+  assert.equal(marker.payload.comment.body, `Works again since ${loginTime(recovered.checked_at)}`)
   await report({ logins: { claude } })
   assert.equal(notices().length, 2, 'same streak never creates another notice even after closure')
   await report({ logins: { claude: { ...claude, since: checked_at + 300, checked_at: checked_at + 400 } } })
@@ -617,7 +620,7 @@ test('bridge-filed Claude notice deduplicates journal notice and recovery closes
     assert.equal(row(id).state, 'closed')
     assert.equal(row(id).resolution, 'done')
     const marker = await client.waitFor((f) => f.type === 'item' && f.payload.action === 'closed' && f.payload.item_id === id)
-    assert.equal(marker.payload.comment.body, `Works again since ${new Date(checked_at + 100).toISOString()}`)
+    assert.equal(marker.payload.comment.body, `Works again since ${loginTime(checked_at + 100)}`)
   }
   for (const id of [codex.id, other.id]) assert.equal(row(id).state, 'open')
 })
