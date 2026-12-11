@@ -115,7 +115,7 @@ export function evaluateTrigger(db, userId, trigger, { now = Date.now(), coordin
         const pct = measured ? Math.floor((tokens * 100) / window) : st.context?.pct
         if (!codex && (!Number.isInteger(pct) || pct < trigger.pct)) continue
         const detail = codex ? (st.model || '') : measured ? `${kTokens(tokens)}/${kTokens(window)}${st.model ? `, ${st.model}` : ''}` : (st.model || '')
-        const you = self ? ' — this is you: compact yourself with compact_self' : ''
+        const you = self ? (codex ? ' — this is you' : ' — this is you: compact yourself with compact_self') : ''
         const lead = `- [${title}](matron://convo/${c.id})${codex ? '' : ` at ${pct}% of its window`}`
         const tail = `${detail ? ` (${detail})` : ''}${you}`
         if (!codex) out.push({ subject: `convo:${c.id}`, line: `${lead}${tail}`, ...(trigger.compact_pct || trigger.allowance_pct ? { convo: c.id, rank: 0, reason: '', lead, tail } : {}) })
@@ -405,8 +405,23 @@ export function trippedSubjects(db, routine, { now = Date.now(), coordinatorConv
     const forget = db.prepare('DELETE FROM routine_trigger_state WHERE routine_id=? AND subject=?')
     // A session's level subjects (`convo-compact:X`, `convo-allowance:X`)
     // live as long as its base subject `convo:X`: they clear only when the
-    // session falls back under pct.
-    const held = (s) => { const m = /^convo-(?:compact|allowance):/.exec(s); return !!m && still.has(`convo:${s.slice(m[0].length)}`) }
+    // session falls back under pct. A Codex session never has a base
+    // subject, so its allowance level lives as long as the session does: a
+    // gap in its meter readings must not make it fire again.
+    let statuses = null
+    const codexLive = (id) => {
+      const c = db.prepare('SELECT session_state, agent_kind FROM conversations WHERE id=?').get(id)
+      if (!c || !LIVE_STATES.has(c.session_state)) return false
+      if (c.agent_kind === 'codex') return true
+      statuses ||= convoStatuses(db, routine.user_id)
+      return isCodexModel(statuses.get(id)?.model)
+    }
+    const held = (s) => {
+      const m = /^convo-(?:compact|allowance):/.exec(s)
+      if (!m) return false
+      const id = s.slice(m[0].length)
+      return still.has(`convo:${id}`) || (m[0] === 'convo-allowance:' && codexLive(id))
+    }
     for (const s of known.keys()) if (!still.has(s) && !held(s) && !allowanceWindowOpen(s, now)) forget.run(routine.id, s)
     // An allowance with nothing to spend it on is not consumed: it fires
     // when a task lands in the backlog, if that is still inside the window.

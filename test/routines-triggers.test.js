@@ -656,3 +656,29 @@ test('context_over allowance level: each session is judged by its own agent kind
   upsertConvoStatus(db, { userId: alice.id, convoId: 'nk', status: { model: 'x', context: { tokens: 50, window: 100, pct: 50 } }, reportedAt: NOW })
   report([claude(90), codex(10)]); assert.deepEqual(allowed(), ['convo-allowance:cl', 'convo-allowance:nk'])
 })
+
+test('context_over allowance level: a Codex session keeps its record through a gap in its meter, and a Codex Coordinator is not told to compact', async () => {
+  const { db, alice, jade } = await seedDb()
+  const H = 3600000
+  upsertConversation(db, { id: 'cx', ownerUserId: alice.id, title: 'cx', sessionState: 'running', agentDeviceId: jade.deviceId })
+  upsertConvoStatus(db, { userId: alice.id, convoId: 'cx', status: { model: 'gpt-5.1-codex', context: { tokens: 10, window: 100, pct: 10 } }, reportedAt: NOW })
+  const r = createRoutine(db, { userId: alice.id, origin: 'seed', fields: validateRoutineFields({ name: 'ctx', title: 'C', prompt: 'p', trigger: { kind: 'context_over', pct: 30, allowance_pct: 80 } }).value, now: NOW })
+  const codex = (percent) => [{ id: 'codex:codex:secondary', label: 'Codex · Weekly', percent, resets_at: new Date(NOW + 24 * H).toISOString() }]
+  const report = (lines, asOf = NOW) => upsertDeviceStatus(db, { userId: alice.id, deviceId: jade.deviceId, status: { limits: { as_of: asOf, lines, codex: { as_of: asOf } } }, reportedAt: asOf })
+  const run = (n) => trippedSubjects(db, r, { now: NOW + n, coordinatorConvoId: 'coord' }).fresh.flatMap((s) => s.subjects || [s.subject])
+  report(codex(90)); assert.deepEqual(run(1), ['convo-allowance:cx'])
+  // The reading goes stale, then a fresh one comes back: no second fire while the session lives.
+  report(codex(90), NOW - 4 * H); assert.deepEqual(run(2), [])
+  report(codex(90)); assert.deepEqual(run(3), [])
+  // The session ends: the record clears, and a later session's crossing fires again.
+  upsertConversation(db, { id: 'cx', ownerUserId: alice.id, title: 'cx', sessionState: 'done', agentDeviceId: jade.deviceId })
+  assert.deepEqual(run(4), [])
+  upsertConversation(db, { id: 'cx', ownerUserId: alice.id, title: 'cx', sessionState: 'running', agentDeviceId: jade.deviceId })
+  assert.deepEqual(run(5), ['convo-allowance:cx'])
+  // A Codex Coordinator reaches the allowance level without the compaction instruction.
+  upsertConversation(db, { id: 'coord', ownerUserId: alice.id, title: 'coord', sessionState: 'running', agentDeviceId: jade.deviceId, agentKind: 'codex' })
+  upsertConvoStatus(db, { userId: alice.id, convoId: 'coord', status: { model: 'gpt-5.1-codex', context: { tokens: 10, window: 100, pct: 10 } }, reportedAt: NOW })
+  const line = evaluateTrigger(db, alice.id, r.trigger, { now: NOW, coordinatorConvoId: 'coord' }).find((s) => s.subject === 'convo-allowance:coord')?.line || ''
+  assert.match(line, /this is you/)
+  assert.ok(!line.includes('compact_self'), line)
+})
