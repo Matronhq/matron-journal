@@ -92,7 +92,7 @@ export function evaluateTrigger(db, userId, trigger, { now = Date.now(), coordin
   if (trigger.kind === 'context_over' || trigger.kind === 'stalled') {
     const statuses = convoStatuses(db, userId)
     const logins = trigger.kind === 'context_over' && trigger.allowance_pct ? loginPercents(db, userId, { now, excludePrivateOwned }) : null
-    const rows = db.prepare('SELECT id, title, session_state, agent_device_id FROM conversations WHERE owner_user_id=? AND agent_device_id IS NOT NULL AND parent_convo_id IS NULL').all(userId)
+    const rows = db.prepare('SELECT id, title, session_state, agent_device_id, agent_kind FROM conversations WHERE owner_user_id=? AND agent_device_id IS NOT NULL AND parent_convo_id IS NULL').all(userId)
     for (const c of rows) {
       const self = c.id === coordinatorConvoId
       if ((self && trigger.kind !== 'context_over') || !LIVE_STATES.has(c.session_state)) continue
@@ -119,7 +119,7 @@ export function evaluateTrigger(db, userId, trigger, { now = Date.now(), coordin
           const reason = `, past the ${trigger.compact_pct}% compaction line`
           out.push({ subject: `convo-compact:${c.id}`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 1, reason, lead, tail })
         }
-        const login = logins?.get(c.agent_device_id)
+        const login = logins?.get(`${c.agent_kind === 'codex' ? 'codex' : 'claude'}:${c.agent_device_id}`)
         if (trigger.allowance_pct && login !== undefined && login >= trigger.allowance_pct) {
           const reason = `, login at ${Math.floor(login)}% of its weekly allowance`
           out.push({ subject: `convo-allowance:${c.id}`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 2, reason, lead, tail })
@@ -182,7 +182,7 @@ function metTier(tiers, percent, left) {
   return best
 }
 
-function weeklyGroups(db, userId, { now, excludePrivateOwned }) {
+function weeklyGroups(db, userId, { now, excludePrivateOwned, maxAgeMs = Infinity }) {
   const statuses = deviceStatuses(db, userId)
   const devices = db.prepare("SELECT id, name, private FROM devices WHERE user_id=? AND kind='agent' ORDER BY name").all(userId)
   const groups = new Map()
@@ -198,24 +198,41 @@ function weeklyGroups(db, userId, { now, excludePrivateOwned }) {
       const key = email ? `account:${email}` : `device:${d.id}:${l.id}`
       const lineAsOf = limitsAsOf(st.limits, limitLineProvider(l))
       const asOf = Number.isFinite(lineAsOf) ? lineAsOf : (st.reported_at || 0)
+      if (asOf < now - maxAgeMs) continue
       const g = groups.get(key) || { key, label: l.label, percent: 0, resetAt, resetIso: l.resets_at, asOf: -1, boxes: [] }
       g.percent = Math.max(g.percent, l.percent)
       if (asOf > g.asOf) Object.assign(g, { asOf, resetAt, resetIso: l.resets_at, label: l.label })
       g.boxes.push(sanitizePeerText(d.name, 64) || `device ${d.id}`)
-      if (l.id === 'week_all') (g.devices ||= new Set()).add(d.id)
+      ;(g.devices ||= new Map()).set(d.id, limitLineProvider(l))
       groups.set(key, g)
     }
   }
   return groups
 }
 
-// The login a box spends: its highest weekly percent by device id, from the
-// same groups allowance_expiring reads. A box with no current reading is
-// absent, so a session on it never trips the allowance level.
+// How old a reading may be and still decide a session's allowance level.
+// A bridge re-reads the Claude meters after 30 minutes without one while a
+// session is live (an idle box does not read at all, and has no live
+// session to judge), and Codex's on a shorter throttle, so 3 hours is
+// several missed reads in a row: past it the figure is no evidence, and the
+// allowance level stays quiet rather than fire on a stale number.
+export const LOGIN_READING_MAX_AGE_MS = 3 * 3600000
+
+// The login a session spends: the highest weekly percent of its provider's
+// meters on its box, by `<provider>:<device id>`, from the same groups
+// allowance_expiring reads. A Claude session is judged by the box's Claude
+// weekly meter (shared across boxes on one account), a Codex session by the
+// box's Codex weekly meter. No fresh reading for that provider on the box:
+// absent, so the session never trips the allowance level.
 function loginPercents(db, userId, opts) {
-  const byDevice = new Map()
-  for (const g of weeklyGroups(db, userId, opts).values()) for (const id of g.devices || []) byDevice.set(id, g.percent)
-  return byDevice
+  const byLogin = new Map()
+  for (const g of weeklyGroups(db, userId, { ...opts, maxAgeMs: LOGIN_READING_MAX_AGE_MS }).values()) {
+    for (const [id, provider] of g.devices || []) {
+      const key = `${provider}:${id}`
+      byLogin.set(key, Math.max(byLogin.get(key) ?? -1, g.percent))
+    }
+  }
+  return byLogin
 }
 
 function expiringAllowances(db, userId, trigger, { now, excludePrivateOwned }) {

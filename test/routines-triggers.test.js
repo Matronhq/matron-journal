@@ -612,3 +612,35 @@ test('context_over levels: a session id containing # keeps its levels tied to it
   const left = db.prepare('SELECT subject FROM routine_trigger_state WHERE routine_id=? ORDER BY subject').all(r.id).map((x) => x.subject)
   assert.deepEqual(left, ['convo-compact:abc', 'convo:abc'])
 })
+
+test('context_over allowance level: each session is judged by its own agent kind\'s meter, and a reading older than the cutoff is no evidence', async () => {
+  const { db, alice, jade } = await seedDb()
+  const H = 3600000
+  for (const [id, kind] of [['cl', 'claude'], ['cx', 'codex']]) upsertConversation(db, { id, ownerUserId: alice.id, title: id, sessionState: 'running', agentDeviceId: jade.deviceId, agentKind: kind })
+  const r = createRoutine(db, { userId: alice.id, origin: 'seed', fields: validateRoutineFields({ name: 'ctx', title: 'C', prompt: 'p', trigger: { kind: 'context_over', pct: 30, allowance_pct: 80 } }).value, now: NOW })
+  for (const id of ['cl', 'cx']) upsertConvoStatus(db, { userId: alice.id, convoId: id, status: { model: 'x', context: { tokens: 50, window: 100, pct: 50 } }, reportedAt: NOW })
+  const iso = (t) => new Date(t).toISOString()
+  const claude = (percent) => ({ id: 'week_all', label: 'Week (all models)', percent, resets_at: iso(NOW + 24 * H) })
+  const codex = (percent) => ({ id: 'codex:codex:secondary', label: 'Codex · Weekly', percent, resets_at: iso(NOW + 24 * H) })
+  const report = (lines, limits = {}) => upsertDeviceStatus(db, { userId: alice.id, deviceId: jade.deviceId, status: { limits: { as_of: NOW, lines, ...limits }, account: { email: 'login@example.com' } }, reportedAt: NOW })
+  const allowed = () => evaluateTrigger(db, alice.id, r.trigger, { now: NOW, coordinatorConvoId: 'coord' }).filter((s) => s.subject.startsWith('convo-allowance:')).map((s) => s.subject)
+  // Both meters on one box: Claude high, Codex low. Only the Claude session fires.
+  report([claude(90), codex(10)]); assert.deepEqual(allowed(), ['convo-allowance:cl'])
+  // Codex high, Claude low: only the Codex session fires.
+  report([claude(10), codex(90)]); assert.deepEqual(allowed(), ['convo-allowance:cx'])
+  // A box with only a Claude meter: the Codex session has no reading and stays quiet.
+  report([claude(90)]); assert.deepEqual(allowed(), ['convo-allowance:cl'])
+  // A box with only a Codex meter: its Codex session fires, a Claude session does not.
+  report([codex(90)]); assert.deepEqual(allowed(), ['convo-allowance:cx'])
+  // Readings are judged per provider: a stale Claude read does not hide a fresh Codex one, nor the reverse.
+  report([claude(90), codex(90)], { claude: { as_of: NOW - 4 * H }, codex: { as_of: NOW - H } })
+  assert.deepEqual(allowed(), ['convo-allowance:cx'])
+  report([claude(90), codex(90)], { claude: { as_of: NOW - 2 * H }, codex: { as_of: NOW - 4 * H } })
+  assert.deepEqual(allowed(), ['convo-allowance:cl'])
+  report([claude(90), codex(90)], { claude: { as_of: NOW - 4 * H }, codex: { as_of: NOW - 4 * H } })
+  assert.deepEqual(allowed(), [], 'both past the cutoff: no allowance level')
+  // A session with no recorded kind is a Claude session.
+  upsertConversation(db, { id: 'nk', ownerUserId: alice.id, title: 'nk', sessionState: 'running', agentDeviceId: jade.deviceId })
+  upsertConvoStatus(db, { userId: alice.id, convoId: 'nk', status: { model: 'x', context: { tokens: 50, window: 100, pct: 50 } }, reportedAt: NOW })
+  report([claude(90), codex(10)]); assert.deepEqual(allowed(), ['convo-allowance:cl', 'convo-allowance:nk'])
+})
