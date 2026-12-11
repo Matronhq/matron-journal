@@ -11,7 +11,8 @@
 // subject (`convo-compact:<id>`, `convo-allowance:<id>`; a prefix, not a
 // suffix, since a session id may contain any character) so each fires once:
 // a higher compaction line (compact_pct) and a login past allowance_pct of
-// its weekly allowance while the session is over the base line.
+// its weekly allowance while the session is over the base line (a Codex
+// session, which never gets the base line, reaches the allowance level alone).
 import { coordinatorDevice } from './consent.js'
 import { convoStatuses } from './convo-status.js'
 import { deviceStatuses, isPrivateDevice } from './db.js'
@@ -122,7 +123,7 @@ export function evaluateTrigger(db, userId, trigger, { now = Date.now(), coordin
           const reason = `, past the ${trigger.compact_pct}% compaction line`
           out.push({ subject: `convo-compact:${c.id}`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 1, reason, lead, tail })
         }
-        const login = logins?.get(`${c.agent_kind === 'codex' ? 'codex' : 'claude'}:${c.agent_device_id}`)
+        const login = logins?.get(`${codex || c.agent_kind === 'codex' ? 'codex' : 'claude'}:${c.agent_device_id}`)
         if (trigger.allowance_pct && login !== undefined && login >= trigger.allowance_pct) {
           const reason = `, login at ${Math.floor(login)}% of its weekly allowance`
           out.push({ subject: `convo-allowance:${c.id}`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 2, reason, lead, tail })
