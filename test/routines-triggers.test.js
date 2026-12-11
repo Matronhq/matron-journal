@@ -541,23 +541,23 @@ test('context_over levels: no new fields is unchanged; compact and allowance lev
   // Crosses the compaction line later: fires again, with the reason; once.
   at(52)
   f = run(r, 11)
-  assert.deepEqual(subjects(f), ['convo:g1#compact'])
+  assert.deepEqual(subjects(f), ['convo-compact:g1'])
   assert.equal(f[0].line, '- [Big session](matron://convo/g1) at 52% of its window, past the 50% compaction line (0k/0k, x)')
   assert.deepEqual(run(r, 12), [])
   // The login passes the line: the allowance level fires once.
   login(83)
   f = run(r, 13)
-  assert.deepEqual(subjects(f), ['convo:g1#allowance'])
+  assert.deepEqual(subjects(f), ['convo-allowance:g1'])
   assert.match(f[0].line, /, login at 83% of its weekly allowance/)
   assert.deepEqual(run(r, 14), [])
-  assert.deepEqual(state(r), ['convo:g1', 'convo:g1#allowance', 'convo:g1#compact'])
+  assert.deepEqual(state(r), ['convo-allowance:g1', 'convo-compact:g1', 'convo:g1'])
   // Back under the base line: every subject of the session clears together.
   at(10); assert.deepEqual(run(r, 15), []); assert.deepEqual(state(r), [])
   // All levels at once: one entry, one line listing both reasons, three subjects recorded.
   at(60); f = run(r, 16)
-  assert.equal(f.length, 1); assert.deepEqual(subjects(f), ['convo:g1', 'convo:g1#allowance', 'convo:g1#compact'])
+  assert.equal(f.length, 1); assert.deepEqual(subjects(f), ['convo-allowance:g1', 'convo-compact:g1', 'convo:g1'])
   assert.equal(f[0].line, '- [Big session](matron://convo/g1) at 60% of its window, past the 50% compaction line, login at 83% of its weekly allowance (0k/0k, x)')
-  assert.deepEqual(state(r), ['convo:g1', 'convo:g1#allowance', 'convo:g1#compact'])
+  assert.deepEqual(state(r), ['convo-allowance:g1', 'convo-compact:g1', 'convo:g1'])
   // The allowance level needs the session over the base line.
   at(10); run(r, 17); at(20); login(95)
   assert.deepEqual(run(r, 18), [], 'under the base line: nothing, whatever the login')
@@ -580,7 +580,7 @@ test('context_over levels: a dip under compact_pct, or a meter missing for a swe
   const week = (percent, resetsAt = NOW + 86400000) => [{ id: 'week_all', label: 'Week (all models)', percent, resets_at: new Date(resetsAt).toISOString() }]
   const run = (n) => trippedSubjects(db, r, { now: NOW + n, coordinatorConvoId: 'coord' }).fresh.flatMap((s) => s.subjects || [s.subject])
   at(55); login(week(85))
-  assert.deepEqual(run(1), ['convo:g1', 'convo:g1#allowance', 'convo:g1#compact'])
+  assert.deepEqual(run(1), ['convo-allowance:g1', 'convo-compact:g1', 'convo:g1'])
   // Just under the compaction line, still over pct: nothing fires again on the way back up.
   at(48); assert.deepEqual(run(2), [])
   at(52); assert.deepEqual(run(3), [])
@@ -592,5 +592,23 @@ test('context_over levels: a dip under compact_pct, or a meter missing for a swe
   // Falling under pct clears every subject; the next crossing fires again.
   at(10); assert.deepEqual(run(8), [])
   assert.equal(db.prepare('SELECT COUNT(*) n FROM routine_trigger_state WHERE routine_id=?').get(r.id).n, 0)
-  at(55); assert.deepEqual(run(9), ['convo:g1', 'convo:g1#allowance', 'convo:g1#compact'])
+  at(55); assert.deepEqual(run(9), ['convo-allowance:g1', 'convo-compact:g1', 'convo:g1'])
+})
+
+test('context_over levels: a session id containing # keeps its levels tied to its own base subject', async () => {
+  const { db, alice, jade } = await seedDb()
+  for (const id of ['abc#def', 'abc']) upsertConversation(db, { id, ownerUserId: alice.id, title: id, sessionState: 'running', agentDeviceId: jade.deviceId })
+  const r = createRoutine(db, { userId: alice.id, origin: 'seed', fields: validateRoutineFields({ name: 'ctx', title: 'C', prompt: 'p', trigger: { kind: 'context_over', pct: 30, compact_pct: 50 } }).value, now: NOW })
+  const at = (id, pct) => upsertConvoStatus(db, { userId: alice.id, convoId: id, status: { model: 'x', context: { tokens: pct, window: 100, pct } }, reportedAt: NOW })
+  const run = (n) => trippedSubjects(db, r, { now: NOW + n, coordinatorConvoId: 'coord' }).fresh.flatMap((s) => s.subjects || [s.subject])
+  at('abc#def', 55)
+  assert.deepEqual(run(1), ['convo-compact:abc#def', 'convo:abc#def'])
+  // Under the compaction line, still over pct: the level is kept, so no re-fire.
+  at('abc#def', 48); assert.deepEqual(run(2), [])
+  at('abc#def', 55); assert.deepEqual(run(3), [])
+  // A session named like the other's prefix does not hold the other's base subject.
+  at('abc', 55); assert.deepEqual(run(4), ['convo-compact:abc', 'convo:abc'])
+  at('abc#def', 10); assert.deepEqual(run(5), [])
+  const left = db.prepare('SELECT subject FROM routine_trigger_state WHERE routine_id=? ORDER BY subject').all(r.id).map((x) => x.subject)
+  assert.deepEqual(left, ['convo-compact:abc', 'convo:abc'])
 })

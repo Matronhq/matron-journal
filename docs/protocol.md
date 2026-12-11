@@ -3159,8 +3159,8 @@ bridges can only prove 1M once the gauge passes 200k; the subject is
 `convo:<id>`, so it fires once per session). Optional `compact_pct`
 (integer above `pct`, up to 99) and `allowance_pct` (1–99) add two
 levels with their own subjects, each firing once per session:
-`convo:<id>#compact` when the gauge reaches `compact_pct`, and
-`convo:<id>#allowance` when the login behind the session's box (its
+`convo-compact:<id>` when the gauge reaches `compact_pct`, and
+`convo-allowance:<id>` when the login behind the session's box (its
 `week_all` meter, the highest percent among the boxes reporting the
 same account, as for `allowance_expiring`) is at or past
 `allowance_pct` while the session is over `pct`. A session whose login

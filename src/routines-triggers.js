@@ -8,7 +8,8 @@
 // forgets them when the condition clears, so the next crossing fires again.
 // The turn carries the specifics ("Tripped by:" lines) after the prompt.
 // context_over may add two more levels per session, each with its own
-// subject (`convo:<id>#compact`, `convo:<id>#allowance`) so each fires once:
+// subject (`convo-compact:<id>`, `convo-allowance:<id>`; a prefix, not a
+// suffix, since a session id may contain any character) so each fires once:
 // a higher compaction line (compact_pct) and a login past allowance_pct of
 // its weekly allowance while the session is over the base line.
 import { coordinatorDevice } from './consent.js'
@@ -116,12 +117,12 @@ export function evaluateTrigger(db, userId, trigger, { now = Date.now(), coordin
         out.push({ subject: `convo:${c.id}`, line: `${lead}${tail}`, ...(trigger.compact_pct || trigger.allowance_pct ? { convo: c.id, rank: 0, reason: '', lead, tail } : {}) })
         if (trigger.compact_pct && pct >= trigger.compact_pct) {
           const reason = `, past the ${trigger.compact_pct}% compaction line`
-          out.push({ subject: `convo:${c.id}#compact`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 1, reason, lead, tail })
+          out.push({ subject: `convo-compact:${c.id}`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 1, reason, lead, tail })
         }
         const login = logins?.get(c.agent_device_id)
         if (trigger.allowance_pct && login !== undefined && login >= trigger.allowance_pct) {
           const reason = `, login at ${Math.floor(login)}% of its weekly allowance`
-          out.push({ subject: `convo:${c.id}#allowance`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 2, reason, lead, tail })
+          out.push({ subject: `convo-allowance:${c.id}`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 2, reason, lead, tail })
         }
       } else {
         const stall = st.stall
@@ -381,9 +382,10 @@ export function trippedSubjects(db, routine, { now = Date.now(), coordinatorConv
     const known = new Map(db.prepare('SELECT subject, tripped_at FROM routine_trigger_state WHERE routine_id=?').all(routine.id).map((r) => [r.subject, r.tripped_at]))
     const still = new Set(matching.map((s) => s.subject))
     const forget = db.prepare('DELETE FROM routine_trigger_state WHERE routine_id=? AND subject=?')
-    // A session's level subjects (`convo:X#…`) live as long as its base
-    // subject: they clear only when the session falls back under pct.
-    const held = (s) => { const i = s.indexOf('#'); return s.startsWith('convo:') && i > 0 && still.has(s.slice(0, i)) }
+    // A session's level subjects (`convo-compact:X`, `convo-allowance:X`)
+    // live as long as its base subject `convo:X`: they clear only when the
+    // session falls back under pct.
+    const held = (s) => { const m = /^convo-(?:compact|allowance):/.exec(s); return !!m && still.has(`convo:${s.slice(m[0].length)}`) }
     for (const s of known.keys()) if (!still.has(s) && !held(s) && !allowanceWindowOpen(s, now)) forget.run(routine.id, s)
     // An allowance with nothing to spend it on is not consumed: it fires
     // when a task lands in the backlog, if that is still inside the window.
