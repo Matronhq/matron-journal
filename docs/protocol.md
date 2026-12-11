@@ -3154,7 +3154,7 @@ session, never the Coordinator's own, a helper conversation inside a
 session, nor a Codex session (GPT, o-series or codex model names: Codex
 compacts itself), whose context tokens are at or past `pct` of its window — 1M at
 least for the 1M-class models, Opus, Fable, Mythos and any `[1m]` alias,
-whose bridges can only prove 1M once the gauge passes 200k), `{kind:'stalled', reset_minutes}` (0–10080, default 120: a live
+whose bridges can only prove 1M once the gauge passes 200k; the subject is `convo:<id>`, so it fires once per session). Optional `compact_pct` (integer above `pct`, up to 99) and `allowance_pct` (1–99) add two levels with their own subjects, each firing once per session: `convo:<id>#compact` when the gauge reaches `compact_pct`, and `convo:<id>#allowance` when the login behind the session's box (its `week_all` meter, highest percent among the boxes reporting the same account, as for `allowance_expiring`) is at or past `allowance_pct` while the session is over `pct`; a session whose login reading is missing or past its reset never trips the allowance level. A session crossing several levels at once is one line giving each reason. Without them the trigger is exactly `{kind:'context_over', pct}` as before. All of a session's subjects are forgotten together when it falls back under `pct`. `{kind:'stalled', reset_minutes}` (0–10080, default 120: a live
 session stalled on a usage limit whose reset is at least that far away or
 unknown), `{kind:'disk_under', pct}` (an agent box under `pct`% free
 disk) or `{kind:'allowance_expiring', pct, from_hours, to_hours}` (1–99;
