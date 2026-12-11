@@ -639,6 +639,18 @@ test('context_over allowance level: each session is judged by its own agent kind
   assert.deepEqual(allowed(), ['convo-allowance:cl'])
   report([claude(90), codex(90)], { claude: { as_of: NOW - 4 * H }, codex: { as_of: NOW - 4 * H } })
   assert.deepEqual(allowed(), [], 'both past the cutoff: no allowance level')
+  // A real Codex model name: no context or compact line, but the allowance level is reached, with a lead that has no context percentage.
+  upsertConvoStatus(db, { userId: alice.id, convoId: 'cx', status: { model: 'gpt-5.1-codex', context: { tokens: 90, window: 100, pct: 90 } }, reportedAt: NOW })
+  const r2 = createRoutine(db, { userId: alice.id, origin: 'seed', fields: validateRoutineFields({ name: 'ctx2', title: 'C2', prompt: 'p', trigger: { kind: 'context_over', pct: 30, compact_pct: 60, allowance_pct: 80 } }).value, now: NOW })
+  const cxSubjects = () => evaluateTrigger(db, alice.id, r2.trigger, { now: NOW, coordinatorConvoId: 'coord' }).filter((s) => s.subject.endsWith(':cx'))
+  report([claude(10), codex(90)])
+  const hit = cxSubjects()
+  assert.deepEqual(hit.map((s) => s.subject), ['convo-allowance:cx'])
+  assert.ok(!hit[0].line.includes('% of its window'), hit[0].line)
+  assert.match(hit[0].line, /login at 90% of its weekly allowance/)
+  report([claude(90), codex(10)])
+  assert.deepEqual(cxSubjects(), [], 'below the line: nothing for the Codex session')
+  upsertConvoStatus(db, { userId: alice.id, convoId: 'cx', status: { model: 'x', context: { tokens: 50, window: 100, pct: 50 } }, reportedAt: NOW })
   // A session with no recorded kind is a Claude session.
   upsertConversation(db, { id: 'nk', ownerUserId: alice.id, title: 'nk', sessionState: 'running', agentDeviceId: jade.deviceId })
   upsertConvoStatus(db, { userId: alice.id, convoId: 'nk', status: { model: 'x', context: { tokens: 50, window: 100, pct: 50 } }, reportedAt: NOW })

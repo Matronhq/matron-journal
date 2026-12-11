@@ -101,7 +101,10 @@ export function evaluateTrigger(db, userId, trigger, { now = Date.now(), coordin
       if (excludePrivateOwned && privateOwnedConvo(db, c.id)) continue
       const title = linkLabel(c.title)
       if (trigger.kind === 'context_over') {
-        if (isCodexModel(st.model)) continue
+        // A Codex session compacts itself: it never gets the context or
+        // compact lines. It still reaches the allowance level below, which
+        // has no context percentage to quote.
+        const codex = isCodexModel(st.model)
         // Measured from the tokens against the window the session really
         // has (contextWindowOf); the reported pct only when there is no
         // gauge to measure.
@@ -109,13 +112,13 @@ export function evaluateTrigger(db, userId, trigger, { now = Date.now(), coordin
         const window = contextWindowOf(st.model, st.context?.window)
         const measured = Number.isFinite(tokens) && tokens > 0 && window > 0
         const pct = measured ? Math.floor((tokens * 100) / window) : st.context?.pct
-        if (!Number.isInteger(pct) || pct < trigger.pct) continue
-        const detail = measured ? `${kTokens(tokens)}/${kTokens(window)}${st.model ? `, ${st.model}` : ''}` : (st.model || '')
+        if (!codex && (!Number.isInteger(pct) || pct < trigger.pct)) continue
+        const detail = codex ? (st.model || '') : measured ? `${kTokens(tokens)}/${kTokens(window)}${st.model ? `, ${st.model}` : ''}` : (st.model || '')
         const you = self ? ' — this is you: compact yourself with compact_self' : ''
-        const lead = `- [${title}](matron://convo/${c.id}) at ${pct}% of its window`
+        const lead = `- [${title}](matron://convo/${c.id})${codex ? '' : ` at ${pct}% of its window`}`
         const tail = `${detail ? ` (${detail})` : ''}${you}`
-        out.push({ subject: `convo:${c.id}`, line: `${lead}${tail}`, ...(trigger.compact_pct || trigger.allowance_pct ? { convo: c.id, rank: 0, reason: '', lead, tail } : {}) })
-        if (trigger.compact_pct && pct >= trigger.compact_pct) {
+        if (!codex) out.push({ subject: `convo:${c.id}`, line: `${lead}${tail}`, ...(trigger.compact_pct || trigger.allowance_pct ? { convo: c.id, rank: 0, reason: '', lead, tail } : {}) })
+        if (!codex && trigger.compact_pct && pct >= trigger.compact_pct) {
           const reason = `, past the ${trigger.compact_pct}% compaction line`
           out.push({ subject: `convo-compact:${c.id}`, line: `${lead}${reason}${tail}`, convo: c.id, rank: 1, reason, lead, tail })
         }
