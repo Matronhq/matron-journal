@@ -67,7 +67,7 @@ export const TRIGGER_GAP_MS = MIN_GAP_MS
 
 export function describeTrigger(t) {
   if (!t || typeof t !== 'object') return 'no trigger'
-  if (t.kind === 'context_over') return `when a session passes ${t.pct}% of its context window${t.compact_pct ? `, again at ${t.compact_pct}%` : ''}${t.allowance_pct ? `, or when its login passes ${t.allowance_pct}%` : ''}`
+  if (t.kind === 'context_over') return `when a session passes ${t.pct}% of its context window${t.compact_pct ? `, again at ${t.compact_pct}%` : ''}${t.allowance_pct ? `, or when its login passes ${t.allowance_pct}% of its weekly allowance` : ''}`
   if (t.kind === 'disk_under') return `when a box drops under ${t.pct}% free disk`
   if (t.kind === 'allowance_expiring' && Array.isArray(t.tiers)) return `when a weekly limit has ${t.tiers.map((x) => `${x.unused_pct}% unused with ${x.hours_left} h left`).join(' or ')}`
   if (t.kind === 'allowance_expiring') return `when a weekly limit resets within ${t.from_hours}–${t.to_hours} h and is under ${t.pct}%`
@@ -381,7 +381,10 @@ export function trippedSubjects(db, routine, { now = Date.now(), coordinatorConv
     const known = new Map(db.prepare('SELECT subject, tripped_at FROM routine_trigger_state WHERE routine_id=?').all(routine.id).map((r) => [r.subject, r.tripped_at]))
     const still = new Set(matching.map((s) => s.subject))
     const forget = db.prepare('DELETE FROM routine_trigger_state WHERE routine_id=? AND subject=?')
-    for (const s of known.keys()) if (!still.has(s) && !allowanceWindowOpen(s, now)) forget.run(routine.id, s)
+    // A session's level subjects (`convo:X#…`) live as long as its base
+    // subject: they clear only when the session falls back under pct.
+    const held = (s) => { const i = s.indexOf('#'); return s.startsWith('convo:') && i > 0 && still.has(s.slice(0, i)) }
+    for (const s of known.keys()) if (!still.has(s) && !held(s) && !allowanceWindowOpen(s, now)) forget.run(routine.id, s)
     // An allowance with nothing to spend it on is not consumed: it fires
     // when a task lands in the backlog, if that is still inside the window.
     const idle = routine.trigger.kind === 'allowance_expiring' && !spareBacklog(db, routine.user_id, { limit: 1, excludePrivateOwned }).length

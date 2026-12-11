@@ -509,7 +509,9 @@ test('validateTrigger: context_over takes optional compact_pct above pct and all
   // Only context_over takes them.
   assert.equal(v({ kind: 'disk_under', pct: 20, compact_pct: 50 }).ok, false)
   assert.equal(v({ kind: 'stalled', allowance_pct: 80 }).ok, false)
-  assert.equal(describeTrigger({ kind: 'context_over', pct: 30, compact_pct: 50, allowance_pct: 80 }), 'when a session passes 30% of its context window, again at 50%, or when its login passes 80%')
+  assert.equal(describeTrigger({ kind: 'context_over', pct: 30, compact_pct: 50, allowance_pct: 80 }), 'when a session passes 30% of its context window, again at 50%, or when its login passes 80% of its weekly allowance')
+  assert.equal(describeTrigger({ kind: 'context_over', pct: 30, allowance_pct: 80 }), 'when a session passes 30% of its context window, or when its login passes 80% of its weekly allowance')
+  assert.equal(describeTrigger({ kind: 'context_over', pct: 30, compact_pct: 50 }), 'when a session passes 30% of its context window, again at 50%')
 })
 
 test('context_over levels: no new fields is unchanged; compact and allowance levels fire once each, the allowance only over the base line', async () => {
@@ -568,4 +570,27 @@ test('context_over levels: no new fields is unchanged; compact and allowance lev
   upsertConvoStatus(db, { userId: alice.id, convoId: 'g6', status: { model: 'gpt-6-astra', context: { tokens: 90, window: 100, pct: 90 } }, reportedAt: NOW })
   login(95)
   assert.ok(!evaluateTrigger(db, alice.id, r.trigger, { now: NOW, coordinatorConvoId: 'coord' }).some((s) => s.subject.startsWith('convo:g6')))
+})
+
+test('context_over levels: a dip under compact_pct, or a meter missing for a sweep, does not re-fire; only falling under pct clears', async () => {
+  const { db, alice, jade } = await seedDb()
+  const r = createRoutine(db, { userId: alice.id, origin: 'seed', fields: validateRoutineFields({ name: 'ctx', title: 'C', prompt: 'p', trigger: { kind: 'context_over', pct: 30, compact_pct: 50, allowance_pct: 80 } }).value, now: NOW })
+  const at = (pct) => upsertConvoStatus(db, { userId: alice.id, convoId: 'g1', status: { model: 'x', context: { tokens: pct, window: 100, pct } }, reportedAt: NOW })
+  const login = (lines) => upsertDeviceStatus(db, { userId: alice.id, deviceId: jade.deviceId, status: { limits: { as_of: NOW, lines }, account: { email: 'login@example.com' } }, reportedAt: NOW })
+  const week = (percent, resetsAt = NOW + 86400000) => [{ id: 'week_all', label: 'Week (all models)', percent, resets_at: new Date(resetsAt).toISOString() }]
+  const run = (n) => trippedSubjects(db, r, { now: NOW + n, coordinatorConvoId: 'coord' }).fresh.flatMap((s) => s.subjects || [s.subject])
+  at(55); login(week(85))
+  assert.deepEqual(run(1), ['convo:g1', 'convo:g1#allowance', 'convo:g1#compact'])
+  // Just under the compaction line, still over pct: nothing fires again on the way back up.
+  at(48); assert.deepEqual(run(2), [])
+  at(52); assert.deepEqual(run(3), [])
+  // The meter is gone for one sweep (no lines, then a reset already passed): no re-fire when it returns.
+  login([]); assert.deepEqual(run(4), [])
+  login(week(85)); assert.deepEqual(run(5), [])
+  login(week(85, NOW - 1000)); assert.deepEqual(run(6), [])
+  login(week(85)); assert.deepEqual(run(7), [])
+  // Falling under pct clears every subject; the next crossing fires again.
+  at(10); assert.deepEqual(run(8), [])
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM routine_trigger_state WHERE routine_id=?').get(r.id).n, 0)
+  at(55); assert.deepEqual(run(9), ['convo:g1', 'convo:g1#allowance', 'convo:g1#compact'])
 })
