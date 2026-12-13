@@ -4774,7 +4774,8 @@ are: the user's comments since the old owner last wrote, oldest first, at
 most 10; or, if the owner wrote last, the user's last comment; or, for an
 item the user filed and nobody commented on, a `created` marker. The old
 owner wrote a comment when it was written in the owner's conversation, or,
-with no conversation recorded, by the device that owns the item; another
+with no conversation recorded, by the box that conversation runs on or the
+device that owns the item; another
 session's comment and the journal's own lines don't count. A reply the user
 withdrew is left out. If none of these
 exists the item is not moved. From then on every reply and tap follows the

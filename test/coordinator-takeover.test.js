@@ -350,6 +350,17 @@ test("another session's comment is not the owner answering: the user's replies a
   assert.deepEqual(toCoord(t).map((f) => f.payload.comment?.body), ['also Y'])
 })
 
+test("on an item the user filed, the owner box's comment with no conversation recorded is the owner answering", () => {
+  const s = seed()
+  convo(s, 'arch', s.box.deviceId, 'archived')
+  const { item } = createItem(s.db, { userId: s.userId, kind: 'task', title: 't', originConvoId: 'arch', originDeviceId: s.phone.deviceId, createdBy: 'user', now: T0 - 3 * H })
+  addComment(s.db, { userId: s.userId, itemId: item.id, author: 'user', deviceId: s.phone.deviceId, body: 'do X', now: T0 - 2 * H })
+  addComment(s.db, { userId: s.userId, itemId: item.id, author: 'agent', deviceId: s.box.deviceId, body: 'done X', now: T0 - H })
+  addComment(s.db, { userId: s.userId, itemId: item.id, author: 'user', deviceId: s.phone.deviceId, body: 'also Y', now: T0 })
+  assert.equal(sweep(s), 1)
+  assert.deepEqual(toCoord(s).map((f) => f.payload.comment?.body), ['also Y'])
+})
+
 test('a task the user filed and never commented on reaches the Coordinator as filed', () => {
   const s = seed()
   const { item } = createItem(s.db, { userId: s.userId, kind: 'task', title: 'do the thing', body: 'details', originConvoId: 'nowhere', originDeviceId: s.phone.deviceId, createdBy: 'user', now: T0 })

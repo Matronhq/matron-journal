@@ -73,6 +73,11 @@ const WHY = {
   box_gone: 'its box has been removed',
 }
 
+// The box the item's conversation runs on, or null when the conversation
+// is gone or has none.
+const convoBoxOf = (db, row) =>
+  db.prepare('SELECT agent_device_id FROM conversations WHERE id=? AND owner_user_id=?').get(row.origin_convo_id, row.user_id)?.agent_device_id ?? null
+
 const isPrivate = (db, deviceId) => Number.isInteger(deviceId) && isPrivateDevice(db, deviceId)
 
 // May item `row` (an items row) move to the Coordinator box `toDeviceId`
@@ -80,7 +85,7 @@ const isPrivate = (db, deviceId) => Number.isInteger(deviceId) && isPrivateDevic
 // privacy must match (the header).
 export function mayTakeOver(db, row, toDeviceId) {
   if (isFeedItem(db, row.id)) return false
-  const convoBox = db.prepare('SELECT agent_device_id FROM conversations WHERE id=? AND owner_user_id=?').get(row.origin_convo_id, row.user_id)?.agent_device_id ?? null
+  const convoBox = convoBoxOf(db, row)
   if ([convoBox, row.origin_device_id, toDeviceId].some((d) => isProtectedDevice(db, row.user_id, d))) return false
   const writers = db.prepare("SELECT DISTINCT device_id FROM item_comments WHERE item_id=? AND author='agent' AND device_id <> ?").all(row.id, JOURNAL_DEVICE).map((r) => r.device_id)
   const fromPrivate = [convoBox, row.origin_device_id, row.filed_by_device_id, ...writers].some((d) => isPrivate(db, d))
@@ -90,7 +95,8 @@ export function mayTakeOver(db, row, toDeviceId) {
 // What the Coordinator is told: the user's comments since the old owner
 // last wrote, oldest first, at most TAKEOVER_MAX_WORDS. The old owner is
 // the session of item `row`: a comment written in its conversation, or one
-// with no conversation recorded from the device that owns the item. The
+// with no conversation recorded from the box that conversation runs on or
+// the device that owns the item. The
 // journal's own lines and another session's comments don't count. When the
 // owner wrote after the user's last comment, the user's last comment
 // alone. A reply the user withdrew is left out, and so is an item's body
@@ -100,8 +106,8 @@ function userWords(db, row) {
     AND COALESCE(json_extract(meta, '$.role'), '') <> 'body'`
   const since = db.prepare(`SELECT id ${base}
       AND rowid > COALESCE((SELECT MAX(rowid) FROM item_comments WHERE item_id=? AND author='agent' AND device_id <> ?
-        AND (convo_id = ? OR (convo_id IS NULL AND device_id = ?))), 0)
-    ORDER BY rowid DESC LIMIT ?`).all(row.id, row.id, JOURNAL_DEVICE, row.origin_convo_id, row.origin_device_id, TAKEOVER_MAX_WORDS)
+        AND (convo_id = ? OR (convo_id IS NULL AND device_id IN (?, ?)))), 0)
+    ORDER BY rowid DESC LIMIT ?`).all(row.id, row.id, JOURNAL_DEVICE, row.origin_convo_id, convoBoxOf(db, row) ?? row.origin_device_id, row.origin_device_id, TAKEOVER_MAX_WORDS)
   const ids = since.length ? since : db.prepare(`SELECT id ${base} ORDER BY rowid DESC LIMIT 1`).all(row.id)
   return ids.reverse().map((r) => getComment(db, r.id))
 }
