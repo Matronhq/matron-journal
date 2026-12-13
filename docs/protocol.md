@@ -4772,8 +4772,11 @@ conversation, sent as the user (`sender: user:<name>`, `by: user`), each
 followed by its old-client text, and the Coordinator's box is woken. These
 are: the user's comments since the old owner last wrote, oldest first, at
 most 10; or, if the owner wrote last, the user's last comment; or, for an
-item the user filed and nobody commented on, a `created` marker. A reply the
-user withdrew and the journal's own lines are left out. If none of these
+item the user filed and nobody commented on, a `created` marker. The old
+owner wrote a comment when it was written in the owner's conversation, or,
+with no conversation recorded, by the device that owns the item; another
+session's comment and the journal's own lines don't count. A reply the user
+withdrew is left out. If none of these
 exists the item is not moved. From then on every reply and tap follows the
 new owner, as after any handover.
 
@@ -4782,9 +4785,13 @@ The sweep never moves an item this way when:
 - an integration filed it or its feed owns it: the integration rules place
   it on the user's next reply;
 - its privacy doesn't match the Coordinator's. An item from a private box's
-  conversation (a revoked private box still counts) moves only to a private
-  Coordinator, and an ordinary item only to an ordinary one, as a handover
-  requires.
+  conversation moves only to a private Coordinator, and an ordinary item only
+  to an ordinary one, as a handover requires. The item counts as private when
+  the box its conversation runs on, the device that owns or filed it, or any
+  agent that wrote in its thread is private; a revoked private box still
+  counts, and the thread still counts when the conversation is gone;
+- the old owner's box or the Coordinator's box is protected: only the user
+  moves work across that line.
 
 Such items go back to the user. At most 5 items per user are acted on per
 pass, newest first, whichever way they go.

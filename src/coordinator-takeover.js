@@ -39,7 +39,13 @@
 //     private box's conversation moves only to a private Coordinator, and an
 //     ordinary item only to an ordinary one, as a handover requires
 //     (item-handover.js privacyMatches). A box that was revoked still counts
-//     as private (its tombstone, db.js isPrivateDevice).
+//     as private (its tombstone, db.js isPrivateDevice). The item counts as
+//     private when the box its conversation runs on is, when the device
+//     that owns or filed it is, or when any agent that wrote in its thread
+//     is: the last of these still holds when the conversation itself is gone;
+//   - an item whose old box or Coordinator box is protected
+//     (consent-subject.js): only the user moves work across that line, as
+//     routine turns and alerts never reach a protected Coordinator either.
 //
 // No item_handovers row is written: that table records offers, and this is
 // none. The thread line carries meta.handover {id: null, stage: 'moved',
@@ -51,6 +57,7 @@ import { itemMarkerPayload, ITEM_EVENT_TYPE } from './items-marker.js'
 import { convoLabel, pendingHandover } from './item-handover.js'
 import { appendUserMarker, isFeedItem } from './integration-owner.js'
 import { isPrivateDevice } from './db.js'
+import { isProtectedDevice } from './consent-subject.js'
 
 export const TAKEOVER_REASONS = new Set(['gone', 'archived', 'finished', 'box_gone'])
 // The most user comments delivered to the Coordinator for one item; the
@@ -69,28 +76,33 @@ const WHY = {
 const isPrivate = (db, deviceId) => Number.isInteger(deviceId) && isPrivateDevice(db, deviceId)
 
 // May item `row` (an items row) move to the Coordinator box `toDeviceId`
-// without asking? Not an integration's item, and privacy must match. The
-// owner side is private when the box its conversation ran on is, or the
-// device that owns the item is.
+// without asking? Not an integration's item, neither box protected, and
+// privacy must match (the header).
 export function mayTakeOver(db, row, toDeviceId) {
   if (isFeedItem(db, row.id)) return false
   const convoBox = db.prepare('SELECT agent_device_id FROM conversations WHERE id=? AND owner_user_id=?').get(row.origin_convo_id, row.user_id)?.agent_device_id ?? null
-  const fromPrivate = isPrivate(db, convoBox) || isPrivate(db, row.origin_device_id)
+  if ([convoBox, row.origin_device_id, toDeviceId].some((d) => isProtectedDevice(db, row.user_id, d))) return false
+  const writers = db.prepare("SELECT DISTINCT device_id FROM item_comments WHERE item_id=? AND author='agent' AND device_id <> ?").all(row.id, JOURNAL_DEVICE).map((r) => r.device_id)
+  const fromPrivate = [convoBox, row.origin_device_id, row.filed_by_device_id, ...writers].some((d) => isPrivate(db, d))
   return fromPrivate === isPrivate(db, toDeviceId)
 }
 
 // What the Coordinator is told: the user's comments since the old owner
-// last wrote (the journal's own lines don't count), oldest first, at most
-// TAKEOVER_MAX_WORDS. When the owner wrote after the user's last comment,
-// the user's last comment alone. A reply the user withdrew is left out,
-// and so is an item's body (the item itself carries it).
-function userWords(db, itemId) {
+// last wrote, oldest first, at most TAKEOVER_MAX_WORDS. The old owner is
+// the session of item `row`: a comment written in its conversation, or one
+// with no conversation recorded from the device that owns the item. The
+// journal's own lines and another session's comments don't count. When the
+// owner wrote after the user's last comment, the user's last comment
+// alone. A reply the user withdrew is left out, and so is an item's body
+// (the item itself carries it).
+function userWords(db, row) {
   const base = `FROM item_comments WHERE item_id=? AND author='user' AND kind='comment' AND withdrawn_at IS NULL
     AND COALESCE(json_extract(meta, '$.role'), '') <> 'body'`
   const since = db.prepare(`SELECT id ${base}
-      AND rowid > COALESCE((SELECT MAX(rowid) FROM item_comments WHERE item_id=? AND author='agent' AND device_id <> ?), 0)
-    ORDER BY rowid DESC LIMIT ?`).all(itemId, itemId, JOURNAL_DEVICE, TAKEOVER_MAX_WORDS)
-  const ids = since.length ? since : db.prepare(`SELECT id ${base} ORDER BY rowid DESC LIMIT 1`).all(itemId)
+      AND rowid > COALESCE((SELECT MAX(rowid) FROM item_comments WHERE item_id=? AND author='agent' AND device_id <> ?
+        AND (convo_id = ? OR (convo_id IS NULL AND device_id = ?))), 0)
+    ORDER BY rowid DESC LIMIT ?`).all(row.id, row.id, JOURNAL_DEVICE, row.origin_convo_id, row.origin_device_id, TAKEOVER_MAX_WORDS)
+  const ids = since.length ? since : db.prepare(`SELECT id ${base} ORDER BY rowid DESC LIMIT 1`).all(row.id)
   return ids.reverse().map((r) => getComment(db, r.id))
 }
 
@@ -109,7 +121,7 @@ export function takeOver(db, { userId, itemId, fromConvoId, target, reason, send
     // What the Coordinator hears: the user's words, or an item the user
     // filed and never commented on, as filed. With neither (every reply
     // withdrawn) it would hear nothing, so the item stays where it is.
-    const words = userWords(db, itemId)
+    const words = userWords(db, row)
     const bodyRow = db.prepare("SELECT id FROM item_comments WHERE item_id=? AND json_extract(meta, '$.role')='body'").get(itemId)
     if (!words.length && row.created_by !== 'user') return null
     const fromExists = !!db.prepare('SELECT 1 FROM conversations WHERE id=? AND owner_user_id=?').get(fromConvoId, userId)

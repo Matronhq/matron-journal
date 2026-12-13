@@ -251,6 +251,33 @@ test("an ordinary item never moves to a private box's Coordinator", () => {
   assertHandedBack(s, id, 'gone')
 })
 
+test("a gone conversation's item stays private when a private agent wrote in its thread", () => {
+  const s = seed()
+  const priv = createAgent(s.db, s.userId, 'vault')
+  pinDevicePrivate(s.db, priv.deviceId, true)
+  // Filed by the user from the phone, in a private box's conversation that
+  // has since been deleted: only the thread still says it was private.
+  const { item } = createItem(s.db, { userId: s.userId, kind: 'task', title: 't', originConvoId: 'nowhere', originDeviceId: s.phone.deviceId, createdBy: 'user', now: T0 - 2 * H })
+  addComment(s.db, { userId: s.userId, itemId: item.id, author: 'agent', deviceId: priv.deviceId, body: 'private notes', now: T0 - H })
+  addComment(s.db, { userId: s.userId, itemId: item.id, author: 'user', deviceId: s.phone.deviceId, body: 'go on', now: T0 })
+  assert.equal(sweep(s), 1)
+  assertHandedBack(s, item.id, 'gone')
+})
+
+test('a protected Coordinator box, or a protected old box, never gets or gives an item this way', () => {
+  const s = seed()
+  s.db.prepare('UPDATE devices SET protected=1 WHERE id=?').run(s.coord.deviceId)
+  const id = answered(s, { convoId: 'nowhere' })
+  assert.equal(sweep(s), 1)
+  assertHandedBack(s, id, 'gone')
+  const t = seed()
+  t.db.prepare('UPDATE devices SET protected=1 WHERE id=?').run(t.box.deviceId)
+  convo(t, 'arch', t.box.deviceId, 'archived')
+  const id2 = answered(t, { convoId: 'arch' })
+  assert.equal(sweep(t), 1)
+  assertHandedBack(t, id2, 'archived')
+})
+
 test("an integration's item is left to the integration rules: handed back", () => {
   const s = seed()
   const feed = createAgent(s.db, s.userId, 'ci-feed')
@@ -299,6 +326,28 @@ test("when the owner spoke after the user, the user's last reply is what the Coo
   assert.equal(getItem(s.db, s.userId, id).awaiting, 'agent')
   assert.equal(sweep(s), 1)
   assert.deepEqual(toCoord(s).map((f) => f.payload.comment?.body), ['please do X'])
+})
+
+test("another session's comment is not the owner answering: the user's replies around it are all delivered", () => {
+  const s = seed()
+  const other = createAgent(s.db, s.userId, 'onyx')
+  convo(s, 'c1', s.box.deviceId)
+  convo(s, 'side', other.deviceId, 'waiting')
+  const id = answered(s, { convoId: 'c1', replyAt: T0 - 2 * H, reply: 'do X' })
+  addComment(s.db, { userId: s.userId, itemId: id, author: 'agent', deviceId: other.deviceId, convoId: 'side', body: 'fyi', now: T0 - H })
+  addComment(s.db, { userId: s.userId, itemId: id, author: 'user', deviceId: s.phone.deviceId, body: 'also Y', now: T0 })
+  revokeDevice(s.db, s.box.deviceId)
+  assert.equal(sweep(s), 1)
+  assert.deepEqual(toCoord(s).map((f) => f.payload.comment?.body), ['do X', 'also Y'])
+  // The owner's own comment, written in its conversation, does cut off.
+  const t = seed()
+  convo(t, 'c1', t.box.deviceId)
+  const id2 = answered(t, { convoId: 'c1', replyAt: T0 - 2 * H, reply: 'do X' })
+  addComment(t.db, { userId: t.userId, itemId: id2, author: 'agent', deviceId: t.box.deviceId, convoId: 'c1', body: 'done X', now: T0 - H })
+  addComment(t.db, { userId: t.userId, itemId: id2, author: 'user', deviceId: t.phone.deviceId, body: 'also Y', now: T0 })
+  revokeDevice(t.db, t.box.deviceId)
+  assert.equal(sweep(t), 1)
+  assert.deepEqual(toCoord(t).map((f) => f.payload.comment?.body), ['also Y'])
 })
 
 test('a task the user filed and never commented on reaches the Coordinator as filed', () => {
