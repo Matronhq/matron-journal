@@ -4778,8 +4778,11 @@ with no conversation recorded, by the box that conversation runs on or the
 device that owns the item; another
 session's comment and the journal's own lines don't count. A reply the user
 withdrew is left out. If none of these
-exists the item is not moved. From then on every reply and tap follows the
-new owner, as after any handover.
+exists the item is not moved. Each of these markers also carries
+`taken_over: {why: 'owner_unreachable', reason}`, `reason` being the
+`stale_owner` value, so the Coordinator's bridge can say in the turn that the
+item is now its own; later markers don't carry it. From then on every reply
+and tap follows the new owner, as after any handover.
 
 The sweep never moves an item this way when:
 

@@ -152,12 +152,16 @@ export function takeOver(db, { userId, itemId, fromConvoId, target, reason, send
       const r = append(db, { userId, convoId: fromConvoId, sender: JOURNAL, type: ITEM_EVENT_TYPE, payload })
       if (!r.duplicate) fan.push({ userId, convoId: fromConvoId, seq: r.seq, ts: r.ts, sender: JOURNAL, type: ITEM_EVENT_TYPE, payload })
     }
-    // The user's words, for the Coordinator, as if just written there.
+    // The user's words, for the Coordinator, as if just written there. Each
+    // marker says why the item came here (`taken_over`), so the
+    // Coordinator's bridge can tell it it now owns the item without it
+    // having to read the thread.
+    const extra = { taken_over: { why: 'owner_unreachable', reason } }
     if (words.length) {
-      for (const c of words) fan.push(...appendUserMarker(db, { userId, convoId: target.convoId, item, comment: c, sender, senderDeviceId: c.device_id }))
+      for (const c of words) fan.push(...appendUserMarker(db, { userId, convoId: target.convoId, item, comment: c, sender, senderDeviceId: c.device_id, extra }))
     } else {
       const body = bodyRow ? getComment(db, bodyRow.id) : null
-      fan.push(...appendUserMarker(db, { userId, convoId: target.convoId, item, comment: body, action: 'created', sender, senderDeviceId: body?.device_id ?? null }))
+      fan.push(...appendUserMarker(db, { userId, convoId: target.convoId, item, comment: body, action: 'created', sender, senderDeviceId: body?.device_id ?? null, extra }))
     }
     return { item, line, fan, turns: [{ itemId, convoId: target.convoId }] }
   })()
