@@ -16,7 +16,7 @@
 //      event into EACH side's People conversation, in that side's words.
 //   3. Another person's words are peer text: single-line, capped, and
 //      stripped of markdown before they sit in a sentence of the journal's.
-import { isPrivateDevice } from './db.js'
+import { isPrivateDevice, getBoxLogin, markBoxLoginWorked, markBoxLoginNotified } from './db.js'
 import { appendAndBroadcast, toEventShape, fanRetitled, PEOPLE_EVENT_TYPE } from './journal.js'
 import { createItem, closeItem, TITLE_MAX } from './items.js'
 import { itemMarkerPayload, ITEM_EVENT_TYPE } from './items-marker.js'
@@ -166,6 +166,15 @@ const loginTime = (ms) => `${LOGIN_TIME.format(ms)} UTC`
 
 // Claude shares the bridge's daily notice key; Codex uses one per streak. Only
 // providers in the new report participate; a missing provider is not recovery.
+//
+// A notice means "a login that worked has broken", once per break. The
+// journal, not the bridge, remembers both halves (box_logins), because a
+// bridge forgets them on restart and then reports the same break again as a
+// new one:
+// - a login never reported working files nothing: that box does not use the
+//   provider (Codex installed but never logged in), so there is nothing to fix;
+// - once a break's notice is filed, no other is filed until a report says the
+//   login works again, even if the user has closed the notice since.
 export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
   if (!logins) return
   const { db, hub } = ctx
@@ -182,6 +191,7 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
       const claudePrefix = `${deviceId}:claude-login-expired-`
       const open = db.prepare("SELECT id FROM items WHERE user_id=? AND kind='notice' AND state='open' AND (idem_key LIKE ? OR idem_key LIKE ?)").all(userId, prefix + '%', provider === 'claude' ? claudePrefix + '%' : null)
       if (login.state === 'ok') {
+        markBoxLoginWorked(db, { userId, deviceId, provider, at: login.checked_at })
         // Close every still-open streak, including one whose recovery report
         // was missed. A notice already closed by the user stays as it was.
         for (const { id } of open) {
@@ -194,17 +204,24 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
             payload: itemMarkerPayload({ item: out.item, action: 'closed', by: 'agent', comment: out.comment }),
           })
         }
-      } else if (login.since !== undefined && open.length === 0 && !isPrivate) {
+      } else if (login.since !== undefined && !isPrivate) {
+        const memory = getBoxLogin(db, deviceId, provider)
+        if (memory?.worked_at == null || memory.notified_at != null) continue
         // One open notice per box and provider: `since` lives only in the
         // bridge's memory, so a bridge restart mid-break (or a break that
-        // crosses UTC midnight) reports a new streak for the same break.
+        // crosses UTC midnight) reports a new streak for the same break. An
+        // open notice from before box_logins existed counts as filed.
+        if (open.length) {
+          markBoxLoginNotified(db, { deviceId, provider, at: login.checked_at })
+          continue
+        }
         const box = plain(sanitizePeerText(deviceName(db, deviceId), 80)) || 'Box'
         const problem = login.state === 'expired' ? `${name} login expired` : `not logged in to ${name}`
         const since = new Date(login.since).toISOString()
         const instruction = provider === 'claude'
           ? 'Send `/login` in any Claude conversation on that box, or run `claude auth login` on that box.'
           : 'On that box, run `codex login --device-auth` to log back in.'
-        fileNotice({ ...ctx, safe: safelyLoginNotice }, {
+        const filed = fileNotice({ ...ctx, safe: safelyLoginNotice }, {
           userId, title: `${box}: ${problem}`,
           body: [
             `${box}: ${problem} since ${loginTime(login.since)}.`,
@@ -215,6 +232,7 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
           ].join('\n'),
           idemKey: provider === 'claude' ? claudePrefix + since.split('T')[0] : prefix + login.since, push: true,
         })
+        if (filed) markBoxLoginNotified(db, { deviceId, provider, at: login.checked_at })
       }
     } catch {
       console.warn('box_status: login notice update failed')
