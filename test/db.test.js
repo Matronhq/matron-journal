@@ -1027,7 +1027,7 @@ test('openDb seeds box_logins once from the stored box reports, and a revoked de
   db.exec('DROP TABLE box_logins')
   db.close()
   db = openDb(dbPath)
-  assert.deepEqual(getBoxLogin(db, boxA.deviceId, 'claude'), { worked_at: 100, notified_at: null })
+  assert.deepEqual(getBoxLogin(db, boxA.deviceId, 'claude'), { worked_at: 100, notified_at: null, notice_id: null })
   assert.equal(getBoxLogin(db, boxA.deviceId, 'codex'), null, 'a login never seen working is not seeded')
   assert.equal(getBoxLogin(db, boxB.deviceId, 'claude'), null)
   // Later opens leave the table alone.

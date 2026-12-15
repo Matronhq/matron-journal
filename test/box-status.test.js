@@ -731,6 +731,32 @@ test('box_status files one login notice per break even after the user closes it 
   assert.equal(pushes.length, 2)
 })
 
+test('box_status: a Claude login that breaks again the same UTC day is still noticed on a later day', async (t) => {
+  // The Claude notice key is per UTC day, so a second break that day brings
+  // back the first break's (recovered) notice. That must not count as the
+  // second break's notice.
+  const { s, alice, agent, client } = await fleet(t, 'box-a')
+  const notices = () => s.db.prepare("SELECT * FROM items WHERE user_id=? AND kind='notice' ORDER BY num").all(alice.id)
+  async function report(logins) {
+    client.frames.length = 0
+    agent.send({ op: 'box_status', logins })
+    await client.waitFor((f) => f.kind === 'box_status')
+  }
+  const day = Date.parse('2025-09-21T08:00:00Z')
+  await report({ claude: { state: 'ok', checked_at: day } })
+  await report({ claude: { state: 'expired', since: day + 1000, checked_at: day + 2000 } })
+  await report({ claude: { state: 'ok', checked_at: day + 3000 } })
+  assert.equal(notices()[0].state, 'closed')
+  await report({ claude: { state: 'expired', since: day + 4000, checked_at: day + 5000 } })
+  assert.equal(notices().length, 1, 'the daily key holds the second break back on the first day')
+  const next = day + 86400000
+  await report({ claude: { state: 'expired', since: next, checked_at: next + 1000 } })
+  assert.equal(notices().length, 2)
+  assert.equal(notices()[1].state, 'open')
+  await report({ claude: { state: 'expired', since: next + 3600000, checked_at: next + 3601000 } })
+  assert.equal(notices().length, 2, 'and then once only')
+})
+
 test('box_status counts a notice filed before the journal remembered logins as this break\'s notice', async (t) => {
   const { s, alice, agDev, agent, client } = await fleet(t, 'box-a')
   upsertConversation(s.db, { id: 'c1', ownerUserId: alice.id, title: 'C1', agentDeviceId: agDev.deviceId })

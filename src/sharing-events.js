@@ -212,7 +212,7 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
         // crosses UTC midnight) reports a new streak for the same break. An
         // open notice from before box_logins existed counts as filed.
         if (open.length) {
-          markBoxLoginNotified(db, { deviceId, provider, at: login.checked_at })
+          markBoxLoginNotified(db, { deviceId, provider, at: login.checked_at, noticeId: open[0].id })
           continue
         }
         const box = plain(sanitizePeerText(deviceName(db, deviceId), 80)) || 'Box'
@@ -232,7 +232,11 @@ export function reconcileBoxLoginNotices(ctx, { userId, deviceId, logins }) {
           ].join('\n'),
           idemKey: provider === 'claude' ? claudePrefix + since.split('T')[0] : prefix + login.since, push: true,
         })
-        if (filed) markBoxLoginNotified(db, { deviceId, provider, at: login.checked_at })
+        // The idempotency key can bring back the last break's notice (a
+        // Claude login that breaks again the same UTC day). That one was
+        // already answered by a recovery, so it does not count for this
+        // break; a later report, on another day, can still file one.
+        if (filed && filed.id !== memory.notice_id) markBoxLoginNotified(db, { deviceId, provider, at: login.checked_at, noticeId: filed.id })
       }
     } catch {
       console.warn('box_status: login notice update failed')

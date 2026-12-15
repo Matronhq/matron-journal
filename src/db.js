@@ -314,13 +314,17 @@ CREATE INDEX IF NOT EXISTS idx_device_status_user ON device_status(user_id);
 -- report last said the login works (NULL: never seen working, so a broken
 -- report is a box that does not use that provider, not a login that broke).
 -- notified_at: when the notice for the current break was filed (NULL until
--- one is, and again once the login works). A bridge forgets both on restart.
+-- one is, and again once the login works). notice_id: the item that notice
+-- was, kept after the login works, so a later break on the same UTC day,
+-- whose idempotency key brings that item back, is not taken for already
+-- noticed. A bridge forgets all of this on restart.
 CREATE TABLE IF NOT EXISTS box_logins(
   device_id   INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
   provider    TEXT NOT NULL CHECK(provider IN ('claude','codex')),
   user_id     INTEGER NOT NULL,
   worked_at   INTEGER,
   notified_at INTEGER,
+  notice_id   TEXT,
   PRIMARY KEY(device_id, provider)
 ) WITHOUT ROWID;
 -- Usage history (src/usage-history.js): the past readings of each account's
@@ -3016,9 +3020,9 @@ export function seedBoxLogins(db) {
 }
 
 // The journal's memory of one box's login to one provider:
-// {worked_at, notified_at} (each null when unset), or null for no row.
+// {worked_at, notified_at, notice_id} (each null when unset), or null for no row.
 export function getBoxLogin(db, deviceId, provider) {
-  return db.prepare('SELECT worked_at, notified_at FROM box_logins WHERE device_id=? AND provider=?').get(deviceId, provider) ?? null
+  return db.prepare('SELECT worked_at, notified_at, notice_id FROM box_logins WHERE device_id=? AND provider=?').get(deviceId, provider) ?? null
 }
 
 // A report said the login works: remember it, and end the current break.
@@ -3028,9 +3032,9 @@ export function markBoxLoginWorked(db, { userId, deviceId, provider, at }) {
     .run(deviceId, provider, userId, at)
 }
 
-// The notice for the current break has been filed.
-export function markBoxLoginNotified(db, { deviceId, provider, at }) {
-  db.prepare('UPDATE box_logins SET notified_at=? WHERE device_id=? AND provider=?').run(at, deviceId, provider)
+// The notice for the current break has been filed: item `noticeId`.
+export function markBoxLoginNotified(db, { deviceId, provider, at, noticeId }) {
+  db.prepare('UPDATE box_logins SET notified_at=?, notice_id=? WHERE device_id=? AND provider=?').run(at, noticeId, deviceId, provider)
 }
 
 // deviceId -> {reported_at, activity?, limits?, disk?, account?} for one
