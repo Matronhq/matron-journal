@@ -6733,11 +6733,12 @@ Device and agent credentials both work; `who.kind` drives the close rules
 below.
 
 **Mission-named conversations.** A mission may carry a `name`: an
-optional short label, trimmed, at most 20 characters (`POST /missions` and
+optional short label, trimmed, at most 80 UTF-16 code units, as JavaScript
+counts a string's length (`POST /missions` and
 `PATCH /missions/:id`; `''` or `null` means none, and clears it on PATCH).
 Longer is refused, never clipped: 400 `{error:'bad_request',
-detail:'name_too_long'}` (a name saved under an older, longer cap is cut to
-20 with `…` only when a title is built from it); a non-string or one carrying a control character
+detail:'name_too_long'}`. The mission keeps the whole name; a conversation
+title built from it cuts it to 20 with `…` (below); a non-string or one carrying a control character
 is 400 `detail:'bad_name'`. Every mission row carries `name` (`null` when
 unset).
 
@@ -6746,7 +6747,7 @@ title (`{marker }[xx] {topic}`, as `convo_upsert` sends it) is stored as
 `auto_title`, with its session short and marker parsed beside it. While the
 conversation has a current mission and its title has a short, `title` is
 `{marker }[xx] {label}` — the label is the mission's `name`, else its
-title cut at a word boundary to at most 20 characters with `…` when cut (a stored name is cut the same way when it is over 20) —
+title, cut at a word boundary to at most 20 characters with `…` when cut —
 followed by ` · {role}` (a role over 12 characters, saved under an older cap, is cut to 12 with `…`) when the conversation set a role on that mission
 (`POST /missions/:id/join` with `role`), so conversations sharing one
 mission read apart (`[ab] Site redesign · hub`, `[cd] Site redesign · Track D`);
