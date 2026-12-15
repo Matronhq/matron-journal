@@ -199,7 +199,7 @@ mutating routes append a \`mission\` or \`milestone\` marker event you cannot
   items. With \`attach: false\` it creates a NEW, unassigned mission whose
   origin is that conversation but touches neither the conversation nor its
   items (no \`existing\` short-circuit). \`POST /missions/create\` is the
-  same route. \`name\` is an optional short label (at most 80 chars; longer
+  same route. \`name\` is an optional short label (at most 80 UTF-16 code units; longer
   is 400 \`name_too_long\`): while a session is on a mission its title
   reads \`[xx] <name>\` (the name or else the mission title, cut to 20), and the title
   your bridge sent stays on the row as \`auto_title\`.

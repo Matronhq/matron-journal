@@ -6733,7 +6733,8 @@ Device and agent credentials both work; `who.kind` drives the close rules
 below.
 
 **Mission-named conversations.** A mission may carry a `name`: an
-optional short label, trimmed, at most 80 characters (`POST /missions` and
+optional short label, trimmed, at most 80 UTF-16 code units, as JavaScript
+counts a string's length (`POST /missions` and
 `PATCH /missions/:id`; `''` or `null` means none, and clears it on PATCH).
 Longer is refused, never clipped: 400 `{error:'bad_request',
 detail:'name_too_long'}`. The mission keeps the whole name; a conversation
