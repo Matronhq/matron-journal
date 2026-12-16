@@ -43,7 +43,7 @@ import {
   contributeMilestone, contributeItem, contributeComment, contributeClose, contributeReopen, contributeStatus,
 } from './contribute.js'
 import {
-  toOwner, onRemoteContributorReply, contributedMilestoneMarker, afterContributedMilestone, afterContributedItem, afterContributedStatus,
+  toOwner, onRemoteContributorReply, crossPersonWake, contributedMilestoneMarker, afterContributedMilestone, afterContributedItem, afterContributedStatus,
 } from './contribute-http.js'
 
 export const WRITE_OP = 'mission.write'
@@ -360,7 +360,8 @@ export function makeContributeFederation({ db, hub = null, pushPipeline = null, 
       }
       const r = appendAndBroadcast(db, hub, { userId: g.user_id, convoId, sender, type: ITEM_EVENT_TYPE, payload })
       try { pushPipeline?.onAppend(g.user_id, toEventShape({ seq: r.seq, convo_id: convoId, ts: r.ts, sender, type: ITEM_EVENT_TYPE, payload }), null) } catch (err) { log.error?.('federation: push failed', err) }
-      wakeConvoAgent(ctx, g.user_id, convoId)
+      // At the pace a contributor on one journal is woken (crossPersonWake).
+      if (crossPersonWake(db, row.id, `to:${convoId}`)) wakeConvoAgent(ctx, g.user_id, convoId)
     } catch (err) {
       log.error?.('federation: telling the filing conversation failed (the reply stands)', err)
     }
