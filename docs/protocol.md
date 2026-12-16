@@ -681,7 +681,11 @@ the machine-checkable version of this page.
   grapheme kept; empty sieves to null = automatic); a non-string non-null
   value is 400 and leaves the pair pending. The minted device carries it
   from birth — so a box named `dev-b` can show as `b` on every client
-  without a follow-up tag call.
+  without a follow-up tag call. `agent_name` goes through the same sieve
+  as `POST /devices/:id/rename` (a name that sieves to nothing is 400, pair
+  left pending), and the same box name rule: a name the wake
+  command could take that another account's agent device already has is
+  409 `{error:'name_taken'}`, pair left pending.
 - `POST /pair/preview {pair_code}` (Bearer, client devices only) ->
   `{requester_ip, expires_in}` for a pending pair — the approval screen shows
   who is asking before the user approves. `requester_ip` is the IP that
@@ -691,7 +695,14 @@ the machine-checkable version of this page.
 - `POST /pair/claim {poll_token}` (unauthenticated) -> `{status:'pending'}`
   until approval, then exactly once `{status:'approved', token, device_id}`
   — the agent device row is minted at claim, not approve, so an unclaimed
-  pair leaves no DB residue. Second claim / unknown / expired: 404.
+  pair leaves no DB residue. Second claim / unknown / expired: 404. A pair
+  whose approving client device has since been revoked or signed out (one
+  device, or every client at a password reset, or every other client at a
+  password change or two-factor enable with `sign_out_others`) is also a
+  404 and mints nothing, as at `/link/poll`; those sign-outs drop such
+  pairs at once. A pair whose name another account's agent device took
+  between approve and claim is 409 `{error:'name_taken'}`; either way the
+  pair is spent.
 - `POST /link/start` (Bearer, client devices only) -> `{link_code, expires_in}`.
   Starts a device-link session for QR sign-in (TTL 120s). One active session
   per starter device: a new start replaces the previous one. Store cap 64

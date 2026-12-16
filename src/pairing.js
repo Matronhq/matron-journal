@@ -61,7 +61,8 @@ export function makePairStore({ ttlMs = 600000, maxPending = 64 } = {}) {
       }
       return null
     },
-    // `approvedBy`: the approving client device, for the security log.
+    // `approvedBy`: the approving client device. The pair completes only
+    // while that device is still signed in (checked at /pair/claim).
     approve(codeInput, { userId, agentName, tagChar = null, approvedBy = null }) {
       const now = Date.now()
       const code = normalizeCode(codeInput)
@@ -94,6 +95,17 @@ export function makePairStore({ ttlMs = 600000, maxPending = 64 } = {}) {
     dropApproved(userId) {
       let n = 0
       for (const [k, p] of pairs) if (p.approved && p.userId === userId) { pairs.delete(k); n += 1 }
+      return n
+    },
+    // Client devices signed out (one revoked, or every other client at a
+    // password change, a reset or turning two-factor on): the pairs they
+    // approved go with them. /pair/claim would refuse such a pair anyway
+    // (its approver is gone); dropping it ends the box's wait at once.
+    // → how many.
+    dropApprovedBy(deviceIds) {
+      const ids = new Set(deviceIds)
+      let n = 0
+      for (const [k, p] of pairs) if (p.approved && ids.has(p.approvedBy)) { pairs.delete(k); n += 1 }
       return n
     },
     size() { return pairs.size },
