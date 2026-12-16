@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -287,7 +288,7 @@ test('managed attachment reserves the approved ask and still needs a start recei
   const p = await setupPlan(f)
   const [, mission] = p.outcomes
   const coord = await makeWsClient(s.base, { token: f.coord.token, cursor: null })
-  const target = await makeWsClient(s.base, { token: f.owner.token, cursor: null })
+  const target = await makeWsClient(s.base, { token: f.owner.token, cursor: null, hello: { features: ['managed_launch_claim_v2'] } })
   t.after(() => { coord.close(); target.close() })
   await coord.waitFor((frame) => frame.op === 'hello_ok')
   await target.waitFor((frame) => frame.op === 'hello_ok')
@@ -673,11 +674,37 @@ test('a protected target uses the ordinary signed approval even when its launch 
   const rpc = await startFor(target, id)
   assert.equal(rpc.params.claim_token, undefined)
   assert.deepEqual(rpc.params.approval, approval)
+  const { agent, effort, mission_num, model } = rpc.params
+  assert.equal(item.subject.params_sha256, createHash('sha256').update(JSON.stringify({ agent, effort, mission_num, model })).digest('hex'))
   childOn(f, 'protected-child')
   assert.equal((await reserve(f, mission, id, 'protected-child')).status, 200)
   startReceipt(target, rpc, 'protected-child')
   assert.equal((await launchOutcome(coord, id)).outcome, 'started')
   assert.deepEqual((await approvalDetail(f, p)).launches, [])
+})
+
+test('a linked protected launch binds its room and mission before the user signs', async (t) => {
+  const keyed = await startWithKey(t)
+  const f = await fleet(t, keyed)
+  const { p, coord, target } = await launchFleet(t, { f })
+  const [mission] = p.outcomes
+  setDeviceProtected(f.s.db, f.owner.deviceId, true)
+  const scope = grantedScope(f, mission, { link: true, agent: null, model: '', effort: '' })
+  const { spawn_id: id } = await askLaunch(coord, scope, 'signed-link')
+  const { subject } = (await f.s.http('/consent/pending?convo_id=coordinator', { token: f.coord.token })).json.pending.find((ask) => ask.id === id)
+  const row = getSpawn(f.s.db, id)
+  const item = (await f.s.http(`/items/${row.item_id}`, { token: f.client })).json.item
+  assert.deepEqual(subject, item.subject)
+  const approval = await signConsent(f.s, { token: f.client, key: keyed.key, subject })
+  assert.equal((await approveManually(f, id, approval)).status, 200)
+  const rpc = await startFor(target, id)
+  const { room_id, mission_num } = rpc.params
+  assert.ok(room_id)
+  assert.equal(subject.params_sha256, createHash('sha256').update(JSON.stringify({ mission_num, room_id })).digest('hex'))
+  childOn(f, 'linked-child')
+  assert.equal((await reserve(f, mission, id, 'linked-child')).status, 200)
+  startReceipt(target, rpc, 'linked-child')
+  assert.equal((await launchOutcome(coord, id)).outcome, 'started')
 })
 
 test('reservation rechecks current protection and releases the refused launch to manual approval', async (t) => {
@@ -869,7 +896,7 @@ test('a Journal restart preserves the reserved automatic attempt without replayi
   assert.equal(attribution.error_code, 'orphaned')
 })
 
-test('linked requests, a user-only source, and a target without the claim capability stay manual', async (t) => {
+test('linked requests, user-only sources and token-only targets stay manual, but older targets need an upgrade', async (t) => {
   const f = await fleet(t)
   const { p, coord, target } = await launchFleet(t, { f })
   const intake = await f.intake({
@@ -904,11 +931,25 @@ test('linked requests, a user-only source, and a target without the claim capabi
 
   const legacy = await launchSocket(t, f.s, f.owner.token)
   const old = await askLaunch(coord, scopes[3], 'old-target')
-  assert.equal(old.spawn_state, 'awaiting_user')
-  await consentCard(f, old.spawn_id)
+  assert.equal(old.code, 'conflict')
+  assert.match(old.detail, /upgrade/i)
+  assert.equal(f.s.db.prepare('SELECT count(*) AS n FROM agent_spawn_requests WHERE managed_mission_id=?').get(intake.json.outcomes[1].id).n, 0)
+  assert.equal((await approveManually(f, linked.spawn_id)).json.detail, 'continuation_blocked')
+  assert.equal(getSpawn(f.s.db, linked.spawn_id).state, 'awaiting_user')
   assert.equal(rpcStarts(target).length, 0)
   assert.equal(rpcStarts(legacy).length, 0)
   assert.deepEqual((await approvalDetail(f, p)).launches, [])
+
+  const upgraded = await launchSocket(t, f.s, f.owner.token, { features: ['managed_launch_claim'] })
+  const retry = await askLaunch(coord, scopes[3], 'retry-after-upgrade')
+  assert.equal(retry.spawn_state, 'awaiting_user')
+  assert.equal((await approveManually(f, retry.spawn_id)).status, 200)
+  const rpc = await startFor(upgraded, retry.spawn_id)
+  assert.equal(rpc.params.claim_token, undefined)
+  childOn(f, 'manual-child')
+  assert.equal((await reserve(f, intake.json.outcomes[1], retry.spawn_id, 'manual-child')).status, 200)
+  startReceipt(upgraded, rpc, 'manual-child')
+  assert.equal((await launchOutcome(coord, retry.spawn_id)).outcome, 'started')
 })
 
 test('panic retires project launch grants across lock and clear', async (t) => {

@@ -23,7 +23,7 @@ import { storedApproval, approvalColumn, consentStepUp } from './consent-subject
 import { isPanicLocked } from './panic.js'
 import { getCoordinatorConvoId } from './coordinator.js'
 import { managedDispatchGate, markProjectContinuation } from './project-continuation.js'
-import { MANAGED_LAUNCH_CLAIM, matchingLaunchGrant, notifyProjectLaunchChange } from './project-launch-approval.js'
+import { MANAGED_LAUNCH_CLAIM, managedStartFeature, matchingLaunchGrant, notifyProjectLaunchChange } from './project-launch-approval.js'
 import { pinHintBeforeAppend, sendPinsFrame } from './pins.js'
 import { sendArchiveFrame } from './archive.js'
 import { deviceState } from './consent.js'
@@ -48,9 +48,9 @@ import { wakeIfOffline } from './wake.js'
 export function createSpawnRequest(db, { id, userId, fromDeviceId, fromConvoId, targetDeviceId, workdir, task, topic = '', model = '', effort = '', agent = null, link = false, missionNum = null, missionInherited = false, causes = null, managedMissionId = null, dispatchAttempt = null, now = Date.now() }) {
   db.prepare(`
     INSERT INTO agent_spawn_requests(id, user_id, from_device_id, from_convo_id, target_device_id,
-      workdir, task, topic, model, effort, agent, link, mission_num, mission_inherited, causes, managed_mission_id, dispatch_attempt, state, created_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'awaiting_user',?)
-  `).run(id, userId, fromDeviceId, fromConvoId, targetDeviceId, workdir, task, topic, model, effort, agent, link ? 1 : 0, missionNum, missionInherited && missionNum ? 1 : 0, causes ? JSON.stringify(causes) : null, managedMissionId, dispatchAttempt, now)
+      workdir, task, topic, model, effort, agent, link, mission_num, mission_inherited, causes, managed_mission_id, dispatch_attempt, room_id, state, created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'awaiting_user',?)
+  `).run(id, userId, fromDeviceId, fromConvoId, targetDeviceId, workdir, task, topic, model, effort, agent, link ? 1 : 0, missionNum, missionInherited && missionNum ? 1 : 0, causes ? JSON.stringify(causes) : null, managedMissionId, dispatchAttempt, managedMissionId && link ? randomUUID() : null, now)
   return { id }
 }
 
@@ -702,7 +702,8 @@ function settleManagedStart(db, row, roomId, childConvoId) {
 // comes up still fails with agent_unreachable from the broker; the orphan
 // sweep's TTL is derived to outlast wakeWaitMs + startTimeoutMs (ws.js).
 export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: roomIdOverride = null, answeredByDeviceId = null, wakeTarget = null, wakeWaitMs = 0, pushPipeline = null }, row) {
-  const roomId = row.link ? (roomIdOverride || randomUUID()) : null
+  // Linked managed requests bind the room in the user's signed consent.
+  const roomId = row.link ? (row.room_id || roomIdOverride || randomUUID()) : null
   // Exactly-once guard: markFailed is state-scoped (WHERE state='approved'),
   // so its changes-count tells us whether THIS call is the one resolving the
   // row out of 'approved'. A false here means someone else already did
@@ -841,6 +842,9 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     if (current?.state !== 'approved' || current.claim_token !== row.claim_token) return 'failed'
     if (row.claim_token && !validProjectClaim(db, row)) return fail('project_approval_changed')
     if (!managedSpawnCanStart(db, row)) return fail('continuation_blocked')
+    const requiredFeature = row.claim_token ? MANAGED_LAUNCH_CLAIM
+      : row.managed_mission_id ? managedStartFeature(db, hub, row.user_id, row.target_device_id) : null
+    if (row.managed_mission_id && !requiredFeature) return fail('agent_unreachable')
     const r = await withStartSent(db, row, () => broker.issue(hub, row.user_id, row.target_device_id, row.managed_mission_id ? 'start_managed' : 'start',
       {
         // spawn_id: the child's bridge names it on the opening turn's cause,
@@ -860,7 +864,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
         ...storedApproval(row.approval),
         ...(row.claim_token ? { claim_token: row.claim_token } : {}),
       },
-      { timeoutMs: startTimeoutMs, ...(row.claim_token && { requiredFeature: MANAGED_LAUNCH_CLAIM }) }))
+      { timeoutMs: startTimeoutMs, ...(requiredFeature && { requiredFeature }) }))
     // Bridge-returned convo_id, capped the same as every other externally-
     // supplied convo id (CONVO_ID_MAX_CHARS) — an oversized or non-string
     // reply is a bad reply, same 'bad_start_reply' the missing-field case

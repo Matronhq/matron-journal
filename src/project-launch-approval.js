@@ -11,6 +11,15 @@ import { privateOwnedConvo, privateProject } from './privacy.js'
 
 const MAX_ENTRIES = 96
 export const MANAGED_LAUNCH_CLAIM = 'managed_launch_claim_v2'
+
+// Both claim versions implement start_managed and reserve before opening
+// a turn. Only v2 enforces the runtime choices required for a grant.
+export function managedStartFeature(db, hub, userId, deviceId) {
+  const target = hub.rpcTarget(userId, deviceId)
+  const features = target ? target.features : deviceFeatures(db, deviceId)
+  return features?.find((name) => name === MANAGED_LAUNCH_CLAIM || name === 'managed_launch_claim')
+}
+
 export const launchError = (status, error) => { throw Object.assign(new Error(error), { continuationStatus: status }) }
 const positive = (v) => Number.isSafeInteger(v) && v > 0
 export const projectLaunchVersion = (db, id) => db.prepare('SELECT version FROM project_launch_versions WHERE project_id=?').get(id)?.version ?? 0

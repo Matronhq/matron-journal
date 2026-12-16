@@ -47,7 +47,7 @@ import { emitMarker } from './items-http.js'
 import { withdrawForQueuedCancel } from './withdrawn-comments.js'
 import { getMission } from './missions.js'
 import { managedDispatchGate } from './project-continuation.js'
-import { managedLaunchScope } from './project-launch-approval.js'
+import { managedLaunchScope, managedStartFeature } from './project-launch-approval.js'
 import { boxCapacityImproved, expediteCapacityWait, noteContinuationReconnect, noteManagedWorkerTransition } from './project-continuation-wake.js'
 import { convoStatus, sanitizeConvoStatus, upsertConvoStatus } from './convo-status.js'
 import { recordBoxUsage, recordSessionUsage } from './usage-history.js'
@@ -1658,6 +1658,9 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               break
             }
             if (!gate.ok) return fail('conflict', 'continuation_blocked')
+            if (!managedStartFeature(db, hub, conn.userId, msg.target_device_id)) {
+              return fail('conflict', 'Upgrade the target Bridge or select another box before launching this mission.')
+            }
             managedMission = mission
           }
           if (mission.state !== 'open') return fail('mission_closed', `mission #${msg.mission_num} is closed`)

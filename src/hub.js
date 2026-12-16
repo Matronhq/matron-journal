@@ -57,7 +57,16 @@ export function makeHub({ coalesceMs = 200 } = {}) {
   // release so a settled wait never fires twice.
   const deviceWaiters = new Set() // { userId, deviceId, release }
   let closed = false
+  function rpcTarget(userId, deviceId) {
+    let newest = null
+    for (const c of byUser.get(userId) || []) {
+      if (c.deviceId !== deviceId || c.ws.readyState !== 1) continue
+      if (!newest || c._regSeq > newest._regSeq) newest = c
+    }
+    return newest
+  }
   return {
+    rpcTarget,
     register(conn) {
       if (!byUser.has(conn.userId)) byUser.set(conn.userId, new Set())
       byUser.get(conn.userId).add(conn)
@@ -232,11 +241,7 @@ export function makeHub({ coalesceMs = 200 } = {}) {
     // coalescer (latest-wins would drop them). Returns whether a socket
     // took the frame, so the caller can answer `agent_unreachable`.
     sendRpcRequest(userId, deviceId, frame, requiredFeature = null) {
-      let newest = null
-      for (const c of byUser.get(userId) || []) {
-        if (c.deviceId !== deviceId || c.ws.readyState !== 1) continue
-        if (!newest || c._regSeq > newest._regSeq) newest = c
-      }
+      const newest = rpcTarget(userId, deviceId)
       if (!newest || (requiredFeature && !newest.features?.includes(requiredFeature))) return false
       newest.ws.send(JSON.stringify(frame))
       return true

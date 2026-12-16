@@ -7264,11 +7264,13 @@ The Bridge sends `project_spawn_request` with the usual spawn fields and
 `dispatch_attempt: 1`. The response adds `spawn_state` and sets
 `replayed: true` for the same existing ask. An exact matching grant can
 approve a ready detached request, including an already parked request.
-Linked requests, locked boxes, user-only or protected boxes at either end,
-and targets that did not advertise `managed_launch_claim_v2` use the ordinary
-user card. The versioned feature requires the target to refuse incompatible
-explicit runtime options. Older targets that only advertised claim tokens
-stay on the manual path. The request, consent card and tracker mirror commit together.
+Linked requests, locked boxes and user-only or protected boxes at either end
+use the ordinary user card. The target must advertise `managed_launch_claim_v2`
+for a grant. This requires it to refuse incompatible explicit runtime options.
+Targets advertising only `managed_launch_claim` support reservation with
+manual approval. With neither feature the Journal requests a Bridge upgrade
+or another target before recording an attempt or asking the user.
+The request, consent card and tracker mirror commit together.
 For a new grant claim, the Journal saves the card without prompting and
 publishes it if the claim returns to manual approval. The existing card
 remains the only card if it was already published. A fallback records the
@@ -7277,6 +7279,11 @@ newly published card. If the card already exists, the reopened item's
 client-only marker includes `spawn_manual_fallback: {request_id, reason, runtime}`.
 Clients apply that marker to the original card, replacing its runtime
 preview. An empty `runtime` clears the preview.
+
+For signed managed consent, the subject adds `params_sha256`, the lowercase
+hex SHA-256 of compact UTF-8 JSON. Encode the supplied start options in
+the order `agent`, `effort`, `mission_num`, `model`, `room_id`. Omit absent, null
+and empty values. The Journal allocates the linked room ID before signing.
 
 The Journal calls `start_managed` after approval. Before opening the worker
 turn, the target Bridge calls `POST /missions/:id/join-spawn` with
@@ -7299,8 +7306,8 @@ mission, a replaced Coordinator, or an assigned worker settles the original
 attempt. An invalid runtime or directory, lost start response, or unconfirmed
 reservation also settles with a diagnostic and no new approval prompt.
 
-Roll out Journal, then Bridge, then Web. Without the target capability,
-managed starts use the existing manual flow. Older Journals omit the
+Roll out Journal, then Bridge, then Web. Upgrade target Bridges before
+dispatching managed missions. Older Journals omit the
 project approval payload and refuse the proposal operation. The Web hides
 its launch approval controls when that payload is absent.
 

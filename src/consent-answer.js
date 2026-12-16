@@ -18,6 +18,7 @@ import { recordConsentDecision, CONSENT_DECISION_EVENT_TYPE } from './consent.js
 import { consentApproval, chatAskRow, approvalColumn } from './consent-subject.js'
 import { ApprovalRefused } from './approval-keys.js'
 import { securityLogOf, boxTarget } from './security-log.js'
+import { managedStartFeature } from './project-launch-approval.js'
 import { lockedApprovalRefusal } from './panic.js'
 import { integrationAskRefusal } from './cause-hops.js'
 
@@ -203,7 +204,9 @@ export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, sp
       if (now.managed_mission_id && decidedBy?.kind !== 'user') {
         return { status: 403, body: { error: 'forbidden', detail: 'managed_spawn_requires_user' } }
       }
-      if (!managedSpawnCanStart(db, now)) return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
+      if (!managedSpawnCanStart(db, now) || (now.managed_mission_id && !managedStartFeature(db, hub, userId, now.target_device_id))) {
+        return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
+      }
       return consentApproval({ db, journalHost }, userId, decidedBy, 'spawn', now, approval)
     },
     (signed) => {
