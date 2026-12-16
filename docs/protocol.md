@@ -6589,7 +6589,9 @@ approved automatically. Spawns and chat invites share one hourly ceiling.
 The ask's causes must resolve through the existing own-ask rules to a verified
 non-routine root: the user's words or an item comment/tap. Missing, unverified
 and routine causes retain the normal approval flow; routine envelopes,
-verification and routine caps are not waived.
+verification and routine caps are not waived. Managed worker launches use
+project approval and their own launch history. They do not consume this
+setting's Coordinator approval limits.
 
 This opt-in loosens the daily approval policy: automatic approvals bypass the
 rolling daily cap and instead have a ceiling of 60 per user per rolling hour
@@ -7151,6 +7153,172 @@ plus the rollup fields on every route that returns one. `idem_key` and
 
 There is no project marker: the apps refresh `GET /projects` on any
 `mission` marker and while the Projects tab is open.
+
+**Project continuation.** `POST /projects/intakes` lets the current Coordinator file every known outcome
+before assigning work. The calling agent device owns `convo_id`, and
+`source_seq` points to the user's verified input in that conversation. The
+Journal writes the project, unassigned missions, task checks, and prerequisites
+in one transaction. A 201 response includes `project: {id, num}` and
+`outcomes: [{key, id, num, checks: [{key, id, num}]}]`. A replay of the same
+normalized plan returns the same IDs with 200 and `duplicate: true`. Changing
+the plan for that input gives `409 intake_conflict`. A request may name an
+existing open project by number. An unknown or inaccessible project is 404.
+
+```json
+{
+  "convo_id": "coordinator",
+  "source_seq": 12,
+  "project": { "title": "Release a feature" },
+  "outcomes": [
+    { "key": "implementation", "title": "Prepare a pull request",
+      "checks": [{ "key": "verified", "title": "Verify the change" }] },
+    { "key": "guide", "title": "Update the guide" },
+    { "key": "follow-up", "title": "Ship the follow-up", "depends_on": [
+      { "outcome": "implementation", "gate": "task_done", "check": "verified" },
+      { "outcome": "implementation", "gate": "pr_merged" }
+    ] }
+  ]
+}
+```
+
+Outcome and check keys are lowercase slugs up to 40 characters. An intake
+allows 1–24 outcomes, up to 24 checks and 24 prerequisites per outcome, and
+up to 96 checks and 96 prerequisites in total. Prerequisites refer to exact
+keys within the intake. Invalid keys, missing references, duplicate edges,
+and cycles fail before any writes. `task_done` needs the named task closed
+with `resolution: 'done'`. A cancelled, moved, reopened, or missing task
+does not satisfy the gate. Managed missions and prerequisite tasks cannot
+move individually. An allowed whole-project merge preserves the gates.
+
+`GET /projects/:id` adds `continuation: {generation, ack_generation, missions}`
+for visible managed work. Each continuation mission has `id`, `num`, `state`,
+and `blockers`. Its state is `ready`, `blocked`, `assigned`, `awaiting_user`,
+`launching`, `stopped`, or `closed`. It can include a `reason`, `attempt`,
+`spawn_id`, `worker_convo_id`, `worker_state`, `unattached_convo_id`,
+`merge_required`, or `merge`. An open question
+awaiting the user blocks dispatch of its own mission. Idle or reaped workers
+with an active mission link remain assigned. Ordinary projects keep their
+existing detail response.
+
+`POST /projects/:id/continuation` uses one of these operations.
+
+| `op` | Caller | Body fields and result |
+|---|---|---|
+| `bind_pr` | Current Coordinator | `{convo_id, mission, pr, head, base, merge_owner_convo_id}`. `mission` is the upstream mission number. `pr` is a canonical GitHub pull request URL, `head` its commit, and `base` its branch. The response includes `approval_item: {id, num}`. Repeating the active binding returns the original item. A changed scope or owner retires the previous approval. Returning to a retired scope needs a new tap. |
+| `record_merge` | Designated merge owner's conversation and device | `{convo_id, mission, pr, head, base, state: 'MERGED', merged_at, merge_commit}`. The owner checks GitHub and supplies its UTC merge timestamp and commit. Exact replay returns `duplicate: true`. Wrong scope, missing approval, or conflicting evidence is refused. |
+| `propose_launches` | Current Coordinator | `{convo_id, launches: [{mission, target_device_id, workdir, task, topic?, agent?, model?, effort?, link?}]}`. Saves or updates the exact proposal for each mission and device. The mission number must belong to this managed project. Proposals can be written before prerequisites are ready. Returns `{proposals}`. |
+| `ack` | Current Coordinator | `{convo_id, generation, capacity_wait?}`. Returns `{generation, ack_generation, waiting_capacity}`. The Journal acknowledges the current generation after ready work has a persisted dispatch or blocker. A stale ACK leaves newer work pending. `capacity_wait: true` defers retry and leaves the generation pending. |
+
+The user approves only the bound operation and PR/head/base by tapping
+`Approve merge` on its tracker question. Use normal item tap signing when
+the account has approval keys. A typed reply, draft, closed-unmerged PR,
+other head, or mission closure cannot satisfy `pr_merged`. A merge approval
+cannot grant spawn or unrelated consent. A merge time with fractions must be
+at or after the exact tap. GitHub observations in whole seconds can establish
+the same second as the tap, where the subsecond order is unavailable.
+
+The Coordinator reads `GET /projects/continuation?convo_id=…` for pending
+visible projects as `{projects: [{id, num, generation}]}`. Project wakes are
+journal-originated scheduling alerts. They grant no consent and leave the
+generation pending until reconciliation is acknowledged.
+
+**Project launch approval.** With its own `convo_id` query parameter, the
+current Coordinator can read `launch_proposals` in project detail. Each
+proposal identifies the exact mission and target device and carries its
+revision, literal worker prompt, directory, and requested runtime options.
+A client reading a managed project gets `launch_approval` with `version`,
+`proposals`, the current `grant` or null, and project launch history. Grant
+detail and launch attribution are client-only. When projects merge, launch
+history follows the surviving project and the original grant stays bound to
+its own project. Failed starts and released claims may carry an `error_code`
+in history.
+
+A proposal, grant, claim, or material project edit can send clients
+`{kind: 'control', op: 'project_launch_approval_changed', project_id}` for
+the affected project. The frame carries no grant details. Clients fetch the
+current project detail over HTTP and refresh on reconnect.
+
+A client selects exact entries and posts to
+`/projects/:exact-project-id/launch-approval`:
+
+- `{op: 'create', version, idempotency_key, entries: [{mission_id, target_device_id, revision}]}`
+  replaces the grant with the selected snapshot.
+- `{op: 'revoke', version, grant_id}` retires that grant.
+
+Both return `{ok, grant_id, version}`. A stale version or selection is
+`409 launch_approval_changed`. An exact create retry returns the original
+grant ID with `duplicate: true`, including after retirement. Reusing the key
+for different inputs returns `409 idempotency_conflict`. A new grant on a
+closed or unmanaged project returns `409 project_closed` or
+`409 project_not_managed`. The same client can retry a revoke with the same
+grant ID and version while the launch approval version still matches the
+result of that revoke. It returns
+`duplicate: true` without changing the version or notifying clients. The client
+should reload project detail. Project and mission brief changes, planned check
+or dependency changes, project moves and merges, and proposal changes advance
+the affected revisions. Editing a scope back still requires new approval.
+Progress updates and unrelated new missions leave existing entries valid.
+Panic retires active grants. A launch grant gives no merge authority.
+
+The Bridge sends `project_spawn_request` with the usual spawn fields and
+`dispatch_attempt: 1`. The response adds `spawn_state` and sets
+`replayed: true` for the same existing ask. An exact matching grant can
+approve a ready detached request, including an already parked request.
+Linked requests, locked boxes and user-only or protected boxes at either end
+use the ordinary user card. The target must advertise `managed_launch_claim_v2`
+for a grant. This requires it to refuse incompatible explicit runtime options.
+Targets advertising only `managed_launch_claim` support reservation with
+manual approval. With neither feature the Journal requests a Bridge upgrade
+or another target before recording an attempt or asking the user.
+If a target goes offline before a manual approval, the Journal requests a
+wake when possible and returns `409 continuation_blocked`. The user can retry
+the same card when a compatible Bridge reconnects.
+
+The request, consent card and tracker mirror commit together.
+For a new grant claim, the Journal saves the card without prompting and
+publishes it if the claim returns to manual approval. The existing card
+remains the only card if it was already published. A fallback records the
+reason in the tracker mirror and can include `manual_approval_reason` on a
+newly published card. If the card already exists, the reopened item's
+client-only marker includes `spawn_manual_fallback: {request_id, reason, runtime}`.
+Clients apply that marker to the original card, replacing its runtime
+preview. An empty `runtime` clears the preview.
+
+For signed managed consent, the subject adds `params_sha256`, the lowercase
+hex SHA-256 of compact UTF-8 JSON. Encode the supplied start options in
+the order `agent`, `effort`, `mission_num`, `model`, `room_id`. Omit absent, null
+and empty values. The Journal allocates the linked room ID before signing.
+
+The Journal calls `start_managed` after approval. Before opening the worker
+turn, the target Bridge calls `POST /missions/:id/join-spawn` with
+`{convo_id, spawn_id}`. For a project grant the Journal additionally sends an
+opaque `claim_token` in `start_managed`. The Bridge must include the same
+token in `join-spawn` and in the successful start reply. The Journal
+rechecks the exact scope, current Coordinator, privacy, locks, readiness
+and assignment at reservation. Retirement before reservation returns the
+same ask to manual approval, and the old token cannot reserve or settle
+that ask. A reservation that wins stays attached to its original claim.
+Only its matching start reply confirms launch. If the reply is lost, the
+project keeps the unconfirmed worker reference when visible and never
+automatically creates another attempt. The Bridge discards a provisional
+worker if reservation is refused, before it opens the task turn. A target
+that would drop a named model or effort returns `grant_runtime_mismatch`
+before creating a worker, and the unreserved request can wait for manual
+approval. A definite reservation refusal can also return to manual approval
+if the mission and Coordinator still allow that request. A closed project or
+mission, a replaced Coordinator, or an assigned worker settles the original
+attempt. An invalid runtime or directory, lost start response, or unconfirmed
+reservation also settles with a diagnostic and no new approval prompt.
+
+After a grant fails before reservation with `bad_workdir`, `bad_agent`,
+`bad_model` or `bad_effort`, a user may explicitly join an existing session
+to the mission once its other gates allow it. The failed attempt stays
+recorded. Unconfirmed launches still block replacement.
+
+Roll out Journal, then Bridge, then Web. Upgrade target Bridges before
+dispatching managed missions. Older Journals omit the
+project approval payload and refuse the proposal operation. The Web hides
+its launch approval controls when that payload is absent.
 
 **Timeline.** `src/timeline-http.js` (reads) and `src/week-stories.js`
 (the Coordinator's write), with one project's page and history in

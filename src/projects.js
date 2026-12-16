@@ -5,6 +5,7 @@
 import { nextNum, newId } from './items.js'
 import { listMissions, milestoneRow, ORIGIN_SIEVE, STATUS_FIELDS, statusPrivateSql } from './missions.js'
 import { cardFields, feedFirstPages } from './projects-feed.js'
+import { projectContinuationDetail, moveProjectContinuation } from './project-continuation.js'
 import { readerOf, shapeItems } from './integration-text.js'
 
 export const MERGE_HOPS_MAX = 16
@@ -165,6 +166,7 @@ export function mergeProject(db, { userId, projectId, intoId, by, excludePrivate
     // updated_at moves too, so an incremental reader sees the new pointer.
     db.prepare('UPDATE projects SET merged_into=?, updated_at=? WHERE merged_into=? AND user_id=?').run(dst.id, ts, src.id, userId)
     db.prepare('UPDATE projects SET updated_at=? WHERE id=?').run(ts, dst.id)
+    moveProjectContinuation(db, userId, src.id, dst.id)
     return {
       project: getProject(db, userId, dst.id, { excludePrivateOwned }),
       merged: getProject(db, userId, src.id, { excludePrivateOwned }),
@@ -225,6 +227,7 @@ export function listProjects(db, userId, { state = null, excludePrivateOwned = f
 // one, an agent without the framing feature (fail closed).
 export function projectDetail(db, userId, project, { excludePrivateOwned = false, reader = readerOf(db, null) } = {}) {
   const missions = listMissions(db, userId, { projectId: project.id, excludePrivateOwned, reader })
+  const continuation = projectContinuationDetail(db, userId, project.id, missions, { excludePrivateOwned })
   const convoSieve = excludePrivateOwned ? 'AND NOT EXISTS (SELECT 1 FROM private_devices pd WHERE pd.id = c.agent_device_id)' : ''
   const originSieve = excludePrivateOwned ? `AND ${ORIGIN_SIEVE}` : ''
   const needsYou = db.prepare(`SELECT i.id, i.num, i.kind, i.state, i.awaiting, i.title, i.origin_convo_id, i.updated_at,
@@ -246,6 +249,7 @@ export function projectDetail(db, userId, project, { excludePrivateOwned = false
   return {
     project: withRollup(project, rollupsByProject(missions).get(project.id)),
     missions,
+    ...(continuation && { continuation }),
     needs_you: shapeItems(reader, needsYou),
     recent_milestones: recent,
     sessions_by_box: Object.fromEntries(boxes.map((b) => [b.box, b.n])),

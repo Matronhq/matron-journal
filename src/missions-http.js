@@ -18,6 +18,7 @@ import { notifyGrantees } from './sharing-events.js'
 import { listReplicaMissions, getReplicaMission, replicaMissionDetail } from './federation-replica.js'
 import { getProject } from './projects.js'
 import { handoverInFlight } from './handover.js'
+import { prepareManagedSpawn } from './spawns.js'
 import { hasActiveLink } from './mission-links.js'
 import { checkRole } from './convo-title.js'
 import { MISSION_EVENT_TYPE, MILESTONE_EVENT_TYPE, missionMarkerPayload, milestoneMarkerPayload } from './missions-marker.js'
@@ -257,7 +258,10 @@ async function handlePatch(ctx, req, res, who, mission) {
       userId: who.userId, missionId: mission.id, fields, statusWriter, excludePrivateOwned,
       onRetitled: (rows) => { retitled = rows },
     })
-  } catch (err) { if (err.message === 'closed') return conflict(res, { blocked_by: 'closed' }); throw err }
+  } catch (err) {
+    if (err.message === 'closed' || err.message === 'continuation_managed') return conflict(res, { blocked_by: err.message })
+    throw err
+  }
   if (!updated) return notFound(res)
   emitMissionMarker(ctx, who, {
     mission: updated, action: 'updated', convoId: updated.origin_convo_id,
@@ -269,23 +273,29 @@ async function handlePatch(ctx, req, res, who, mission) {
   return true
 }
 
-async function handleJoin(ctx, req, res, who, mission) {
+async function handleJoin(ctx, req, res, who, mission, managed = false) {
   const { db } = ctx
   const body = await readBody(req)
   if (!writableConvo(db, who, body.convo_id)) return notFound(res)
+  if (managed && (who.kind !== 'agent' || typeof body.spawn_id !== 'string' || !body.spawn_id || body.spawn_id.length > 128)) return badRequest(res)
+  if (managed && body.claim_token !== undefined && (typeof body.claim_token !== 'string' || !body.claim_token || body.claim_token.length > 128)) return badRequest(res)
   // Optional: the conversation's role on this mission (convo-title.js).
   // Absent leaves it alone; '' or null clears it.
   let role
-  if ('role' in body) {
+  if (!managed && 'role' in body) {
     const checked = checkRole(body.role)
     if (checked.detail) { json(res, 400, { error: 'bad_request', detail: checked.detail }); return true }
     role = checked.role
   }
   let out
   try {
-    out = joinMission(db, { userId: who.userId, missionId: mission.id, convoId: body.convo_id, excludePrivateOwned: filteredAgent(db, who), role })
+    const args = { userId: who.userId, missionId: mission.id, convoId: body.convo_id, excludePrivateOwned: filteredAgent(db, who) }
+    out = managed
+      ? prepareManagedSpawn(db, { ...args, deviceId: who.deviceId, spawnId: body.spawn_id, claimToken: body.claim_token })
+      : joinMission(db, { ...args, role, userJoin: who.kind === 'client' })
   } catch (err) {
     if (err.message === 'closed') return conflict(res, { blocked_by: 'closed' })
+    if (err.message === 'continuation_blocked') return conflict(res, { blocked_by: 'continuation_blocked' })
     if (err.message === 'too_many_convos') return badRequest(res)
     // TOCTOU: the mission/convo were confirmed a moment ago (visibleMission,
     // writableConvo) but either can vanish before this write.
@@ -561,7 +571,7 @@ export async function handleMissionsRoute(ctx, req, res, url, who) {
     return false
   }
   // Nested sub segment on purpose (see items-http.js): /missions/:id/junk must not match.
-  const m = path.match(/^\/missions\/([^/]+)(?:\/(join|leave|close))?$/)
+  const m = path.match(/^\/missions\/([^/]+)(?:\/(join|join-spawn|leave|close))?$/)
   if (!m) return false
   let idOrNum
   try { idOrNum = decodeURIComponent(m[1]) } catch { return badRequest(res) }
@@ -616,7 +626,7 @@ export async function handleMissionsRoute(ctx, req, res, url, who) {
     return false
   }
   if (req.method !== 'POST') return false
-  if (sub === 'join') return handleJoin(ctx, req, res, who, mission)
+  if (sub === 'join' || sub === 'join-spawn') return handleJoin(ctx, req, res, who, mission, sub === 'join-spawn')
   if (sub === 'leave') return handleLeave(ctx, req, res, who, mission)
   return handleClose(ctx, req, res, who, mission)
 }

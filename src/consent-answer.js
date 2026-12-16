@@ -11,13 +11,14 @@
 import { answerParkedInvite, getParticipant } from './participants.js'
 import { closeChatConsentItem, closeSpawnConsentItem, CONSENT_ACTIONS } from './consent-items.js'
 import { deliverPendingInvites } from './invite-delivery.js'
-import { getSpawn, denySpawn, claimApprove, approveSpawn, emitSpawnOutcome } from './spawns.js'
+import { getSpawn, denySpawn, claimApprove, approveSpawn, emitSpawnOutcome, managedSpawnCanStart } from './spawns.js'
 import { wakeIfOffline } from './wake.js'
 import { appendAndBroadcast } from './journal.js'
 import { recordConsentDecision, CONSENT_DECISION_EVENT_TYPE } from './consent.js'
 import { consentApproval, chatAskRow, approvalColumn } from './consent-subject.js'
 import { ApprovalRefused } from './approval-keys.js'
 import { securityLogOf, boxTarget } from './security-log.js'
+import { managedStartFeature } from './project-launch-approval.js'
 import { lockedApprovalRefusal } from './panic.js'
 import { integrationAskRefusal } from './cause-hops.js'
 
@@ -200,6 +201,16 @@ export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, sp
         const r = integrationAskRefusal(db, { userId, causes: now.causes, createdAt: now.created_at, convoId: now.from_convo_id, askerDeviceId: now.from_device_id })
         if (r) return r
       }
+      if (now.managed_mission_id && decidedBy?.kind !== 'user') {
+        return { status: 403, body: { error: 'forbidden', detail: 'managed_spawn_requires_user' } }
+      }
+      if (!managedSpawnCanStart(db, now)) return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
+      // A sleeping box can return on an older Bridge. Leave the card and
+      // signature unspent until the live target can reserve the worker.
+      if (now.managed_mission_id && !managedStartFeature(hub.rpcTarget(userId, now.target_device_id)?.features)) {
+        wakeIfOffline({ db, hub, waker }, userId, now.target_device_id)
+        return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
+      }
       return consentApproval({ db, journalHost }, userId, decidedBy, 'spawn', now, approval)
     },
     (signed) => {
@@ -271,5 +282,13 @@ const staleTap = (state) => ({ status: 409, body: { error: 'conflict', reason: '
 // The answer lost a race (another device, the card or the Coordinator got
 // there first): the same 409, saying how the ask ended.
 function withStaleMessage(r, stateNow) {
-  return r.status === 409 ? staleTap(stateNow()) : r
+  if (r.status !== 409) return r
+  if (r.body?.detail === 'continuation_blocked') return {
+    status: r.status,
+    body: {
+      ...r.body, reason: 'continuation_blocked',
+      message: 'This launch cannot start right now. Review the project before trying again.',
+    },
+  }
+  return staleTap(stateNow())
 }

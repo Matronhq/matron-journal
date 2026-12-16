@@ -80,7 +80,19 @@ export function consentTargets(db, kind, row) {
 // rule) names them all, comma-separated, in device id order.
 export function consentAskSubject(db, userId, kind, row) {
   const boxes = consentTargets(db, kind, row).map((d) => deviceName(db, userId, d)).join(', ')
-  if (kind === 'spawn') return consentSubject('spawn', { id: row.id, box: boxes, workdir: row.workdir, task: row.task })
+  if (kind === 'spawn') {
+    const subject = consentSubject('spawn', { id: row.id, box: boxes, workdir: row.workdir, task: row.task })
+    if (row.managed_mission_id) {
+      // Match the Bridge's startParamsCanonical. A managed start cannot
+      // drop unsigned options, including the mission it must reserve.
+      const params = {}
+      for (const key of ['agent', 'effort', 'mission_num', 'model', 'room_id']) {
+        if (row[key]) params[key] = row[key]
+      }
+      subject.params_sha256 = sha256Hex(JSON.stringify(params))
+    }
+    return subject
+  }
   if (kind === 'chat') return consentSubject('chat', { room_id: row.convo_id, device_id: row.agent_device_id, box: boxes, message: row.justification })
   return consentSubject('transfer', { id: row.id, box: boxes, sha256: row.sha256, size: row.size })
 }

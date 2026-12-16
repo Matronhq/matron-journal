@@ -639,6 +639,7 @@ async function handlePatch(ctx, req, res, who, item) {
   } catch (err) {
     if (err instanceof ApprovalRefused) { json(res, err.refusal.status, err.refusal.body); return true }
     if (err?.message === 'invalid_actions') return badFields(res, { error: 'invalid_actions' })
+    if (err?.message === 'continuation_item_locked') return conflict(res, { blocked_by: 'continuation_item_locked' })
     throw err
   }
   // Every mutating route appends a marker, this one included: a retitle or a
@@ -963,6 +964,7 @@ async function handleItemSubRoute(ctx, req, res, who, item, sub, subId) {
       })()
     } catch (err) {
       if (err instanceof ApprovalRefused) { json(res, err.refusal.status, err.refusal.body); return true }
+      if (err?.message === 'continuation_item_locked' || err?.message === 'continuation_step_up_required') return conflict(res, { blocked_by: err.message })
       if (answerKnownError(res, err)) return true
       throw err
     }

@@ -504,6 +504,9 @@ function scanHop(db, userId, key, depth, st) {
   if (st.seen.has(key)) return false
   st.seen.add(key)
   if (spend(st)) return unknown(db, st)
+  // A relay's saved origins can reach a spawn via its hop record. Check
+  // the request too, where legacy managed lineage is distinguishable.
+  if (key.startsWith('spawn:') && scanSpawn(db, userId, key.slice('spawn:'.length), depth, st)) return true
   const row = getHop(db, userId, key)
   if (!row) return false
   if (row.integration === 1) return true
@@ -516,13 +519,18 @@ function scanHop(db, userId, key, depth, st) {
 }
 
 function scanSpawn(db, userId, id, depth, st) {
-  const key = spawnHopKey(id)
+  // A spawn's request and its recorded hop are distinct rows.
+  const key = `spawn-request:${id}`
   if (st.seen.has(key)) return false
   st.seen.add(key)
   if (spend(st)) return unknown(db, st)
   const row = getSpawn(db, id)
   if (!row || row.user_id !== userId) return false
-  return scanUnder(db, userId, row.from_convo_id, parseCauses(row.causes), depth + 1, st)
+  const causes = parseCauses(row.causes)
+  // Older managed requests stored only a bare alert, discarding the turn's
+  // lineage. Keep descendant consent with the user when it is unknown.
+  if (row.managed_mission_id && (!causes || (causes.length === 1 && causes[0].kind === 'alert' && !causes[0].ref))) return true
+  return scanUnder(db, userId, row.from_convo_id, causes, depth + 1, st)
 }
 
 // scanLineage of causes that belong to another conversation's turn (a hop's

@@ -9,6 +9,7 @@ import { backfillDefaultProjects } from './default-project.js'
 import { installSearchDocs } from './search-docs.js'
 import { FOR_YOU_TYPES_SQL } from './sync-scope.js'
 import { backfillLineageFlags } from './cause-hops.js'
+import { installProjectLaunchSchema } from './project-launch-schema.js'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users(
@@ -469,6 +470,58 @@ CREATE TABLE IF NOT EXISTS projects(
   UNIQUE(user_id, idem_key)
 );
 CREATE INDEX IF NOT EXISTS idx_projects_user_state ON projects(user_id, state);
+-- Opt-in project continuation. The generation stays pending until the
+-- Coordinator acknowledges reconciliation, even if delivery was accepted.
+CREATE TABLE IF NOT EXISTS project_continuation(
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  generation INTEGER NOT NULL DEFAULT 0,
+  ack_generation INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL DEFAULT 0,
+  waiting_capacity INTEGER NOT NULL DEFAULT 0 CHECK(waiting_capacity IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS idx_continuation_due ON project_continuation(next_attempt_at) WHERE generation > ack_generation;
+-- Visibility and Coordinator changes invalidate the old reconciliation
+-- scope. Re-evaluate only their account's managed projects.
+CREATE TRIGGER IF NOT EXISTS continuation_privacy_changed AFTER UPDATE OF private ON devices
+  WHEN OLD.private <> NEW.private
+BEGIN
+  UPDATE project_continuation SET generation=generation+1, next_attempt_at=0, waiting_capacity=0
+    WHERE user_id=NEW.user_id;
+END;
+CREATE TABLE IF NOT EXISTS project_intakes(
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  source_convo_id TEXT NOT NULL,
+  source_seq INTEGER NOT NULL,
+  plan_hash TEXT NOT NULL,
+  result TEXT NOT NULL,
+  PRIMARY KEY(user_id, source_convo_id, source_seq)
+);
+CREATE TABLE IF NOT EXISTS mission_continuation(
+  mission_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS mission_prerequisites(
+  mission_id TEXT NOT NULL REFERENCES mission_continuation(mission_id) ON DELETE CASCADE,
+  prerequisite_mission_id TEXT NOT NULL REFERENCES mission_continuation(mission_id),
+  gate TEXT NOT NULL CHECK(gate IN ('task_done','pr_merged')),
+  check_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+  UNIQUE(mission_id, prerequisite_mission_id, gate, check_item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_prerequisite_item ON mission_prerequisites(check_item_id);
+CREATE TABLE IF NOT EXISTS mission_merge_gates(
+  item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  mission_id TEXT NOT NULL REFERENCES mission_continuation(mission_id) ON DELETE CASCADE,
+  pr TEXT NOT NULL,
+  head TEXT NOT NULL,
+  base TEXT NOT NULL,
+  owner_convo_id TEXT NOT NULL,
+  owner_device_id INTEGER NOT NULL,
+  active INTEGER NOT NULL CHECK(active IN (0,1)),
+  merged_at TEXT,
+  merge_commit TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_active_merge_gate ON mission_merge_gates(mission_id) WHERE active=1;
 -- Read state (spec 2026-09-30 read state). What the user has actually SEEN,
 -- as reported by their client apps: separate from read_marker/unread_count,
 -- which stay the badge's business. Seq ranges per conversation, coalesced on
@@ -1334,6 +1387,15 @@ export function openDb(path) {
     const hadBoxLogins = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='box_logins'").get()
     db.exec(SCHEMA)
     if (!hadBoxLogins) seedBoxLogins(db)
+    const spawnCols = db.prepare('PRAGMA table_info(agent_spawn_requests)').all()
+    if (!spawnCols.some((c) => c.name === 'managed_mission_id')) {
+      db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN managed_mission_id TEXT')
+    }
+    if (!spawnCols.some((c) => c.name === 'dispatch_attempt')) {
+      db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN dispatch_attempt INTEGER')
+    }
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_spawn_managed_attempt
+      ON agent_spawn_requests(user_id, managed_mission_id, dispatch_attempt) WHERE managed_mission_id IS NOT NULL`)
     if (!hadPlainFts) db.exec("INSERT INTO search_fts_plain(search_fts_plain) VALUES('rebuild')")
     // search_messages.is_diff (spec 2026-10-12 unified search): a
     // pre-existing table predates the column and needs the ALTER; SCHEMA's
@@ -2689,6 +2751,8 @@ export function openDb(path) {
   // came through, so the owner's replies reach them (src/federation-contribute.js).
   addCols('items', [['contributor_grant_id', 'TEXT']])
   addCols('fed_replica_items', [['attachments', "TEXT NOT NULL DEFAULT '[]'"]])
+  addCols('agent_spawn_requests', [['claim_token', 'TEXT'], ['managed_card', 'TEXT']])
+  installProjectLaunchSchema(db)
   // Unified search's tracker mirror (spec 2026-10-12 unified search §1).
   // Must stay LAST: it reads columns added by every migration above (e.g.
   // missions.name), and its triggers must be reinstalled after any table

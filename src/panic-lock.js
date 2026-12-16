@@ -9,6 +9,7 @@ import { readBody } from './http-body.js'
 import { sanitizeConsentText } from './peer-text.js'
 import { refuseLockedInvites } from './invite-delivery.js'
 import { failApprovedSpawns } from './spawns.js'
+import { retireLaunchGrants } from './project-launch-approval.js'
 import { declineApprovedTransfers } from './transfer-consent.js'
 import { guardedAccountAction, refuse, activeKeysOfDevice } from './approval-keys.js'
 import { parseStatement } from './approvals.js'
@@ -51,6 +52,7 @@ export function lockAccount({ db, hub, securityLog, signInTickets = null, mediaD
         ON CONFLICT(user_id) DO UPDATE SET since=excluded.since, source=excluded.source, alert=excluded.alert, cleared_at=NULL`)
         .run(userId, now, source, alert)
     }
+    retireLaunchGrants(db, userId)
     // Every client device, signed out as a device signing itself out is:
     // its approval keys stay enrolled, detached, for the owner to re-attach
     // after signing in again once the lock is cleared. Agent devices stay,

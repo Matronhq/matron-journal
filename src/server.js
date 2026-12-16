@@ -57,6 +57,7 @@ import { makeTokenBox } from './token-box.js'
 import { startUnseenNudge } from './unseen-nudge.js'
 import { startStaleAwaitingSweep } from './stale-awaiting.js'
 import { makeRoutineFirer, startRoutinesSweep } from './routines-sweep.js'
+import { startProjectContinuationWake } from './project-continuation-wake.js'
 import { seedRoutines } from './routines.js'
 import { startStallWakeSweep } from './stall-wake.js'
 import { startAutoArchiveSweep } from './archive.js'
@@ -630,6 +631,8 @@ export function startServer({
   routinesSweepIntervalMs = null,
   routinesTriggerIntervalMs = null,
   routinesSweep = process.env.MATRON_ROUTINES !== '0',
+  continuationWake = true,
+  continuationWakeIntervalMs,
   mediaReapHighPct, mediaReapLowPct, orphanBlobGraceHours, waker, transcriber, github, githubRefreshIntervalMs, webDir,
   // Cloud speech (src/cloud-tts.js). `tts` is the test seam; `null` forces
   // it off. `ttsCacheDir` overrides where the clips are kept.
@@ -775,6 +778,10 @@ export function startServer({
   const { client: resolvedApnsClient, owned: ownsApnsClient } = resolveApnsClient(apnsClient)
   const clientIdleMs = resolveClientIdleMs(clientIdleDays)
   const pushPipeline = makePushPipeline({ db, hub, apnsClient: resolvedApnsClient, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, backgroundWakeMs: BACKGROUND_WAKE_MS, itemHoldMs: pushHoldMs, consentHoldMs: Math.max(CONSENT_HOLD_MS, pushHoldMs), clientIdleMs, now: clientIdleClock })
+  const continuationSweeper = startProjectContinuationWake({
+    db, hub, broker, pushPipeline, spawnStartTimeoutMs, waker: resolvedWaker, wakeWaitMs: effectiveWakeWaitMs, timeoutMs: sessionControlTimeoutMs,
+    intervalMs: continuationWakeIntervalMs, enabled: continuationWake,
+  })
   // A device signed out for invalid approval signatures: its notice and push.
   installApprovalLockdown({ db, hub, pushPipeline })
   // The security event log, one per journal: handed to the HTTP and
@@ -1087,6 +1094,7 @@ export function startServer({
         unseenNudge: unseenNudgeSweep,
         staleAwaiting: staleAwaitingSweep,
         routinesSweep: routinesSweeper,
+        continuationSweep: continuationSweeper,
         autoArchive: autoArchiveSweep,
         routineFirer,
         github: resolvedGithub,
@@ -1121,6 +1129,7 @@ export function startServer({
           unseenNudgeSweep.stop()
           staleAwaitingSweep.stop()
           routinesSweeper.stop()
+          const continuationDone = continuationSweeper.stop()
           // Wake-before-spawn waiters (hub.waitForDevice) hold ref'd timers
           // of up to spawnWakeWaitMs; release them before the sockets go so
           // each approveSpawn settles its row while the DB is still open.
@@ -1155,7 +1164,7 @@ export function startServer({
             hardCut.unref()
             // Previews are waited for here, once no request is left to start one
             // (an upload still arriving when shutdown began schedules its own).
-            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone, mediaPreviews.idle()]).then(() => { db.close(); r() }) })
+            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone, continuationDone, mediaPreviews.idle()]).then(() => { db.close(); r() }) })
           }
           const open = closeCode === undefined ? [] : [...wss.clients].filter((c) => c.readyState === 1)
           if (!open.length) { finish(); return }
