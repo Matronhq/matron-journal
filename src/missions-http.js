@@ -292,7 +292,7 @@ async function handleJoin(ctx, req, res, who, mission, managed = false) {
     const args = { userId: who.userId, missionId: mission.id, convoId: body.convo_id, excludePrivateOwned: filteredAgent(db, who) }
     out = managed
       ? prepareManagedSpawn(db, { ...args, deviceId: who.deviceId, spawnId: body.spawn_id, claimToken: body.claim_token })
-      : joinMission(db, { ...args, role })
+      : joinMission(db, { ...args, role, userJoin: who.kind === 'client' })
   } catch (err) {
     if (err.message === 'closed') return conflict(res, { blocked_by: 'closed' })
     if (err.message === 'continuation_blocked') return conflict(res, { blocked_by: 'continuation_blocked' })

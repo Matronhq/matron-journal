@@ -1216,6 +1216,18 @@ test('invalid inputs and a missing reserved reply settle an automatic launch wit
     assert.equal(history.error_code, code)
     assert.equal(history.state, 'failed')
     assert.equal(history.grant_id, saved.json.grant_id)
+    const attach = (token) => POST(s, `/missions/${mission.id}/join`, token, { convo_id: 'worker' })
+    assert.equal((await attach(f.coord.token)).status, 409, 'an agent cannot override a stopped attempt')
+    if (code === 'bad_workdir') {
+      const question = await POST(s, '/items', f.coord.token, { kind: 'question', title: 'Choose a folder', convo_id: 'coordinator' })
+      const path = `/items/${question.json.item.id}`
+      assert.equal((await s.http(path, { method: 'PATCH', token: f.client, body: { mission: mission.num } })).status, 200)
+      assert.equal((await attach(f.client)).status, 409, 'an open question still blocks the mission')
+      assert.equal((await POST(s, `${path}/close`, f.client, { resolution: 'answered' })).status, 200)
+    }
+    assert.equal((await attach(f.client)).status, code === 'bad_workdir' ? 200 : 409,
+      'only a user can attach a worker after a definite input refusal before reservation')
+    if (code === 'bad_workdir') assert.equal(ready(await p.detail(), mission), 'assigned')
     const events = s.db.prepare("SELECT type FROM events WHERE json_extract(payload,'$.request_id')=?").all(pending.spawn_id)
     assert.deepEqual(events.filter(({ type }) => type === 'permission_request' || type === 'spawn_outcome'), [{ type: 'spawn_outcome' }])
   }

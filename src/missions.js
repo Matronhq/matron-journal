@@ -526,7 +526,7 @@ export function updateMission(db, { userId, missionId, fields, statusWriter = nu
 // `role` (convo-title.js): undefined leaves the link's role as it is; a
 // string sets it ('' clears). Setting a role on the mission the conversation
 // is already current on is not a no-op: the title is recomposed.
-export function joinMission(db, { userId, missionId, convoId, how = 'joined', excludePrivateOwned = false, role = undefined }) {
+export function joinMission(db, { userId, missionId, convoId, how = 'joined', excludePrivateOwned = false, role = undefined, userJoin = false }) {
   return db.transaction(() => {
     const m = db.prepare('SELECT id, state FROM missions WHERE id=? AND user_id=?').get(missionId, userId)
     if (!m) throw new Error('no_mission')
@@ -546,7 +546,16 @@ export function joinMission(db, { userId, missionId, convoId, how = 'joined', ex
     }
     if (!active && convo.parent_convo_id == null) {
       if (!managedPrerequisitesMet(db, userId, m.id)) throw new Error('continuation_blocked')
-      const gate = how === 'joined' ? managedDispatchGate(db, userId, m.id) : null
+      let gate = how === 'joined' ? managedDispatchGate(db, userId, m.id) : null
+      // Only a user can attach an existing worker after the Bridge refused
+      // a grant's inputs before reservation. Keep the failed attempt and
+      // recheck every other gate, including new questions and assignments.
+      if (userJoin && gate?.state === 'stopped' && gate.reason === 'failed') {
+        const refused = db.prepare(`SELECT 1 FROM agent_spawn_requests r JOIN project_launch_claims c ON c.token=r.claim_token
+          WHERE r.id=? AND r.child_convo_id IS NULL AND c.state='failed'
+            AND c.error_code IN ('bad_workdir','bad_agent','bad_model','bad_effort')`).get(gate.spawn_id)
+        if (refused) gate = managedDispatchGate(db, userId, m.id, { ignoreSpawnId: gate.spawn_id })
+      }
       if (gate && !gate.ok) throw new Error('continuation_blocked')
     }
     if (!active && convo.parent_convo_id == null && topLevelActiveCount(db, m.id) >= CONVOS_MAX) throw new Error('too_many_convos')

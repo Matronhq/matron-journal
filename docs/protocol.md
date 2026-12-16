@@ -7306,6 +7306,11 @@ mission, a replaced Coordinator, or an assigned worker settles the original
 attempt. An invalid runtime or directory, lost start response, or unconfirmed
 reservation also settles with a diagnostic and no new approval prompt.
 
+After a grant fails before reservation with `bad_workdir`, `bad_agent`,
+`bad_model` or `bad_effort`, a user may explicitly join an existing session
+to the mission once its other gates allow it. The failed attempt stays
+recorded. Unconfirmed launches still block replacement.
+
 Roll out Journal, then Bridge, then Web. Upgrade target Bridges before
 dispatching managed missions. Older Journals omit the
 project approval payload and refuse the proposal operation. The Web hides
