@@ -33,6 +33,11 @@ export function installProjectLaunchSchema(db) {
         UNIQUE(project_id,actor_device_id,idem_key)
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_active_launch_grant ON project_launch_grants(project_id) WHERE retired_at IS NULL;
+      CREATE TABLE IF NOT EXISTS project_launch_revocations(
+        grant_id TEXT PRIMARY KEY REFERENCES project_launch_grants(id) ON DELETE CASCADE,
+        actor_device_id INTEGER NOT NULL,
+        version INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS project_launch_claims(
         token TEXT PRIMARY KEY,
         grant_id TEXT NOT NULL REFERENCES project_launch_grants(id) ON DELETE CASCADE,

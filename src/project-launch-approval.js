@@ -183,9 +183,20 @@ export function writeProjectLaunchGrant(db, who, projectId, body) {
     const version = projectLaunchVersion(db, projectId)
     if (body.op === 'revoke') {
       if (typeof body.grant_id !== 'string' || !body.grant_id) launchError(400, 'invalid_grant_id')
+      // A replacement or panic also retires a grant. Only replay this client's
+      // explicit revoke while its result is still the current version.
+      if (version === body.version + 1 && db.prepare(`SELECT 1 FROM project_launch_revocations r
+        JOIN project_launch_grants g ON g.id=r.grant_id
+        WHERE g.project_id=? AND r.grant_id=? AND r.actor_device_id=? AND r.version=?`)
+        .get(projectId, body.grant_id, deviceId, version)) {
+        return { ok: true, grant_id: body.grant_id, version, duplicate: true }
+      }
       if (version !== body.version || activeGrant(db, projectId)?.id !== body.grant_id) launchError(409, 'launch_approval_changed')
       db.prepare('UPDATE project_launch_grants SET retired_at=? WHERE id=?').run(now, body.grant_id)
-      return { ok: true, grant_id: body.grant_id, version: bumpVersion(db, projectId) }
+      const revokedVersion = bumpVersion(db, projectId)
+      db.prepare('INSERT INTO project_launch_revocations(grant_id,actor_device_id,version) VALUES(?,?,?)')
+        .run(body.grant_id, deviceId, revokedVersion)
+      return { ok: true, grant_id: body.grant_id, version: revokedVersion }
     }
     if (typeof body.idempotency_key !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.idempotency_key)
       || !Array.isArray(body.entries) || !body.entries.length || body.entries.length > MAX_ENTRIES) launchError(400, 'invalid_launch_approval')
@@ -203,7 +214,8 @@ export function writeProjectLaunchGrant(db, who, projectId, body) {
       if (old.request_hash !== hash) launchError(409, 'idempotency_conflict')
       return { ok: true, grant_id: old.id, version, duplicate: true }
     }
-    if (project.state !== 'open' || !db.prepare('SELECT 1 FROM project_continuation WHERE project_id=? AND user_id=?').get(projectId, userId)) {
+    if (project.state !== 'open') launchError(409, 'project_closed')
+    if (!db.prepare('SELECT 1 FROM project_continuation WHERE project_id=? AND user_id=?').get(projectId, userId)) {
       launchError(409, 'project_not_managed')
     }
     if (version !== body.version) launchError(409, 'launch_approval_changed')

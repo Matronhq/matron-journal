@@ -541,6 +541,47 @@ test('grant writes are client-only, exact-project operations with a version and 
   assert.equal((await approvalDetail(f, p)).grant, null, 'a retried create cannot restore a retired grant')
 })
 
+test('only an exact revoke retry succeeds after a lost response and cannot revoke a replacement', async (t) => {
+  const f = await fleet(t)
+  const { p } = await launchFleet(t, { f })
+  const scope = grantedScope(f, p.outcomes[0])
+  assert.equal((await propose(p, [scope])).status, 200)
+  const initial = await approvalDetail(f, p)
+  assert.equal((await grant(f, p, initial, initial.proposals)).status, 200)
+  const saved = await approvalDetail(f, p)
+  const revoked = await revokeGrant(f, p, saved)
+  assert.equal(revoked.status, 200)
+  const retry = await revokeGrant(f, p, saved)
+  assert.equal(retry.status, 200)
+  assert.deepEqual(retry.json, { ...revoked.json, duplicate: true })
+  const tablet = createClientDevice(f.s.db, f.alice.id, 'tablet')
+  const other = await POST(f.s, launchApprovalPath(p), tablet.token, {
+    op: 'revoke', version: saved.version, grant_id: saved.grant.id,
+  })
+  assert.equal(other.status, 409)
+  assert.equal(other.json.error, 'launch_approval_changed')
+  const after = await approvalDetail(f, p)
+  assert.equal(after.version, saved.version + 1)
+  assert.equal(after.grant, null)
+  const stale = async (detail, id) => {
+    const response = await revokeGrant(f, p, detail, id)
+    assert.equal(response.status, 409)
+    assert.equal(response.json.error, 'launch_approval_changed')
+  }
+  await stale(initial, saved.grant.id)
+  await stale(after, saved.grant.id)
+  await stale(saved, 'another-grant')
+  const replacement = await grant(f, p, after, after.proposals, 'replacement')
+  assert.equal(replacement.status, 200)
+  await stale(saved)
+  const current = await approvalDetail(f, p)
+  assert.equal(current.grant.id, replacement.json.grant_id)
+  await stale(saved, current.grant.id)
+  assert.equal((await revokeGrant(f, p, current)).status, 200)
+  await stale(current, saved.grant.id)
+  await stale(saved)
+})
+
 test('material edit-back invalidates approval while status, check completion, and new work preserve unaffected entries', async (t) => {
   const f = await fleet(t)
   const { p, coord, target } = await launchFleet(t, { f })
@@ -1169,8 +1210,10 @@ test('launch approval changes notify both account clients and exclude agents and
   await expectChange(2)
   const retry = await grant(f, p, detail, detail.proposals, 'cross-client-grant', tablet.token)
   assert.equal(retry.json.duplicate, true)
-  assert.equal((await revokeGrant(f, p, await approvalDetail(f, p))).status, 200)
+  const active = await approvalDetail(f, p)
+  assert.equal((await revokeGrant(f, p, active)).status, 200)
   await expectChange(3)
+  assert.equal((await revokeGrant(f, p, active)).json.duplicate, true)
 
   const beforeEdit = await approvalDetail(f, p)
   const edit = (body) => f.s.http(`/projects/${p.project.id}`, { method: 'PATCH', token: tablet.token, body })
@@ -1185,6 +1228,9 @@ test('launch approval changes notify both account clients and exclude agents and
   const afterClose = (await projectRead(f, p, f.client)).json
   assert.equal(afterClose.project.state, 'closed')
   assert.equal(afterClose.launch_approval.proposals[0].eligible, false)
+  const closed = await grant(f, p, afterClose.launch_approval, afterClose.launch_approval.proposals, 'closed')
+  assert.equal(closed.status, 409)
+  assert.equal(closed.json.error, 'project_closed')
 
   await Promise.all([coord, target, otherWs].map((socket) => assert.rejects(socket.waitFor(changed, 100), /waitFor timeout/)))
   for (const socket of clients) assert.equal(changes(socket).length, 5)

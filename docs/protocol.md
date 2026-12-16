@@ -7247,7 +7247,13 @@ A client selects exact entries and posts to
 
 Both return `{ok, grant_id, version}`. A stale version or selection is
 `409 launch_approval_changed`. An exact create retry returns the original
-grant ID with `duplicate: true`, including after retirement. The client
+grant ID with `duplicate: true`, including after retirement. Reusing the key
+for different inputs returns `409 idempotency_conflict`. A new grant on a
+closed or unmanaged project returns `409 project_closed` or
+`409 project_not_managed`. The same client can retry a revoke with the same
+grant ID and version while the launch approval version still matches the
+result of that revoke. It returns
+`duplicate: true` without changing the version or notifying clients. The client
 should reload project detail. Project and mission brief changes, planned check
 or dependency changes, project moves and merges, and proposal changes advance
 the affected revisions. Editing a scope back still requires new approval.
