@@ -14,9 +14,7 @@ export const MANAGED_LAUNCH_CLAIM = 'managed_launch_claim_v2'
 
 // Both claim versions implement start_managed and reserve before opening
 // a turn. Only v2 enforces the runtime choices required for a grant.
-export function managedStartFeature(db, hub, userId, deviceId) {
-  const target = hub.rpcTarget(userId, deviceId)
-  const features = target ? target.features : deviceFeatures(db, deviceId)
+export function managedStartFeature(features) {
   return features?.find((name) => name === MANAGED_LAUNCH_CLAIM || name === 'managed_launch_claim')
 }
 

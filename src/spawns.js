@@ -843,7 +843,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     if (row.claim_token && !validProjectClaim(db, row)) return fail('project_approval_changed')
     if (!managedSpawnCanStart(db, row)) return fail('continuation_blocked')
     const requiredFeature = row.claim_token ? MANAGED_LAUNCH_CLAIM
-      : row.managed_mission_id ? managedStartFeature(db, hub, row.user_id, row.target_device_id) : null
+      : row.managed_mission_id ? managedStartFeature(hub.rpcTarget(row.user_id, row.target_device_id)?.features) : null
     if (row.managed_mission_id && !requiredFeature) return fail('agent_unreachable')
     const r = await withStartSent(db, row, () => broker.issue(hub, row.user_id, row.target_device_id, row.managed_mission_id ? 'start_managed' : 'start',
       {

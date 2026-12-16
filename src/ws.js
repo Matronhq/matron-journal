@@ -3,7 +3,7 @@ import { WebSocketServer } from 'ws'
 import { authToken, touchDevice, authorizeAgentWrite } from './auth.js'
 import { getBoxDefaults, boxDefaultsByDevice, effectiveBoxDefaults, normaliseAgent } from './box-defaults.js'
 import { coordinatorBoxSaidHello, deliverReleased } from './integration-owner.js'
-import { applyBridgePrivate, isPrivateDevice, upsertDeviceStatus, mergeDeviceStatus, getDeviceStatus, deviceStatuses, setDeviceSyncScope, parseLocked, parseFeatures, setDeviceFeatures, setDeviceLocked, deviceLocked } from './db.js'
+import { applyBridgePrivate, isPrivateDevice, upsertDeviceStatus, mergeDeviceStatus, getDeviceStatus, deviceStatuses, setDeviceSyncScope, parseLocked, parseFeatures, setDeviceFeatures, deviceFeatures, setDeviceLocked, deviceLocked } from './db.js'
 import { parseSyncScope } from './sync-scope.js'
 import { settingsView, getAutoApproveCoordinatorSpawns } from './settings.js'
 import { eventsAfter, scopedEventsAfter, scopedReplayCount, append, appendAndBroadcast, markRead, upsertConversation, toEventShape, isClientOnlyEvent, agentTargetsFor, CONVO_ID_MAX_CHARS } from './journal.js'
@@ -1658,7 +1658,8 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               break
             }
             if (!gate.ok) return fail('conflict', 'continuation_blocked')
-            if (!managedStartFeature(db, hub, conn.userId, msg.target_device_id)) {
+            const socket = hub.rpcTarget(conn.userId, msg.target_device_id)
+            if (!managedStartFeature(socket ? socket.features : deviceFeatures(db, msg.target_device_id))) {
               return fail('conflict', 'Upgrade the target Bridge or select another box before launching this mission.')
             }
             managedMission = mission

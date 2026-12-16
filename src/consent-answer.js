@@ -204,7 +204,11 @@ export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, sp
       if (now.managed_mission_id && decidedBy?.kind !== 'user') {
         return { status: 403, body: { error: 'forbidden', detail: 'managed_spawn_requires_user' } }
       }
-      if (!managedSpawnCanStart(db, now) || (now.managed_mission_id && !managedStartFeature(db, hub, userId, now.target_device_id))) {
+      if (!managedSpawnCanStart(db, now)) return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
+      // A sleeping box can return on an older Bridge. Leave the card and
+      // signature unspent until the live target can reserve the worker.
+      if (now.managed_mission_id && !managedStartFeature(hub.rpcTarget(userId, now.target_device_id)?.features)) {
+        wakeIfOffline({ db, hub, waker }, userId, now.target_device_id)
         return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
       }
       return consentApproval({ db, journalHost }, userId, decidedBy, 'spawn', now, approval)

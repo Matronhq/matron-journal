@@ -952,6 +952,34 @@ test('linked requests, user-only sources and token-only targets stay manual, but
   assert.equal((await launchOutcome(coord, retry.spawn_id)).outcome, 'started')
 })
 
+test('a sleeping target must reconnect with reservation support before a manual tap is spent', async (t) => {
+  const wakes = []
+  const s = await startTestServer({ waker: { enabled: true, wake: (name) => { wakes.push(name); return true } }, spawnWakeWaitMs: 2000 })
+  t.after(() => s.close())
+  const f = await fleet(t, { s })
+  const { p, coord, target } = await launchFleet(t, { f })
+  const [mission] = p.outcomes
+  const { spawn_id: id } = await askLaunch(coord, grantedScope(f, mission), 'sleep-before-tap')
+  await consentCard(f, id)
+  target.close()
+  await once(target.ws, 'close')
+  const answer = await approveManually(f, id)
+  const older = await launchSocket(t, s, f.owner.token)
+  assert.ok(wakes.includes('box-b'))
+  assert.equal(answer.json.detail, 'continuation_blocked')
+  assert.equal((await approveManually(f, id)).json.detail, 'continuation_blocked')
+  assert.equal(getSpawn(s.db, id).state, 'awaiting_user')
+  assert.equal(rpcStarts(older).length, 0)
+  const upgraded = await launchSocket(t, s, f.owner.token, { features: ['managed_launch_claim_v2'] })
+  assert.equal((await approveManually(f, id)).status, 200)
+  const rpc = await startFor(upgraded, id)
+  childOn(f, 'awake-child')
+  assert.equal((await reserve(f, mission, id, 'awake-child')).status, 200)
+  startReceipt(upgraded, rpc, 'awake-child')
+  assert.equal((await launchOutcome(coord, id)).outcome, 'started')
+  assert.equal(rpcStarts(upgraded).length, 1)
+})
+
 test('panic retires project launch grants across lock and clear', async (t) => {
   const panicToken = 'panic_' + 'p'.repeat(40)
   const s = await startTestServer({ panic: { token: panicToken, account: 'alice' } })

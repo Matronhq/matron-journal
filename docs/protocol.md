@@ -7270,6 +7270,10 @@ for a grant. This requires it to refuse incompatible explicit runtime options.
 Targets advertising only `managed_launch_claim` support reservation with
 manual approval. With neither feature the Journal requests a Bridge upgrade
 or another target before recording an attempt or asking the user.
+If a target goes offline before a manual approval, the Journal requests a
+wake when possible and returns `409 continuation_blocked`. The user can retry
+the same card when a compatible Bridge reconnects.
+
 The request, consent card and tracker mirror commit together.
 For a new grant claim, the Journal saves the card without prompting and
 publishes it if the claim returns to manual approval. The existing card
