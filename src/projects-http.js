@@ -15,7 +15,11 @@ import {
   updateProject, closeProject, mergeProject,
 } from './projects.js'
 import { FEED_KINDS, FEED_LIMIT_DEFAULT, FEED_LIMIT_MAX, parseCursor, projectFeed } from './projects-feed.js'
+import { applyProjectContinuation, createProjectIntake, markProjectContinuation, pendingProjectContinuations } from './project-continuation.js'
+import { emitMarker as emitItemMarker } from './items-http.js'
 import { readerOf } from './integration-text.js'
+import { coordinatorLaunchProposals, notifyProjectLaunchChange, projectLaunchApprovalDetail, projectLaunchVersion, writeProjectLaunchGrant } from './project-launch-approval.js'
+import { claimParkedProjectSpawns, releaseInvalidProjectClaims } from './spawns.js'
 
 const STATES = ['open', 'closed']
 
@@ -64,11 +68,16 @@ async function handlePatch(ctx, req, res, who, project) {
     ? { by: byOf(who), convoId: statusConvoOf(db, who, body.convo_id), deviceId: who.deviceId }
     : null
   const excludePrivateOwned = filteredAgent(db, who)
+  const previousVersion = projectLaunchVersion(db, project.id)
   let updated
   try {
     updated = updateProject(db, { userId: who.userId, projectId: project.id, fields: v.value, statusWriter, excludePrivateOwned })
   } catch (err) { if (err.message === 'closed') return conflict(res, { blocked_by: 'closed' }); throw err }
   if (!updated) return notFound(res)
+  if (projectLaunchVersion(db, project.id) !== previousVersion) {
+    releaseInvalidProjectClaims(ctx, { userId: who.userId })
+    notifyProjectLaunchChange(ctx.hub, who.userId, project.id)
+  }
   json(res, 200, { project: projectWithRollup(db, who.userId, updated, { excludePrivateOwned, reader: readerOf(db, who) }) })
   return true
 }
@@ -90,6 +99,10 @@ async function handleClose(ctx, req, res, who, project) {
     if (err.message === 'open_missions') return conflict(res, { blocked_by: 'open_missions', missions: err.missions })
     if (err.message === 'no_project') return notFound(res)
     throw err
+  }
+  if (projectLaunchVersion(db, project.id)) {
+    releaseInvalidProjectClaims(ctx, { userId: who.userId })
+    notifyProjectLaunchChange(ctx.hub, who.userId, project.id)
   }
   json(res, 200, { project: projectWithRollup(db, who.userId, out.project, { excludePrivateOwned, reader: readerOf(db, who) }) })
   return true
@@ -119,6 +132,7 @@ async function handleMerge(ctx, req, res, who, project) {
     if (err.message === 'closed' || err.message === 'into_closed') return conflict(res, { blocked_by: err.message })
     // A mission hidden from the caller blocks the merge but is not named.
     if (err.message === 'private_missions') return conflict(res, { blocked_by: 'private_missions' })
+    if (err.message === 'continuation_privacy') return conflict(res, { blocked_by: 'continuation_privacy' })
     if (err.message === 'no_project') return notFound(res)
     throw err
   }
@@ -151,6 +165,44 @@ function handleFeed(ctx, res, url, who, project, excludePrivateOwned) {
   return true
 }
 
+function continuationResponse(res, fn) {
+  try { return fn() } catch (err) {
+    if (err.continuationStatus == null) throw err
+    json(res, err.continuationStatus, { error: err.message })
+    return true
+  }
+}
+
+async function handleIntake(ctx, req, res, who) {
+  const body = await readBody(req)
+  return continuationResponse(res, () => {
+    const { missions, items, ...out } = createProjectIntake(ctx.db, who, body, { excludePrivateOwned: filteredAgent(ctx.db, who) })
+    for (const mission of missions ?? []) emitMissionMarker(ctx, who, { mission, action: 'created', convoId: body.convo_id })
+    for (const item of items ?? []) emitItemMarker(ctx, who, { item, action: 'created' })
+    json(res, out.duplicate ? 200 : 201, out)
+    return true
+  })
+}
+
+async function handleContinuation(ctx, req, res, who, project) {
+  const body = await readBody(req)
+  return continuationResponse(res, () => {
+    const previousVersion = body?.op === 'propose_launches' ? projectLaunchVersion(ctx.db, project.id) : null
+    const { item, updatedItem, cancelled, closed, ...out } = applyProjectContinuation(ctx.db, who, project.id, body)
+    if (previousVersion !== null && projectLaunchVersion(ctx.db, project.id) !== previousVersion) {
+      releaseInvalidProjectClaims(ctx, { userId: who.userId })
+      notifyProjectLaunchChange(ctx.hub, who.userId, project.id)
+    }
+    if (item) emitItemMarker(ctx, who, { item, action: 'created' })
+    if (updatedItem) emitItemMarker(ctx, who, { item: updatedItem, action: 'updated' })
+    for (const entry of [cancelled, closed]) {
+      if (entry) emitItemMarker(ctx, who, { ...entry, action: 'closed' })
+    }
+    json(res, 200, out)
+    return true
+  })
+}
+
 export async function handleProjectsRoute(ctx, req, res, url, who) {
   const { db } = ctx
   const path = url.pathname
@@ -159,7 +211,13 @@ export async function handleProjectsRoute(ctx, req, res, url, who) {
     if (req.method === 'GET') return handleList(ctx, res, url, who)
     return false
   }
-  const m = path.match(/^\/projects\/([^/]+)(?:\/(close|merge|feed))?$/)
+  if (path === '/projects/intakes' && req.method === 'POST') return handleIntake(ctx, req, res, who)
+  if (path === '/projects/continuation' && req.method === 'GET') return continuationResponse(res, () => {
+    const projects = pendingProjectContinuations(db, who, url.searchParams.get('convo_id'), { excludePrivateOwned: filteredAgent(db, who) })
+    json(res, 200, { projects })
+    return true
+  })
+  const m = path.match(/^\/projects\/([^/]+)(?:\/(close|merge|feed|continuation|launch-approval))?$/)
   if (!m) return false
   let idOrNum
   try { idOrNum = decodeURIComponent(m[1]) } catch { return badRequest(res) }
@@ -169,7 +227,14 @@ export async function handleProjectsRoute(ctx, req, res, url, who) {
     // Reads follow a merge to the project that survived it (§4.2).
     const r = resolveProject(db, who.userId, idOrNum, { excludePrivateOwned })
     if (!r) return notFound(res)
-    json(res, 200, { ...projectDetail(db, who.userId, r.project, { excludePrivateOwned, reader: readerOf(db, who) }), ...(r.mergedFrom ? { merged_from: r.mergedFrom } : {}) })
+    const detail = projectDetail(db, who.userId, r.project, { excludePrivateOwned, reader: readerOf(db, who) })
+    if (who.kind === 'client' && detail.continuation) {
+      detail.launch_approval = projectLaunchApprovalDetail(db, who.userId, r.project.id)
+    } else {
+      const proposals = coordinatorLaunchProposals(db, who, r.project.id, url.searchParams.get('convo_id'))
+      if (proposals) detail.launch_proposals = proposals
+    }
+    json(res, 200, { ...detail, ...(r.mergedFrom ? { merged_from: r.mergedFrom } : {}) })
     return true
   }
   if (sub === 'feed') {
@@ -183,5 +248,23 @@ export async function handleProjectsRoute(ctx, req, res, url, who) {
   if (!project) return notFound(res)
   if (!sub) return req.method === 'PATCH' ? handlePatch(ctx, req, res, who, project) : false
   if (req.method !== 'POST') return false
+  if (sub === 'continuation') return handleContinuation(ctx, req, res, who, project)
+  if (sub === 'launch-approval') {
+    if (idOrNum !== project.id) return notFound(res)
+    const body = await readBody(req)
+    return continuationResponse(res, () => {
+      const out = writeProjectLaunchGrant(db, who, project.id, body)
+      if (!out.duplicate) {
+        releaseInvalidProjectClaims(ctx, { userId: who.userId })
+        if (body.op === 'create') {
+          markProjectContinuation(db, who.userId, project.id)
+          claimParkedProjectSpawns(ctx, who.userId, project.id)
+        }
+        notifyProjectLaunchChange(ctx.hub, who.userId, project.id)
+      }
+      json(res, 200, out)
+      return true
+    })
+  }
   return sub === 'close' ? handleClose(ctx, req, res, who, project) : handleMerge(ctx, req, res, who, project)
 }

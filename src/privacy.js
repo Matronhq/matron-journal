@@ -15,6 +15,9 @@ export const privateOwnedConvo = (db, convoId) => {
   return owner != null && isPrivateDevice(db, owner)
 }
 
+export const privateProject = (db, project) =>
+  isPrivateDevice(db, project.origin_device_id) || privateOwnedConvo(db, project.origin_convo_id)
+
 // Markers written ACROSS the privacy boundary carry numbers, never words.
 // A mission born in a private device's conversation can legitimately reach a
 // PUBLIC conversation — the user (who sees both sides) joins it, or posts a

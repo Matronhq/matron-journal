@@ -231,13 +231,13 @@ export function makeHub({ coalesceMs = 200 } = {}) {
     // sessions). Direct send — RPC frames must never enter the ephemeral
     // coalescer (latest-wins would drop them). Returns whether a socket
     // took the frame, so the caller can answer `agent_unreachable`.
-    sendRpcRequest(userId, deviceId, frame) {
+    sendRpcRequest(userId, deviceId, frame, requiredFeature = null) {
       let newest = null
       for (const c of byUser.get(userId) || []) {
         if (c.deviceId !== deviceId || c.ws.readyState !== 1) continue
         if (!newest || c._regSeq > newest._regSeq) newest = c
       }
-      if (!newest) return false
+      if (!newest || (requiredFeature && !newest.features?.includes(requiredFeature))) return false
       newest.ws.send(JSON.stringify(frame))
       return true
     },

@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto'
 export function makeRpcBroker() {
   const pending = new Map() // request_id -> { userId, deviceId, settle, timer }
   return {
-    issue(hub, userId, deviceId, method, params, { timeoutMs }) {
+    issue(hub, userId, deviceId, method, params, { timeoutMs, requiredFeature }) {
       const requestId = randomUUID()
       return new Promise((resolve) => {
         const entry = {
@@ -40,7 +40,7 @@ export function makeRpcBroker() {
           const delivered = hub.sendRpcRequest(userId, deviceId, {
             kind: 'rpc',
             request: { request_id: requestId, from_device_id: 0, method, params },
-          })
+          }, requiredFeature)
           if (!delivered) entry.settle({ ok: false, error: { code: 'agent_unreachable' } })
         } catch (err) {
           entry.settle({ ok: false, error: { code: 'send_failed' } })

@@ -46,6 +46,8 @@ export function setCoordinatorConvoId(db, userId, convoId, now = Date.now(), { a
     db.prepare(`INSERT INTO user_settings(user_id, coordinator_convo_id, updated_at) VALUES(?,?,?)
       ON CONFLICT(user_id) DO UPDATE SET coordinator_convo_id=excluded.coordinator_convo_id, updated_at=excluded.updated_at`)
       .run(userId, convoId, now)
+    db.prepare(`UPDATE project_continuation SET generation=generation+1, next_attempt_at=0, waiting_capacity=0
+      WHERE user_id=?`).run(userId)
     if (appendEvent) {
       if (previous) appendEvent(previous, 'released')
       if (convoId) appendEvent(convoId, 'assigned')

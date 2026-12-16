@@ -158,11 +158,14 @@ function resolveItem(db, ctx, cause) {
   const m = typeof cause.ref === 'string' ? ITEM_REF_RE.exec(cause.ref) : null
   const at = m ? parseIsoMs(m[2]) : null
   if (!m || at == null) return fail(`the ${cause.kind} cause is not an item:<num>@<time> ref`)
-  const item = db.prepare('SELECT id, origin_convo_id, filed_by_device_id FROM items WHERE user_id=? AND num=?').get(ctx.userId, Number(m[1]))
+  const item = db.prepare(`SELECT id, origin_convo_id, filed_by_device_id,
+    EXISTS (SELECT 1 FROM mission_merge_gates g WHERE g.item_id=items.id) AS scoped_merge
+    FROM items WHERE user_id=? AND num=?`).get(ctx.userId, Number(m[1]))
   if (!item) return fail(`the ${cause.kind} cause names no item of the user's`)
   // origin_convo_id is the item's OWNER (a handover moves it): the session
   // the user's replies and taps on it reach as turns.
   if (item.origin_convo_id !== ctx.fromConvoId) return fail(WHY_OTHER_CONVO_ITEM)
+  if (item.scoped_merge) return fail('the item answers only its scoped pull request merge question')
   const rows = db.prepare("SELECT meta FROM item_comments WHERE item_id=? AND user_id=? AND created_at=? AND author='user' AND kind='comment'")
     .all(item.id, ctx.userId, at)
   // A user's comment is never an integration's (those are stored author
