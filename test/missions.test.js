@@ -49,6 +49,7 @@ test('schema: opening an existing pre-missions database adds the guarded columns
     db1.close()
 
     const raw = new Database(dbPath)
+    raw.exec('DROP TRIGGER launch_check_material')
     raw.exec('DROP INDEX IF EXISTS idx_items_mission')
     raw.exec('DROP INDEX IF EXISTS idx_items_decisions')
     raw.exec('DROP INDEX IF EXISTS idx_conversations_mission')
@@ -61,6 +62,7 @@ test('schema: opening an existing pre-missions database adds the guarded columns
 
     // Reopening runs the guarded ALTER path and must add both columns back.
     const db2 = openDb(dbPath)
+    assert.ok(db2.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='launch_check_material'").get())
     const cols = (t) => db2.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name)
     assert.ok(cols('items').includes('mission_id'))
     assert.ok(cols('conversations').includes('mission_id'))
