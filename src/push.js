@@ -25,7 +25,7 @@ export const CONSENT_HOLD_MS = 30000
 export const CARD_HOLD_RECHECK_MS = 15000
 // A consent mirror filed at least this long after its card was held for the
 // Coordinator; an unheld one is filed in the same request as the card.
-const HELD_MIRROR_MIN_DELAY_MS = 5000
+const HELD_MIRROR_MIN_DELAY_MS = 1000
 // How long a push about a tracker item that needs the user waits before it
 // goes out (MATRON_PUSH_HOLD_MS; 0 sends at once). Many such items are
 // settled within seconds of being filed: the Coordinator decides a card, an
@@ -576,7 +576,10 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     // notification mode, as its tracker mirror does.
     if (!noHold && event.type === 'permission_request' && p && (p.kind === 'agent_spawn' || p.kind === 'agent_chat')
       && (holdsConsent(db, userId, mode, p.from_device_id) || cardHeld(p) != null)) {
-      holdConsentPush(p, event.ts ?? now(), () => sendAlert(userId, event, convo, cls, key, devices, originDeviceId), 'held consent push')
+      // When the hold ends the whole decision runs again (settings, devices,
+      // what each device has seen), as for a held item: a phone that caught
+      // up meanwhile gets nothing.
+      holdConsentPush(p, event.ts ?? now(), () => onAppend(userId, event, originDeviceId, pushHint, { noHold: true }), 'held consent push')
       return
     }
     // An item that needs the user waits too, and goes out only if it still
