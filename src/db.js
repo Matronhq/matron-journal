@@ -394,6 +394,19 @@ CREATE TABLE IF NOT EXISTS consent_decisions(
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_consent_decisions_user ON consent_decisions(user_id, created_at);
+-- Consent card holds (src/consent-hold.js): an ask the Coordinator may
+-- decide, whose tracker mirror is filed only when due_at passes and the ask
+-- still waits. args is the filing's own input as JSON (the ask's key, and
+-- the card payload a spawn or chat mirror is written from).
+CREATE TABLE IF NOT EXISTS consent_holds(
+  kind       TEXT NOT NULL CHECK(kind IN ('spawn','chat','transfer')),
+  ask_key    TEXT NOT NULL,
+  user_id    INTEGER NOT NULL,
+  due_at     INTEGER NOT NULL,
+  args       TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(kind, ask_key)
+);
 -- Memories (spec: 2026-09-27 memories): the user's shared agent memory.
 -- One row per name; PUT /memories/:name overwrites. origin_convo_id is
 -- deliberately not a foreign key — deleting the conversation a memory was

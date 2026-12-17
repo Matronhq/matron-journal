@@ -42,7 +42,7 @@ async function setup(t, opts = {}) {
   db.prepare('UPDATE conversations SET agent_device_id=? WHERE id=?').run(workBox, 'work')
   if (opts.coordinator !== false) setCoordinatorConvoId(db, alice.id, 'coord', Date.now())
   const stub = stubApns()
-  const pipeline = makePushPipeline({ db, hub, apnsClient: stub, coalesceMs: 20, consentHoldMs: opts.holdMs ?? 40 })
+  const pipeline = makePushPipeline({ db, hub, apnsClient: stub, coalesceMs: 20, consentHoldMs: opts.holdMs ?? 40, consentCardHoldMs: opts.cardHoldMs ?? 0 })
   t.after(() => pipeline.close())
   const phone = registerDevice(db, alice.id, 'phone')
   const emit = (convoId, type, payload, hint) => {
@@ -213,6 +213,22 @@ test('consent hold: none for the Coordinator\'s own ask, with consent off, or ou
   spawnCard(t, ctx, { fromDeviceId: ctx.workBox, id: 'all' })
   await tick()
   assert.equal(ctx.stub.calls.length, 3, 'every-session mode: at once')
+})
+
+test('consent card hold: a card held for the Coordinator (src/consent-hold.js) pushes only when its mirror is due, not at the shorter consent hold', async (t) => {
+  const ctx = await setup(t, { holdMs: 40, cardHoldMs: 250 })
+  createSpawnRequest(ctx.db, { id: 'sp1', userId: ctx.alice.id, fromDeviceId: ctx.workBox, fromConvoId: 'work', targetDeviceId: ctx.workBox, workdir: '/w', task: 't' })
+  ctx.db.prepare("INSERT INTO consent_holds(kind, ask_key, user_id, due_at, args, created_at) VALUES('spawn','sp1',?,?,'{}',?)").run(ctx.alice.id, Date.now() + 250, Date.now())
+  ctx.emit('work', 'permission_request', { kind: 'agent_spawn', request_id: 'sp1', from_device_id: ctx.workBox })
+  await new Promise((res) => setTimeout(res, 100))
+  assert.equal(ctx.stub.calls.length, 0, 'still held past the 40 ms consent hold')
+  await new Promise((res) => setTimeout(res, 250))
+  assert.equal(ctx.stub.calls.length, 1, 'pushed once the mirror was due')
+  // A card with no hold row keeps the ordinary consent hold.
+  createSpawnRequest(ctx.db, { id: 'sp2', userId: ctx.alice.id, fromDeviceId: ctx.workBox, fromConvoId: 'work', targetDeviceId: ctx.workBox, workdir: '/w', task: 't' })
+  ctx.emit('work', 'permission_request', { kind: 'agent_spawn', request_id: 'sp2', from_device_id: ctx.workBox })
+  await new Promise((res) => setTimeout(res, 100))
+  assert.equal(ctx.stub.calls.length, 2)
 })
 
 test('consent hold: a chat invite card is held and skipped once answered', async (t) => {

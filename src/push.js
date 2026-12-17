@@ -12,6 +12,7 @@ import { boxPlaintext, sealBox } from './push-box.js'
 import { APS_ALERTS } from './relay.js'
 import { inlineRefsToText } from './inline-refs.js'
 import { isSilentEvent, isQuietEvent } from './message-types.js'
+import { consentHoldDue } from './consent-hold.js'
 import { isPanicLocked } from './panic.js'
 
 // Min gap between routine (priority-5) pushes to the same (device, convo).
@@ -219,7 +220,7 @@ function isDeadFcmToken({ status, reason }) {
 // as a test seam — production callers never override it — so a test can
 // exercise a hypothetical future `cls.kind` the settings don't know
 // about without reaching into module internals.
-export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient, coalesceMs = ROUTINE_COALESCE_MS, consentHoldMs = CONSENT_HOLD_MS, itemHoldMs = 0, resumeSlackMs = CONSENT_RESUME_SLACK_MS, backgroundWakeMs = 0, now = Date.now, clientIdleMs, classify: classifyEvent = classify } = {}) {
+export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient, coalesceMs = ROUTINE_COALESCE_MS, consentHoldMs = CONSENT_HOLD_MS, consentCardHoldMs = 0, itemHoldMs = 0, resumeSlackMs = CONSENT_RESUME_SLACK_MS, backgroundWakeMs = 0, now = Date.now, clientIdleMs, classify: classifyEvent = classify } = {}) {
   const counters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
   const webCounters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
   const fcmCounters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
@@ -567,7 +568,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     const p = event.payload
     if (!noHold && event.type === 'permission_request' && p && (p.kind === 'agent_spawn' || p.kind === 'agent_chat')
       && holdsConsent(db, userId, mode, p.from_device_id)) {
-      hold(consentHoldMs, () => {
+      hold(consentPushWait(p, event.ts ?? now(), now()), () => {
         if (consentStillPending(db, p)) sendAlert(userId, event, convo, cls, key, devices, originDeviceId)
       }, 'held consent push')
       return
@@ -714,6 +715,20 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     }
   }
 
+  // How long a held consent card's push still waits: the usual consent hold
+  // from the card's time, or until its tracker mirror is due when the card
+  // is held for the Coordinator (src/consent-hold.js), whichever is later.
+  function consentPushWait(payload, ts, now) {
+    let until = ts + consentHoldMs
+    if (consentCardHoldMs > 0) {
+      const due = payload.kind === 'agent_spawn'
+        ? consentHoldDue(db, 'spawn', { spawnId: payload.request_id })
+        : consentHoldDue(db, 'chat', { roomId: payload.room_id, agentDeviceId: payload.target_device_id })
+      if (due != null) until = Math.max(until, due)
+    }
+    return Math.max(0, until - now)
+  }
+
   // After a restart: a consent card whose hold the restart swallowed still
   // gets its push, if the ask is still pending. Only cards young enough to
   // have been mid-hold, and only where the hold applies now (the same gate
@@ -724,7 +739,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
   function resumeHeldConsent(now = Date.now()) {
     if (!anyTransport()) return 0
     const rows = db.prepare(`SELECT user_id, seq, convo_id, ts, sender, type, payload FROM events
-      WHERE type='permission_request' AND ts > ?`).all(now - consentHoldMs - resumeSlackMs)
+      WHERE type='permission_request' AND ts > ?`).all(now - Math.max(consentHoldMs, consentCardHoldMs) - resumeSlackMs)
     let n = 0
     for (const r of rows) {
       let payload
@@ -733,7 +748,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
       if (!consentStillPending(db, payload)) continue
       if (!holdsConsent(db, r.user_id, effectiveEvents(db, r.user_id).mode, payload.from_device_id)) continue
       const event = { seq: r.seq, convo_id: r.convo_id, ts: r.ts, sender: r.sender, type: r.type, payload }
-      hold(Math.max(0, r.ts + consentHoldMs - now), () => {
+      hold(consentPushWait(payload, r.ts, now), () => {
         if (consentStillPending(db, payload)) onAppend(r.user_id, event, null, undefined, { noHold: true })
       }, 'resumed consent push')
       n += 1
