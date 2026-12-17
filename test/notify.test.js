@@ -268,8 +268,10 @@ test('resumeHeldConsent with a card hold: past the ordinary window, only a card 
   ctx.db.prepare("DELETE FROM consent_holds WHERE ask_key='sp1'").run()
   const { item } = createItem(ctx.db, { userId: ctx.alice.id, kind: 'question', title: 'Approve spawn', createdBy: 'agent', originConvoId: 'work', originDeviceId: ctx.workBox })
   ctx.db.prepare("UPDATE agent_spawn_requests SET item_id=? WHERE id='sp1'").run(item.id)
-  assert.equal(ctx.pipeline.resumeHeldConsent(Date.now() + 1000), 1, 'mirror just filed: resumed')
-  assert.equal(ctx.pipeline.resumeHeldConsent(later), 0, 'mirror filed long ago: not again')
+  assert.equal(ctx.pipeline.resumeHeldConsent(Date.now() + 70000), 0, 'filed with the card, never held: past the ordinary window, not again')
+  ctx.db.prepare('UPDATE items SET created_at=? WHERE id=?').run(later - 2000, item.id)
+  assert.equal(ctx.pipeline.resumeHeldConsent(later), 1, 'held, mirror filed just before the restart: resumed')
+  assert.equal(ctx.pipeline.resumeHeldConsent(later + 120000), 0, 'mirror filed long ago: not again')
 })
 
 test('consent hold: a chat invite card is held and skipped once answered', async (t) => {
