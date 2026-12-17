@@ -20,6 +20,9 @@ const ROUTINE_COALESCE_MS = 10000
 // How long a consent card's push waits for the Coordinator to decide it, in
 // Coordinator mode (notification settings).
 export const CONSENT_HOLD_MS = 30000
+// How often a push held with its card for the Coordinator looks again
+// whether the card is still held (src/consent-hold.js).
+export const CARD_HOLD_RECHECK_MS = 15000
 // How long a push about a tracker item that needs the user waits before it
 // goes out (MATRON_PUSH_HOLD_MS; 0 sends at once). Many such items are
 // settled within seconds of being filed: the Coordinator decides a card, an
@@ -220,7 +223,7 @@ function isDeadFcmToken({ status, reason }) {
 // as a test seam — production callers never override it — so a test can
 // exercise a hypothetical future `cls.kind` the settings don't know
 // about without reaching into module internals.
-export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient, coalesceMs = ROUTINE_COALESCE_MS, consentHoldMs = CONSENT_HOLD_MS, consentCardHoldMs = 0, itemHoldMs = 0, resumeSlackMs = CONSENT_RESUME_SLACK_MS, backgroundWakeMs = 0, now = Date.now, clientIdleMs, classify: classifyEvent = classify } = {}) {
+export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient, coalesceMs = ROUTINE_COALESCE_MS, consentHoldMs = CONSENT_HOLD_MS, consentCardHoldMs = 0, cardHoldRecheckMs = CARD_HOLD_RECHECK_MS, itemHoldMs = 0, resumeSlackMs = CONSENT_RESUME_SLACK_MS, backgroundWakeMs = 0, now = Date.now, clientIdleMs, classify: classifyEvent = classify } = {}) {
   const counters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
   const webCounters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
   const fcmCounters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
@@ -568,9 +571,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     const p = event.payload
     if (!noHold && event.type === 'permission_request' && p && (p.kind === 'agent_spawn' || p.kind === 'agent_chat')
       && holdsConsent(db, userId, mode, p.from_device_id)) {
-      hold(consentPushWait(p, event.ts ?? now(), now()), () => {
-        if (consentStillPending(db, p)) sendAlert(userId, event, convo, cls, key, devices, originDeviceId)
-      }, 'held consent push')
+      holdConsentPush(p, event.ts ?? now(), () => sendAlert(userId, event, convo, cls, key, devices, originDeviceId), 'held consent push')
       return
     }
     // An item that needs the user waits too, and goes out only if it still
@@ -715,18 +716,28 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     }
   }
 
-  // How long a held consent card's push still waits: the usual consent hold
-  // from the card's time, or until its tracker mirror is due when the card
-  // is held for the Coordinator (src/consent-hold.js), whichever is later.
-  function consentPushWait(payload, ts, now) {
-    let until = ts + consentHoldMs
-    if (consentCardHoldMs > 0) {
-      const due = payload.kind === 'agent_spawn'
-        ? consentHoldDue(db, 'spawn', { spawnId: payload.request_id })
-        : consentHoldDue(db, 'chat', { roomId: payload.room_id, agentDeviceId: payload.target_device_id })
-      if (due != null) until = Math.max(until, due)
+  // A consent card held for the Coordinator (src/consent-hold.js) has a
+  // hold row until its tracker mirror is filed or its ask stops waiting.
+  function cardHeld(payload) {
+    if (!(consentCardHoldMs > 0)) return null
+    return payload.kind === 'agent_spawn'
+      ? consentHoldDue(db, 'spawn', { spawnId: payload.request_id })
+      : consentHoldDue(db, 'chat', { roomId: payload.room_id, agentDeviceId: payload.target_device_id })
+  }
+
+  // Hold a consent card's push for the consent hold from the card's time,
+  // then for as long as its card is held for the Coordinator: until the
+  // hold is due, or sooner once the hold is gone (the sweep filed the mirror
+  // early because the Coordinator can no longer decide), checked at least
+  // every CARD_HOLD_RECHECK_MS. Sent only if the ask is still waiting.
+  function holdConsentPush(payload, ts, send, what) {
+    const recheck = () => {
+      if (!consentStillPending(db, payload)) return
+      const due = cardHeld(payload)
+      if (due == null || due <= now()) { send(); return }
+      hold(Math.max(1, Math.min(due - now(), cardHoldRecheckMs)), recheck, what)
     }
-    return Math.max(0, until - now)
+    hold(Math.max(0, ts + consentHoldMs - now()), recheck, what)
   }
 
   // After a restart: a consent card whose hold the restart swallowed still
@@ -748,9 +759,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
       if (!consentStillPending(db, payload)) continue
       if (!holdsConsent(db, r.user_id, effectiveEvents(db, r.user_id).mode, payload.from_device_id)) continue
       const event = { seq: r.seq, convo_id: r.convo_id, ts: r.ts, sender: r.sender, type: r.type, payload }
-      hold(consentPushWait(payload, r.ts, now), () => {
-        if (consentStillPending(db, payload)) onAppend(r.user_id, event, null, undefined, { noHold: true })
-      }, 'resumed consent push')
+      holdConsentPush(payload, r.ts, () => onAppend(r.user_id, event, null, undefined, { noHold: true }), 'resumed consent push')
       n += 1
     }
     return n

@@ -8,7 +8,7 @@ import { fleet, parkSpawn, parkInviteAsk, answer, settle } from './consent-fleet
 import { getSpawn } from '../src/spawns.js'
 import { getTransfer } from '../src/transfers.js'
 import { recordJoined } from '../src/participants.js'
-import { releaseConsentHolds, consentHoldDue } from '../src/consent-hold.js'
+import { releaseConsentHolds, consentHoldDue, HOLD_FILING_ATTEMPTS_MAX } from '../src/consent-hold.js'
 
 const HOLD = 300000
 const holds = (f) => f.s.db.prepare('SELECT kind, ask_key, due_at FROM consent_holds ORDER BY kind').all()
@@ -107,4 +107,32 @@ test('a clean file the Coordinator may decide is held (no item_id in the reply);
   assert.ok(flagged.item_id)
   assert.deepEqual(releaseConsentHolds(ctx(f), { now: Date.now() + HOLD + 1000 }), { filed: 1, dropped: 0 })
   assert.ok(getTransfer(f.s.db, clean.transfer_id).item_id)
+})
+
+test('a Coordinator set on a child conversation can decide nothing, so its cards are filed at once', async (t) => {
+  const f = await fleet(t, { consentCardHoldMs: HOLD })
+  f.s.db.prepare("UPDATE conversations SET parent_convo_id='ask' WHERE id='coord'").run()
+  assert.ok(getSpawn(f.s.db, await parkSpawn(f)).item_id)
+  assert.deepEqual(holds(f), [])
+})
+
+test('a filing that fails keeps its hold for the next sweep, and is given up after the limit; a mirror already filed just loses the hold', async (t) => {
+  const f = await fleet(t, { consentCardHoldMs: HOLD })
+  const id = await parkSpawn(f)
+  // Break the stored card so the filing throws inside its own guard.
+  f.s.db.prepare("UPDATE consent_holds SET args=json_set(args, '$.args.card', NULL) WHERE ask_key=?").run(id)
+  const later = Date.now() + HOLD + 1000
+  assert.deepEqual(releaseConsentHolds(ctx(f), { now: later }), { filed: 0, dropped: 0 })
+  assert.equal(holds(f).length, 1)
+  assert.equal(f.s.db.prepare('SELECT attempts FROM consent_holds').get().attempts, 1)
+  for (let i = 1; i < HOLD_FILING_ATTEMPTS_MAX; i += 1) releaseConsentHolds(ctx(f), { now: later })
+  assert.deepEqual(holds(f), [])
+  assert.equal(getSpawn(f.s.db, id).item_id, null)
+  // A restart between a committed filing and the hold's removal: the next
+  // sweep sees the mirror and only removes the hold.
+  const id2 = await parkSpawn(f, { rid: 'q2' })
+  f.s.db.prepare("UPDATE agent_spawn_requests SET item_id='it_already' WHERE id=?").run(id2)
+  f.s.db.prepare("UPDATE consent_holds SET args=json_set(args, '$.args.card', NULL) WHERE ask_key=?").run(id2)
+  assert.deepEqual(releaseConsentHolds(ctx(f), { now: later }), { filed: 1, dropped: 0 })
+  assert.deepEqual(holds(f), [])
 })

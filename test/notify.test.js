@@ -42,7 +42,7 @@ async function setup(t, opts = {}) {
   db.prepare('UPDATE conversations SET agent_device_id=? WHERE id=?').run(workBox, 'work')
   if (opts.coordinator !== false) setCoordinatorConvoId(db, alice.id, 'coord', Date.now())
   const stub = stubApns()
-  const pipeline = makePushPipeline({ db, hub, apnsClient: stub, coalesceMs: 20, consentHoldMs: opts.holdMs ?? 40, consentCardHoldMs: opts.cardHoldMs ?? 0 })
+  const pipeline = makePushPipeline({ db, hub, apnsClient: stub, coalesceMs: 20, consentHoldMs: opts.holdMs ?? 40, consentCardHoldMs: opts.cardHoldMs ?? 0, cardHoldRecheckMs: opts.recheckMs ?? 20 })
   t.after(() => pipeline.close())
   const phone = registerDevice(db, alice.id, 'phone')
   const emit = (convoId, type, payload, hint) => {
@@ -229,6 +229,18 @@ test('consent card hold: a card held for the Coordinator (src/consent-hold.js) p
   ctx.emit('work', 'permission_request', { kind: 'agent_spawn', request_id: 'sp2', from_device_id: ctx.workBox })
   await new Promise((res) => setTimeout(res, 100))
   assert.equal(ctx.stub.calls.length, 2)
+})
+
+test('consent card hold: when the hold ends early (the mirror is filed, the row goes), the push follows within a recheck, not at the original due time', async (t) => {
+  const ctx = await setup(t, { holdMs: 40, cardHoldMs: 60000, recheckMs: 20 })
+  createSpawnRequest(ctx.db, { id: 'sp1', userId: ctx.alice.id, fromDeviceId: ctx.workBox, fromConvoId: 'work', targetDeviceId: ctx.workBox, workdir: '/w', task: 't' })
+  ctx.db.prepare("INSERT INTO consent_holds(kind, ask_key, user_id, due_at, args, created_at) VALUES('spawn','sp1',?,?,'{}',?)").run(ctx.alice.id, Date.now() + 60000, Date.now())
+  ctx.emit('work', 'permission_request', { kind: 'agent_spawn', request_id: 'sp1', from_device_id: ctx.workBox })
+  await new Promise((res) => setTimeout(res, 100))
+  assert.equal(ctx.stub.calls.length, 0)
+  ctx.db.prepare("DELETE FROM consent_holds WHERE ask_key='sp1'").run()
+  await new Promise((res) => setTimeout(res, 80))
+  assert.equal(ctx.stub.calls.length, 1)
 })
 
 test('consent hold: a chat invite card is held and skipped once answered', async (t) => {

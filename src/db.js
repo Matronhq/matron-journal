@@ -397,13 +397,15 @@ CREATE INDEX IF NOT EXISTS idx_consent_decisions_user ON consent_decisions(user_
 -- Consent card holds (src/consent-hold.js): an ask the Coordinator may
 -- decide, whose tracker mirror is filed only when due_at passes and the ask
 -- still waits. args is the filing's own input as JSON (the ask's key, and
--- the card payload a spawn or chat mirror is written from).
+-- the card payload a spawn or chat mirror is written from); attempts counts
+-- filings that failed, so one that keeps failing is given up.
 CREATE TABLE IF NOT EXISTS consent_holds(
   kind       TEXT NOT NULL CHECK(kind IN ('spawn','chat','transfer')),
   ask_key    TEXT NOT NULL,
   user_id    INTEGER NOT NULL,
   due_at     INTEGER NOT NULL,
   args       TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   PRIMARY KEY(kind, ask_key)
 );

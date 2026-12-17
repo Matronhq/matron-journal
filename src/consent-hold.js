@@ -47,7 +47,12 @@ function coordinatorOf({ db, hub, waker }, userId) {
   if (!getConsentEnabled(db, userId) || panicLock(db, userId)) return null
   const convoId = getCoordinatorConvoId(db, userId)
   if (!convoId) return null
-  const deviceId = db.prepare('SELECT agent_device_id FROM conversations WHERE id=? AND owner_user_id=?').get(convoId, userId)?.agent_device_id
+  // The answer route takes the Coordinator's answers only from a top-level
+  // conversation (src/consent-http.js coordinatorCaller): a child one can
+  // decide nothing.
+  const convo = db.prepare('SELECT agent_device_id, parent_convo_id FROM conversations WHERE id=? AND owner_user_id=?').get(convoId, userId)
+  if (!convo || convo.parent_convo_id != null) return null
+  const deviceId = convo.agent_device_id
   if (!Number.isInteger(deviceId)) return null
   if (deviceState({ db, hub, waker }, userId, deviceId) === 'offline') return null
   return { convoId, deviceId, private: isPrivateDevice(db, deviceId) }
@@ -168,22 +173,37 @@ export function consentHoldDue(db, kind, key) {
   }
 }
 
+// Has the ask a mirror already? (A filing that committed before a restart
+// cut the hold's removal short, or one another path made.)
+function askHasMirror(db, kind, key) {
+  if (kind === 'spawn') return !!db.prepare('SELECT item_id FROM agent_spawn_requests WHERE id=?').get(key.spawnId)?.item_id
+  if (kind === 'chat') return !!db.prepare('SELECT item_id FROM convo_agents WHERE convo_id=? AND agent_device_id=?').get(key.roomId, key.agentDeviceId)?.item_id
+  return !!getTransfer(db, key.transferId)?.item_id
+}
+
+// A filing that keeps failing is given up after this many sweeps; the card
+// in its conversation, and the Coordinator, can still answer the ask.
+export const HOLD_FILING_ATTEMPTS_MAX = 10
+
 // One pass over the holds (every sweep tick). An ask that stopped waiting
 // loses its hold with nothing filed: the Coordinator, or the user on the
 // card, answered it. A hold whose time is up, or whose ask the Coordinator
-// can no longer decide, files its mirror. → { filed, dropped }.
+// can no longer decide, files its mirror, and loses the hold only once the
+// mirror exists: a failed filing is tried again at the next sweep.
+// → { filed, dropped }.
 export function releaseConsentHolds(ctx, { now = Date.now() } = {}) {
   const { db } = ctx
   let filed = 0
   let dropped = 0
   let rows = []
   try {
-    rows = db.prepare('SELECT kind, ask_key, user_id, due_at, args FROM consent_holds ORDER BY due_at').all()
+    rows = db.prepare('SELECT kind, ask_key, user_id, due_at, args, attempts FROM consent_holds ORDER BY due_at').all()
   } catch (err) {
     console.error('consent hold: reading the holds failed', err)
     return { filed, dropped }
   }
   const del = db.prepare('DELETE FROM consent_holds WHERE kind=? AND ask_key=?')
+  const failed = db.prepare('UPDATE consent_holds SET attempts=attempts+1 WHERE kind=? AND ask_key=?')
   for (const h of rows) {
     try {
       const { key, args } = JSON.parse(h.args)
@@ -193,9 +213,15 @@ export function releaseConsentHolds(ctx, { now = Date.now() } = {}) {
       const same = row && (h.kind !== 'chat' || row.created_at === key.createdAt)
       if (!same) { del.run(h.kind, h.ask_key); dropped += 1; continue }
       if (h.due_at > now && coordinatorMayDecide(ctx, h.user_id, h.kind, key, row)) continue
-      del.run(h.kind, h.ask_key)
-      fileNow(ctx, h.kind, args)
-      filed += 1
+      if (fileNow(ctx, h.kind, args) || askHasMirror(db, h.kind, key)) {
+        del.run(h.kind, h.ask_key)
+        filed += 1
+      } else if (h.attempts + 1 >= HOLD_FILING_ATTEMPTS_MAX) {
+        del.run(h.kind, h.ask_key)
+        console.error(`consent hold: gave up filing the ${h.kind} card ${h.ask_key} after ${HOLD_FILING_ATTEMPTS_MAX} tries; it can still be answered in its conversation`)
+      } else {
+        failed.run(h.kind, h.ask_key)
+      }
     } catch (err) {
       console.error('consent hold: releasing a hold failed', err)
     }
