@@ -3753,6 +3753,20 @@ detail:'own_session_cap', cap}` and the ask stays for the user (it does not
 fall back to the cause check). They do not count toward the daily cap on
 chats and spawns.
 
+**Relayed chats between the user's own sessions (opt-in).** With
+`MATRON_COORDINATOR_OWN_SESSION_CHATS=1`, the operator can also set
+`MATRON_COORDINATOR_OWN_SESSION_CHATS_RELAYED=1` (alone it does nothing;
+any other value is off; off is the default). Then a chat ask that meets
+every condition above except the last, because the Coordinator had a hand
+in it, is approved under the setting too, unless its relay traces to the
+user's own words or tap: that ask is approved on its root, as without the
+setting, so the decision row keeps the root. Everything else above still
+holds: the Coordinator's own chat asks, user-only, protected and private
+boxes, other people and journals, an integration in the ask's lineage
+(**403** `integration_ask`), spawns and transfers are unchanged. The decision
+row records `cause_kind 'setting'`, `cause_ref 'own_session_chats_relayed'`,
+and the approval counts toward the own-session cap above.
+
 **Spawns onto the user's own boxes (opt-in).** The operator can set
 `MATRON_COORDINATOR_OWN_BOX_SPAWNS=1` (any other value, or none, is off; off
 is the default). With it on, a **spawn** ask (`kind:'spawn'`) is approved
