@@ -569,8 +569,10 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     // A consent card the Coordinator may decide waits for it: the push goes
     // out after the hold only if the ask is still waiting on someone.
     const p = event.payload
+    // A card held for the Coordinator (src/consent-hold.js) waits in every
+    // notification mode, as its tracker mirror does.
     if (!noHold && event.type === 'permission_request' && p && (p.kind === 'agent_spawn' || p.kind === 'agent_chat')
-      && holdsConsent(db, userId, mode, p.from_device_id)) {
+      && (holdsConsent(db, userId, mode, p.from_device_id) || cardHeld(p) != null)) {
       holdConsentPush(p, event.ts ?? now(), () => sendAlert(userId, event, convo, cls, key, devices, originDeviceId), 'held consent push')
       return
     }
@@ -757,7 +759,11 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
       try { payload = JSON.parse(r.payload) } catch { continue }
       if (!payload || (payload.kind !== 'agent_spawn' && payload.kind !== 'agent_chat')) continue
       if (!consentStillPending(db, payload)) continue
-      if (!holdsConsent(db, r.user_id, effectiveEvents(db, r.user_id).mode, payload.from_device_id)) continue
+      // Past the ordinary window only a card still held for the Coordinator
+      // was mid-hold; any other pushed long ago and must not push again.
+      const held = cardHeld(payload) != null
+      if (!held && r.ts <= now - consentHoldMs - resumeSlackMs) continue
+      if (!held && !holdsConsent(db, r.user_id, effectiveEvents(db, r.user_id).mode, payload.from_device_id)) continue
       const event = { seq: r.seq, convo_id: r.convo_id, ts: r.ts, sender: r.sender, type: r.type, payload }
       holdConsentPush(payload, r.ts, () => onAppend(r.user_id, event, null, undefined, { noHold: true }), 'resumed consent push')
       n += 1

@@ -243,6 +243,28 @@ test('consent card hold: when the hold ends early (the mirror is filed, the row 
   assert.equal(ctx.stub.calls.length, 1)
 })
 
+test('consent card hold: a held card waits outside Coordinator mode too', async (t) => {
+  const ctx = await setup(t, { holdMs: 40, cardHoldMs: 250 })
+  setNotifyPrefs(ctx.db, ctx.alice.id, { mode: 'all' })
+  createSpawnRequest(ctx.db, { id: 'sp1', userId: ctx.alice.id, fromDeviceId: ctx.workBox, fromConvoId: 'work', targetDeviceId: ctx.workBox, workdir: '/w', task: 't' })
+  ctx.db.prepare("INSERT INTO consent_holds(kind, ask_key, user_id, due_at, args, created_at) VALUES('spawn','sp1',?,?,'{}',?)").run(ctx.alice.id, Date.now() + 250, Date.now())
+  ctx.emit('work', 'permission_request', { kind: 'agent_spawn', request_id: 'sp1', from_device_id: ctx.workBox })
+  await tick()
+  assert.equal(ctx.stub.calls.length, 0, 'held in every-session mode')
+  await new Promise((res) => setTimeout(res, 350))
+  assert.equal(ctx.stub.calls.length, 1)
+})
+
+test('resumeHeldConsent with a card hold: past the ordinary window, only a card still held for the Coordinator is resumed', async (t) => {
+  const ctx = await setup(t, { holdMs: 40, cardHoldMs: 300000 })
+  createSpawnRequest(ctx.db, { id: 'sp1', userId: ctx.alice.id, fromDeviceId: ctx.workBox, fromConvoId: 'work', targetDeviceId: ctx.workBox, workdir: '/w', task: 't' })
+  append(ctx.db, { userId: ctx.alice.id, convoId: 'work', sender: 'agent:box', type: 'permission_request', payload: { kind: 'agent_spawn', request_id: 'sp1', from_device_id: ctx.workBox } })
+  const later = Date.now() + 120000
+  assert.equal(ctx.pipeline.resumeHeldConsent(later), 0, 'no hold row: it pushed after the ordinary hold, long before the restart')
+  ctx.db.prepare("INSERT INTO consent_holds(kind, ask_key, user_id, due_at, args, created_at) VALUES('spawn','sp1',?,?,'{}',?)").run(ctx.alice.id, later + 60000, Date.now())
+  assert.equal(ctx.pipeline.resumeHeldConsent(later), 1, 'still held: resumed')
+})
+
 test('consent hold: a chat invite card is held and skipped once answered', async (t) => {
   const ctx = await setup(t)
   upsertConversation(ctx.db, { id: 'room', ownerUserId: ctx.alice.id, title: 'room' })

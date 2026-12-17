@@ -9796,7 +9796,7 @@ never buzzes a phone:
 - **Consent cards held for the Coordinator.** With
   `MATRON_CONSENT_CARD_HOLD_MS` set (default `0`, off), a card's push waits
   until its tracker mirror is due (see "Consent card hold"), when that is
-  later than the consent hold above.
+  later than the consent hold above, in every notification mode.
 
 ### Consent card hold
 
