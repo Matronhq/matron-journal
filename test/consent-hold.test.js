@@ -8,6 +8,7 @@ import { fleet, parkSpawn, parkInviteAsk, answer, settle } from './consent-fleet
 import { getSpawn } from '../src/spawns.js'
 import { getTransfer } from '../src/transfers.js'
 import { recordJoined } from '../src/participants.js'
+import { createItem } from '../src/items.js'
 import { releaseConsentHolds, consentHoldDue, HOLD_FILING_ATTEMPTS_MAX } from '../src/consent-hold.js'
 
 const HOLD = 300000
@@ -135,4 +136,16 @@ test('a filing that fails keeps its hold for the next sweep, and is given up aft
   f.s.db.prepare("UPDATE consent_holds SET args=json_set(args, '$.args.card', NULL) WHERE ask_key=?").run(id2)
   assert.deepEqual(releaseConsentHolds(ctx(f), { now: later }), { filed: 1, dropped: 0 })
   assert.deepEqual(holds(f), [])
+})
+
+test('a renewed chat ask whose row still names the old, closed mirror is not taken as filed: a failed filing keeps its hold', async (t) => {
+  const f = await fleet(t, { consentCardHoldMs: HOLD })
+  await parkInviteAsk(f)
+  // The row still points at a closed mirror of an earlier ask.
+  const { item } = createItem(f.s.db, { userId: f.alice.id, kind: 'question', title: 'old ask', createdBy: 'agent', originConvoId: 'room', originDeviceId: f.askerDev.deviceId })
+  f.s.db.prepare("UPDATE items SET state='closed' WHERE id=?").run(item.id)
+  f.s.db.prepare("UPDATE convo_agents SET item_id=? WHERE convo_id='room' AND agent_device_id=?").run(item.id, f.targetDev.deviceId)
+  f.s.db.prepare("UPDATE consent_holds SET args=json_set(args, '$.args.card', NULL)").run()
+  assert.deepEqual(releaseConsentHolds(ctx(f), { now: Date.now() + HOLD + 1000 }), { filed: 0, dropped: 0 })
+  assert.equal(holds(f).length, 1)
 })

@@ -177,7 +177,13 @@ export function consentHoldDue(db, kind, key) {
 // cut the hold's removal short, or one another path made.)
 function askHasMirror(db, kind, key) {
   if (kind === 'spawn') return !!db.prepare('SELECT item_id FROM agent_spawn_requests WHERE id=?').get(key.spawnId)?.item_id
-  if (kind === 'chat') return !!db.prepare('SELECT item_id FROM convo_agents WHERE convo_id=? AND agent_device_id=?').get(key.roomId, key.agentDeviceId)?.item_id
+  // A renewed chat row keeps the item_id of the ask before it, whose mirror
+  // was closed when that ask was answered or expired: only an open mirror
+  // is this ask's.
+  if (kind === 'chat') {
+    return !!db.prepare(`SELECT 1 FROM convo_agents ca JOIN items i ON i.id = ca.item_id
+      WHERE ca.convo_id=? AND ca.agent_device_id=? AND i.state='open'`).get(key.roomId, key.agentDeviceId)
+  }
   return !!getTransfer(db, key.transferId)?.item_id
 }
 

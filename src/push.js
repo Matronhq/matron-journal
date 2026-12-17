@@ -727,6 +727,17 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
       : consentHoldDue(db, 'chat', { roomId: payload.room_id, agentDeviceId: payload.target_device_id })
   }
 
+  // Was the card's held mirror filed so recently that its push, which
+  // follows the hold row by up to a recheck, may not have gone out before a
+  // restart? Only for a card that was held (consentCardHoldMs on).
+  function mirrorJustFiled(payload, at) {
+    if (!(consentCardHoldMs > 0)) return false
+    const row = payload.kind === 'agent_spawn'
+      ? db.prepare('SELECT i.created_at FROM agent_spawn_requests r JOIN items i ON i.id = r.item_id WHERE r.id=?').get(payload.request_id)
+      : db.prepare('SELECT i.created_at FROM convo_agents ca JOIN items i ON i.id = ca.item_id WHERE ca.convo_id=? AND ca.agent_device_id=?').get(payload.room_id, payload.target_device_id)
+    return !!row && row.created_at > at - cardHoldRecheckMs - resumeSlackMs
+  }
+
   // Hold a consent card's push for the consent hold from the card's time,
   // then for as long as its card is held for the Coordinator: until the
   // hold is due, or sooner once the hold is gone (the sweep filed the mirror
@@ -761,7 +772,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
       if (!consentStillPending(db, payload)) continue
       // Past the ordinary window only a card still held for the Coordinator
       // was mid-hold; any other pushed long ago and must not push again.
-      const held = cardHeld(payload) != null
+      const held = cardHeld(payload) != null || mirrorJustFiled(payload, now)
       if (!held && r.ts <= now - consentHoldMs - resumeSlackMs) continue
       if (!held && !holdsConsent(db, r.user_id, effectiveEvents(db, r.user_id).mode, payload.from_device_id)) continue
       const event = { seq: r.seq, convo_id: r.convo_id, ts: r.ts, sender: r.sender, type: r.type, payload }
