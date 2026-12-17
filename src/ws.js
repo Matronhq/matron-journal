@@ -2152,6 +2152,8 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
             standingApproved = result.status === 200
           } catch (err) {
             console.error('agent_invite: standing chat target approval failed; filing the card', err)
+            // An approval that committed before the throw already answered the ask.
+            standingApproved = getParticipant(db, msg.room_id, msg.target_device_id)?.state !== 'awaiting_user'
           }
           if (standingApproved) break
         }

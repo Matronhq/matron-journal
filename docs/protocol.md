@@ -3942,8 +3942,9 @@ messages a room cause spans (a `room:<id>` cite with no seq stands for the
 room's recorded messages in the 48 h before the ask; a `room:<id>#<idem>` cite
 is the one message that idem names, or that bare cite when it names none). A turn whose cause list
 the bridge cut short (`other`, ref `truncated`) counts as holding one, at any
-depth, while the journal has an integration device (any user's); so do a cause list it cannot read and a lineage too deep or
-long to follow. On a journal that never had one they cannot hide one, and
+depth, while the journal has an integration device (any user's); so do a cause list it cannot read, a lineage too deep or
+long to follow, and a cite of a room message older than the 14 days the
+journal keeps its recorded hops (its flag may have been pruned). On a journal that never had one they cannot hide one, and
 count as nothing. An `integration` cause itself always counts. Each recorded
 hop keeps its answer (`cause_hops.integration`, `lineage_checked` = 1),
 worked out when it is recorded, so a room cite reads the flags of its recorded messages

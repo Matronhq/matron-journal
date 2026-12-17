@@ -5,7 +5,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fleet, parkInviteAsk, settle } from './consent-fleet.js'
-import { upsertConversation } from '../src/journal.js'
+import { upsertConversation, append } from '../src/journal.js'
+import { HOP_TTL_MS } from '../src/cause-hops.js'
 import { getParticipant } from '../src/participants.js'
 import { coordinatorApprovalsSince } from '../src/consent.js'
 import { parseStandingChatTargets, standingChatApprovalsSince } from '../src/standing-chat-targets.js'
@@ -112,4 +113,37 @@ test('a room that already holds another user\'s box keeps the card', async (t) =
   f.s.db.prepare("INSERT INTO convo_agents(convo_id, agent_device_id, state, initiator_device_id, created_at) VALUES('room', ?, 'joined', ?, ?)").run(bobDev.deviceId, f.askerDev.deviceId, Date.now())
   await parkInviteAsk(f)
   await expectCard(f)
+})
+
+// A room message the ask cites: recent, or older than the journal keeps its
+// hops. → its seq.
+const roomMessage = (f, { old = false } = {}) => {
+  const { seq } = append(f.s.db, { userId: f.alice.id, convoId: 'room', sender: 'agent:coord-box', type: 'text', payload: { body: 'please hand this on' } })
+  if (old) f.s.db.prepare('UPDATE events SET ts=? WHERE user_id=? AND seq=?').run(Date.now() - HOP_TTL_MS - 2 * 3600 * 1000, f.alice.id, seq)
+  return seq
+}
+const haveIntegration = (f) => f.s.db.prepare("INSERT INTO devices(user_id, kind, name, token_hash, created_at) VALUES(?, 'integration', 'ci', ?, ?)").run(f.alice.id, `integ-${Math.random()}`, Date.now())
+
+test('an old cited message with an integration behind it keeps the card, before and after its hop is pruned', async (t) => {
+  for (const pruned of [false, true]) {
+    const f = await standing(t)
+    haveIntegration(f)
+    const seq = roomMessage(f, { old: true })
+    if (!pruned) {
+      f.s.db.prepare("INSERT INTO cause_hops(user_id, key, room_id, seq, from_convo_id, coordinator, causes, integration, lineage_checked, created_at) VALUES(?,?,?,?,?,0,?,1,1,?)")
+        .run(f.alice.id, `room:room@${seq}`, 'room', seq, 'ask', JSON.stringify([integration]), Date.now())
+    }
+    await parkInviteAsk(f, { causes: [{ kind: 'room_message', ref: `room:room@${seq}` }] })
+    await expectCard(f)
+    assert.deepEqual(decisions(f), [], pruned ? 'pruned' : 'kept')
+  }
+})
+
+test('a recent cited message with a clean lineage still opens at once', async (t) => {
+  const f = await standing(t)
+  haveIntegration(f)
+  const seq = roomMessage(f)
+  await parkInviteAsk(f, { causes: [{ kind: 'room_message', ref: `room:room@${seq}` }] })
+  await f.target.waitFor((x) => x.kind === 'invite' && x.room_id === 'room')
+  assert.equal(cards(f), 0)
 })

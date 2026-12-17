@@ -543,6 +543,15 @@ function scanUnder(db, userId, convoId, causes, depth, st) {
 // scan still follows. → { flagged, unchecked: [keys] }, or null when more
 // than ROOM_SPAN_ROWS_MAX of them are unchecked. A busy room whose messages
 // were all checked costs one lookup, however many there are.
+// Whether room message `seq` exists and is old enough that its hop may
+// have been pruned (prune: created_at before now - HOP_TTL_MS). A margin of
+// an hour covers the gap between the message and its hop being written.
+const PRUNE_MARGIN_MS = 60 * 60 * 1000
+function citedBeforeKeepWindow(db, userId, roomId, seq) {
+  const ev = db.prepare('SELECT ts FROM events WHERE user_id=? AND seq=? AND convo_id=?').get(userId, seq, roomId)
+  return !!ev && ev.ts < Date.now() - HOP_TTL_MS + PRUNE_MARGIN_MS
+}
+
 function roomHops(db, userId, ref, st) {
   let m = ROOM_REF_RE.exec(ref)
   let bare = null
@@ -562,6 +571,10 @@ function roomHops(db, userId, ref, st) {
     ? ['user_id=? AND room_id=? AND seq BETWEEN ? AND ?', [userId, m[1], Number(m[2]), Number(m[3] ?? m[2])]]
     : ['user_id=? AND room_id=? AND seq IS NOT NULL AND created_at BETWEEN ? AND ?', [userId, bare[1], st.createdAt - SELF_APPROVAL_USER_WINDOW_MS, st.createdAt]]
   if (db.prepare(`SELECT 1 FROM cause_hops WHERE ${where} AND integration=1 LIMIT 1`).get(...args)) return { flagged: true, unchecked: [] }
+  // An explicit cite of a message older than the keep window: its hop, and
+  // any integration flag on it, may have been pruned, so its lineage cannot
+  // be ruled clean. (A bare cite reads only the last 48 h, well inside it.)
+  if (m && citedBeforeKeepWindow(db, userId, m[1], Number(m[2]))) return null
   const rows = db.prepare(`SELECT key FROM cause_hops WHERE ${where} AND lineage_checked=0 ORDER BY seq LIMIT ?`).all(...args, ROOM_SPAN_ROWS_MAX + 1)
   return rows.length > ROOM_SPAN_ROWS_MAX ? null : { flagged: false, unchecked: rows.map((r) => r.key) }
 }
