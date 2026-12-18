@@ -2569,9 +2569,22 @@ else `{state, since, until}`:
   turn that started before the user wrote, so the reply is waiting for that
   turn to end. `until` is `null` while the turn runs. A client says the agent
   is busy with something else and the reply goes next, not that the agent is
-  working on it. Absent on every other state. (A bridge set to steer replies
-  into the running turn takes the reply in at once; the item still says
-  `queued` until that turn ends.)
+  working on it. Absent on every other state. A bridge that steers a reply
+  into the running turn says so with `item_taken` (below), and the item then
+  reads `running`.
+
+**`item_taken` (agent op).** `{op:'item_taken', convo_id, item_id,
+comment_id}` tells the journal that the owning bridge took the user's reply
+or tap `comment_id` into the turn its session is running. The journal clears
+the item's ask (`turn_requested_at`), so `working` reads `running` instead of
+`queued` behind the turn, and appends a `session_status` event carrying the
+conversation's state (`running`) so an open item view re-reads the item. It
+does this only when the item is the user's and owned by `convo_id`, that
+conversation belongs to this agent device and is `running`, and `comment_id`
+is the user's newest comment on the item: a later reply keeps its own wait.
+Otherwise nothing happens and nothing is sent back. A client gets
+`forbidden`; a frame missing any of the three ids gets `bad_request`. A
+journal without the op ignores it, as it does any unknown op.
 
 It is derived at read time from the item's last such write and the
 conversation's last turn start and end, like `origin_convo_title`: a turn

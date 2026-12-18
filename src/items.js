@@ -310,6 +310,27 @@ export function requestTurn(db, itemId, now = Date.now()) {
   }, now)
 }
 
+// The owning session took the user's reply or tap on the item into the turn
+// it is running (a bridge that steers item replies mid-turn), so the ask no
+// longer waits behind that turn: clear its stamp and the item reads `running`.
+// Guarded so it can only ever clear the ask it was told about:
+//   - the item is the user's, owned by `convoId`, and that conversation is
+//     this agent device's and is mid-turn;
+//   - `commentId` is the user's newest comment on the item. A later reply or
+//     tap (written after the bridge steered this one) keeps its own wait.
+// Returns true when the stamp was cleared.
+export function takeTurnRequest(db, { userId, deviceId, convoId, itemId, commentId }) {
+  const r = db.prepare(`UPDATE items SET turn_requested_at=NULL
+    WHERE id=? AND user_id=? AND origin_convo_id=? AND turn_requested_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM conversations cv WHERE cv.id=items.origin_convo_id AND cv.owner_user_id=items.user_id
+        AND cv.agent_device_id=? AND cv.session_state='running')
+      AND EXISTS (SELECT 1 FROM item_comments c WHERE c.id=? AND c.item_id=items.id AND c.author='user'
+        AND NOT EXISTS (SELECT 1 FROM item_comments l WHERE l.item_id=items.id AND l.author='user'
+          AND (l.created_at > c.created_at OR (l.created_at = c.created_at AND l.id > c.id))))`)
+    .run(itemId, userId, convoId, deviceId, commentId)
+  return r.changes > 0
+}
+
 // Same internal-column strip as rowToItem, plus `user_id`: every comment
 // route is already scoped to the caller's own user, so the field is noise.
 // `action` lifts meta.action (the label of the action button the user tapped)

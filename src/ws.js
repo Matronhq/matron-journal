@@ -46,6 +46,7 @@ import { coordinatorFor, getCoordinatorConvoId } from './coordinator.js'
 import { forwardPeopleMessage, isPeopleConvo } from './people-replies.js'
 import { forwardInboundMessage, isInboundConvo } from './inbound-replies.js'
 import { emitMarker } from './items-http.js'
+import { takeTurnRequest } from './items.js'
 import { withdrawForQueuedCancel } from './withdrawn-comments.js'
 import { getMission } from './missions.js'
 import { sanitizeConvoStatus, upsertConvoStatus } from './convo-status.js'
@@ -2564,6 +2565,30 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         } catch (err) {
           if (err.message === 'not_found') return fail('forbidden')
           throw err
+        }
+        break
+      }
+      case 'item_taken': {
+        // The owning bridge took the user's reply or tap on an item into the
+        // turn it is running (items.js takeTurnRequest): the item stops
+        // reading "queued behind the turn". The conversation's current
+        // state is fanned again so an open item view re-reads the item, as
+        // it does on any session_status for its conversation. Silent when
+        // nothing changed: a stale or foreign frame is never an error.
+        if (conn.kind !== 'agent') return fail('forbidden')
+        const ids = [msg.convo_id, msg.item_id, msg.comment_id]
+        if (!ids.every((v) => typeof v === 'string' && v && v.length <= 128)) return fail('bad_request')
+        const cleared = takeTurnRequest(db, {
+          userId: conn.userId, deviceId: conn.deviceId,
+          convoId: msg.convo_id, itemId: msg.item_id, commentId: msg.comment_id,
+        })
+        if (cleared) {
+          appendAndFan({
+            userId: conn.userId, convoId: msg.convo_id,
+            sender: `agent:${conn.name}`, type: 'session_status',
+            payload: { state: 'running' },
+            pushHint: { prevSessionState: 'running' },
+          })
         }
         break
       }
