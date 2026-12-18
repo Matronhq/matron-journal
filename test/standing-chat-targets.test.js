@@ -147,3 +147,15 @@ test('a recent cited message with a clean lineage still opens at once', async (t
   await f.target.waitFor((x) => x.kind === 'invite' && x.room_id === 'room')
   assert.equal(cards(f), 0)
 })
+
+test('a range cite that starts on a recent seq of another room but spans an old message of this room keeps the card', async (t) => {
+  const f = await standing(t)
+  haveIntegration(f)
+  upsertConversation(f.s.db, { id: 'other', ownerUserId: f.alice.id, title: 'other', agentDeviceId: f.askerDev.deviceId })
+  const { seq: start } = append(f.s.db, { userId: f.alice.id, convoId: 'other', sender: 'agent:asker-box', type: 'text', payload: { body: 'elsewhere' } })
+  const old = roomMessage(f, { old: true })
+  const end = roomMessage(f)
+  assert.ok(start < old && old < end)
+  await parkInviteAsk(f, { causes: [{ kind: 'room_message', ref: `room:room@${start}-${end}` }] })
+  await expectCard(f)
+})
