@@ -302,10 +302,12 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     // lock is dropped too.
     if (isPanicLocked(db, userId)) return
     // `device` is as it was when the push was built, and a queued one may
-    // be sent a while later: a device signed out since gets nothing. (One
-    // that registered another push token meanwhile still gets the push at
-    // the old one, with the fixed text only: currentKey below.)
-    if (!db.prepare("SELECT 1 FROM devices WHERE id=? AND user_id=? AND kind='client'").get(device.id, userId)) return
+    // be sent a while later: a device signed out since gets nothing, and
+    // nor does an old push token the device has replaced or cleared since
+    // (it may now belong to another install). The device's next push goes
+    // to its current token.
+    const now = db.prepare("SELECT apns_token, apns_env FROM devices WHERE id=? AND user_id=? AND kind='client'").get(device.id, userId)
+    if (!now || now.apns_token !== device.apns_token || now.apns_env !== device.apns_env) return
     // Badge must reflect unread state as of the moment we actually transmit,
     // not whenever the push was built/scheduled — a coalesced or trailing
     // push can sit queued for up to `coalesceMs`, during which more events

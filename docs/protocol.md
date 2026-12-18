@@ -481,7 +481,9 @@ the machine-checkable version of this page.
   X25519 bytes as unpadded base64url (43 characters); anything else is 400
   `{error:'bad_request'}`. Each registration replaces the key, so one without
   `push_key` (or with `null`) ends content for that device, and unregistering
-  drops it with the token.
+  drops it with the token. A push still waiting to be sent (a coalesced one)
+  is dropped if the device has registered another token, or none, since it
+  was built: it never goes to a token the device has given up.
   Which events push is decided by the user's synced notification settings
   and the device's own level (`GET`/`PUT /notify`). By default, for a user
   with a Coordinator, no session's finished turn pushes, the Coordinator's
@@ -4753,6 +4755,11 @@ user, from an app, sends no `as_convo_id`.
   sends the offer on. **Keep it here** settles it as `refused`. A tap on a
   question that is already settled is **409 `handover_settled`**. An agent
   can't tap, as with every action.
+- **Accept** checks the rules again, in case either box changed while the
+  offer waited: a box turned private, or back, is **409
+  `privacy_mismatch`**; a box made user-only since an offer that never
+  had the user's tap is **409 `needs_user_tap`** (offer it again, and it
+  waits for the tap).
 - **Accept** moves `origin_convo_id` / `origin_device_id` to the target. From
   then on, the user's replies and taps, the wake, the voice-note
   transcription and `GET /items?convo=` all follow the new owner. Without a
@@ -6193,9 +6200,10 @@ Events are recorded for every account; only the feed is bound to one.
 - `last_seq` is the account's latest sequence number (0 when it has none),
   whether or not it is in the page.
 - A missing or wrong token is **401** `unauthenticated`, and counts against
-  the caller address's budget, the one `/login` and the alerts webhook
-  share; once it is spent, every request from that address is **429**
-  `rate_limited`, the right token included. The token is bound
+  the caller address's own feed budget (5/min), kept apart from the one
+  `/login` and the alerts webhook share, so failed sign-ins from a shared
+  address never lock the feed's reader out; once it is spent, every request
+  from that address is **429** `rate_limited`, the right token included. The token is bound
   to one account and only ever returns that account's events. It is not a
   device token: it authenticates nothing else, and a device token cannot
   read the feed. Compared in constant time.
@@ -8427,7 +8435,7 @@ Two optional lists say which other journals may federate with this one:
 | Variable | |
 |---|---|
 | `MATRON_FEDERATION_ALLOW_JOURNALS` | comma-separated hosts. When set, only these journals |
-| `MATRON_FEDERATION_DENY_JOURNALS` | comma-separated hosts never allowed, even if also allowed |
+| `MATRON_FEDERATION_DENY_JOURNALS` | comma-separated hosts never allowed, even if also allowed; a host without a port is denied on every port |
 
 With no allow list, any journal a user exchanges an invite with may
 federate: the invite is the trust. A refused journal's envelopes are
@@ -8638,8 +8646,11 @@ few seconds. The rules:
   everything queued for the peer. They do not wait behind earlier ops on
   their own subject, and may cancel what is still waiting there.
 - **Limits.** A peer may have at most 10,000 waiting ops (queued or dead)
-  and 50 MiB of them. Past that, a new op for that peer fails at once
-  instead of the queue growing. Urgent ops are never refused for space.
+  and 50 MiB of them, and each user at most half of that (5,000 and
+  25 MiB), so one user's backlog to a host cannot stop everyone else's. Past either, a
+  new op for that peer fails at once instead of the queue growing; a route
+  that would queue one answers **503** `outbox_full` with `Retry-After`.
+  Urgent ops are never refused for space.
 
 ```
 GET  /federation/outbox[?state=dead|queued|sent|cancelled]   {entries:[{id, peer, op, subject, state, attempts, last_status, last_error, created_at, ended_at}]}
@@ -8648,7 +8659,8 @@ POST /federation/outbox/discard {peer}                       {discarded}
 ```
 
 Client devices only (`403` to an agent). A client sees only its own
-user's entries, and never their bodies.
+user's entries, and never their bodies. Resend is limited to 10 a minute
+per user (**429** `rate_limited`).
 
 ### Calling another journal
 
@@ -8659,7 +8671,8 @@ Every request a journal makes to another journal follows these rules:
   must be public. Refused: loopback, private (10/8, 172.16/12,
   192.168/16), link-local and metadata (169.254/16, fe80::/10), CGNAT
   (100.64/10), ULA (fc00::/7), multicast, documentation, benchmarking and
-  reserved ranges, and IPv4 written inside IPv6 (mapped, NAT64, 6to4).
+  reserved ranges, and IPv4 written inside IPv6 (mapped, IPv4-compatible
+  `::/96`, NAT64, 6to4, Teredo `2001::/32`).
   `MATRON_FEDERATION_ALLOW_HOSTS` (comma-separated host names or
   addresses) lets the operator allow a peer on a LAN or tailnet.
 - The connection goes to the checked address, while TLS still verifies
@@ -8720,6 +8733,8 @@ POST   /contacts/invites/accept {link}   202 {contact, pending:'peer'}
 used_at, used_by, revoked_at}`. Client devices only: an agent gets `403`
 on every one of these, and never sees a link, but for the one ask below.
 While federation is off they answer `409 blocked_by: federation_off`.
+Open and accept fetch the other journal's key, so together they are
+limited to 20 a minute per user (**429** `rate_limited`).
 
 **An agent's ask.** An agent may ask for an invite; it never gets one.
 
@@ -9527,7 +9542,9 @@ every inbound frame *after* hello re-checks the device row still exists
 every *registered* connection's device row, so a revoked device that just
 listens without ever sending — a lost or compromised phone — is cut off
 too, with the same error frame and `4001` close. WS enforcement is
-therefore **next-frame or ≤60s, whichever comes first**.
+therefore **next-frame or ≤60s, whichever comes first** for the CLI. A
+revoke from an app (`POST /devices/:id/revoke`) closes the device's open
+sockets at once, with the same frame and close code.
 `matron-admin device list <username>` shows each device's kind, cursor,
 and last-seen time. Room membership goes with the row — see "Device
 revocation clears room membership" under agent chat. A private device's

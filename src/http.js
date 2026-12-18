@@ -73,7 +73,7 @@ import { revokeAllIntegrations, deliverIntegrationFan } from './integration-mana
 import { readerOf, shapeEvents } from './integration-text.js'
 import { handleSummariseRoute } from './summarise-http.js'
 import { securityLogFor, withRequestScope, handleSecurityFeed, deviceTarget, keyTarget, requestSourceIp } from './security-log.js'
-import { panicLock, lockedBody, refuseLockedClient, clientAuthDead } from './panic.js'
+import { panicLock, lockedBody, refuseLockedClient, clientAuthDead, closeDeviceSockets } from './panic.js'
 import { handlePanic, handlePanicUnlock } from './panic-lock.js'
 
 // A device name on its way to a client: same sieve and cap the live consent
@@ -995,7 +995,12 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // it. An account with no key: today's unsigned revoke.
         // Recorded once the revoke has committed; `who.name` is the calling
         // device's, which may be the one just signed out.
-        const revoked = () => securityLog.record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(revokedId), decidedBy: 'user' })
+        // Its open sockets close now, as the revocation sweep would close
+        // them within a minute: a revoked device stops receiving at once.
+        const revoked = () => {
+          securityLog.record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(revokedId), decidedBy: 'user' })
+          if (hub) closeDeviceSockets(hub, who.userId, [revokedId], null)
+        }
         if (revokedId === who.deviceId && hasActiveKey(db, who.userId)) {
           if (!signOutOwnedDevice(db, who.userId, revokedId)) return json(res, 404, { error: 'not_found' })
           revoked()
@@ -1607,6 +1612,12 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
       if (e.statusCode === 400) return json(res, 400, { error: 'bad_request' })
       if (e.statusCode === 423) return json(res, 423, e.body)
       if (e.statusCode === 401 && e.body) return json(res, 401, e.body)
+      // Too much is already waiting to go to that journal: a passing state,
+      // not a server fault. Every route that queues for a peer answers 503.
+      if (e.message === 'outbox_full') {
+        res.setHeader('Retry-After', '300')
+        return json(res, 503, { error: 'outbox_full' })
+      }
       // Never leak e.message to the client (could echo internals like a SQL
       // error) — log it server-side instead.
       console.error('http handler error:', e)
