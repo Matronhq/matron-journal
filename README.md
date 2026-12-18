@@ -189,6 +189,7 @@ on each dev box, then sign in from an app with your journal URL + username.
 | `MATRON_FCM_PROJECT_ID` | the key file's `project_id` | Firebase project to send through, when it differs from the key file's |
 | `MATRON_FCM_DISABLED` | unset | `1` or `true` switches Android push off |
 | `MATRON_PUSH_HOLD_MS` | `60000` | How long a push about an item that needs the user waits; it goes out only if the item still needs them then. `0` sends at once. Consent cards in Coordinator mode wait as long, but at least 30 s |
+| `MATRON_CONSENT_CARD_HOLD_MS` | `0` | How long a consent card (spawn, chat, file transfer) that the Coordinator may decide is kept out of the user's tracker, with its push held as long, so the Coordinator answers it first. The card is still in its conversation. `0` files every card at once |
 | `MATRON_PUSH_GATEWAY_URL` | unset | Push relay URL when you have no APNs key — see Push relay section |
 | `MATRON_RELAY_PORT` / `MATRON_RELAY_BIND` | `9821` / `127.0.0.1` | matron-push-relay only |
 
