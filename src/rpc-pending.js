@@ -45,17 +45,32 @@ export function makeRpcPending({ ttlMs = RPC_PENDING_TTL_MS, maxPerBox = RPC_PEN
     lastSweep = t
     for (const [key, m] of byBox) prune(key, m, t)
   }
-  // And when no requests come at all: a timer, running only while something
-  // is waiting, sweeps once a TTL. Unref'd, so it never holds the process
-  // open; it stops itself once the list is empty.
+  // And when no requests come at all: a timer set for the earliest expiry
+  // (each box's first entry is its earliest), so nothing outlives its TTL
+  // by more than a moment. It runs only while something is waiting, is
+  // unref'd so it never holds the process open, and stops once the list is
+  // empty.
   let timer = null
+  let timerAt = Infinity
   function schedule() {
-    if (timer || byBox.size === 0) return
+    let earliest = Infinity
+    for (const m of byBox.values()) {
+      const first = m.values().next().value
+      if (first < earliest) earliest = first
+    }
+    if (earliest === Infinity) {
+      if (timer) { clearTimeout(timer); timer = null; timerAt = Infinity }
+      return
+    }
+    if (timer && timerAt <= earliest) return
+    if (timer) clearTimeout(timer)
+    timerAt = earliest
     timer = setTimeout(() => {
       timer = null
+      timerAt = Infinity
       sweep(now(), true)
       schedule()
-    }, ttlMs)
+    }, Math.max(0, earliest - now()) + 1)
     timer.unref?.()
   }
 

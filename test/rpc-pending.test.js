@@ -63,10 +63,13 @@ test('a box that gets no more requests still loses its expired entries', () => {
   assert.equal(p.size(), 1)
 })
 
-test('expired entries are swept on a timer when no further request comes', async () => {
-  const p = makeRpcPending({ ttlMs: 30 })
+test('each entry is swept on a timer soon after its own expiry, with no further request', async () => {
+  const p = makeRpcPending({ ttlMs: 200 })
   p.add(1, 10, 20, 'a')
+  await new Promise((r) => setTimeout(r, 100))
+  p.add(1, 11, 20, 'b') // staggered: expires 100 ms after 'a'
+  await new Promise((r) => setTimeout(r, 150)) // 'a' is past its TTL, 'b' is not
   assert.equal(p.size(), 1)
-  await new Promise((r) => setTimeout(r, 120))
+  await new Promise((r) => setTimeout(r, 100)) // now 'b' is too
   assert.equal(p.size(), 0)
 })
