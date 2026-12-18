@@ -61,6 +61,7 @@ import { seedRoutines } from './routines.js'
 import { startStallWakeSweep } from './stall-wake.js'
 import { startAutoArchiveSweep } from './archive.js'
 import { sealStoredTokens } from './github-accounts.js'
+import { CONSENT_CARD_HOLD_MS_DEFAULT } from './consent-hold.js'
 import { CONSENT_DAILY_CAP_DEFAULT, CONSENT_ROUTINE_CAP_DEFAULT, CONSENT_TRANSFER_DAILY_CAP_DEFAULT, CONSENT_OWN_SESSION_CHAT_CAP_DEFAULT } from './consent.js'
 import { makeVerifier } from './verifier.js'
 import { warnAlertWebhookConfig } from './alerts-http.js'
@@ -597,6 +598,10 @@ export function startServer({
   // settled within it never notify (push.js FOR_YOU_HOLD_MS). 0 sends at
   // once. A consent card's hold is this too, but never under 30 s.
   pushHoldMs = resolveZeroableEnv('MATRON_PUSH_HOLD_MS', process.env.MATRON_PUSH_HOLD_MS, FOR_YOU_HOLD_MS),
+  // How long a consent card the Coordinator may decide is kept from the
+  // user's tracker (and its push held), so the Coordinator answers it first
+  // (src/consent-hold.js). 0, the default, files every card at once.
+  consentCardHoldMs = resolveZeroableEnv('MATRON_CONSENT_CARD_HOLD_MS', process.env.MATRON_CONSENT_CARD_HOLD_MS, CONSENT_CARD_HOLD_MS_DEFAULT),
   // Approvals of the Coordinator's own routine-born asks per rolling 24 h
   // (src/consent-own-ask.js), on top of the daily cap. 0 = no cap.
   consentRoutineCap = resolveZeroableEnv('MATRON_COORDINATOR_ROUTINE_CAP', process.env.MATRON_COORDINATOR_ROUTINE_CAP, CONSENT_ROUTINE_CAP_DEFAULT),
@@ -774,7 +779,7 @@ export function startServer({
   })
   const { client: resolvedApnsClient, owned: ownsApnsClient } = resolveApnsClient(apnsClient)
   const clientIdleMs = resolveClientIdleMs(clientIdleDays)
-  const pushPipeline = makePushPipeline({ db, hub, apnsClient: resolvedApnsClient, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, backgroundWakeMs: BACKGROUND_WAKE_MS, itemHoldMs: pushHoldMs, consentHoldMs: Math.max(CONSENT_HOLD_MS, pushHoldMs), clientIdleMs, now: clientIdleClock })
+  const pushPipeline = makePushPipeline({ db, hub, apnsClient: resolvedApnsClient, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, backgroundWakeMs: BACKGROUND_WAKE_MS, itemHoldMs: pushHoldMs, consentHoldMs: Math.max(CONSENT_HOLD_MS, pushHoldMs), consentCardHoldMs, clientIdleMs, now: clientIdleClock })
   // A device signed out for invalid approval signatures: its notice and push.
   installApprovalLockdown({ db, hub, pushPipeline })
   // The security event log, one per journal: handed to the HTTP and
@@ -920,7 +925,7 @@ export function startServer({
     // transferChunkBytes: tests only (small chunks); production uses TRANSFER_CHUNK_BYTES.
     transferMaxBytes: resolvedTransferMaxBytes, transferUserQuotaBytes: resolvedTransferUserQuotaBytes, transferMaxAwaitingPerSender: resolvedTransferMaxAwaiting, transferChunkBytes,
     hub, pushPipeline, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, dbPath: resolvedDbPath, pairs: resolvedPairs, links: resolvedLinks,
-    preapproveKey: resolvedPreapproveKey, broker, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, waker: resolvedWaker, itemTranscription, blobTranscripts, mediaPreviews, consentDailyCap, consentTransferDailyCap, consentRoutineCap, ownSessionChats, ownBoxSpawns, ownSessionChatDailyCap, verifier,
+    preapproveKey: resolvedPreapproveKey, broker, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, waker: resolvedWaker, itemTranscription, blobTranscripts, mediaPreviews, consentDailyCap, consentTransferDailyCap, consentRoutineCap, ownSessionChats, ownBoxSpawns, ownSessionChatDailyCap, verifier, consentCardHoldMs,
     agentCommentLimiter: makeAgentCommentLimiter({ now: agentCommentClock }),
     github: resolvedGithub, handleWellKnown, handleFederation, federationOutbox, federationContacts, federationGrants, federationContribute, federationMedia, handleStatic, tokenBox,
     sessionControlTimeoutMs, alertWebhook: resolvedAlertWebhook, routineFirer, semantic, summariser: resolvedSummariser, mailer: resolvedMailer, tts: resolvedTts,
@@ -947,7 +952,7 @@ export function startServer({
     // spawnStartTimeoutMs rides along so the orphan sweep's TTL can never
     // undercut a configured start timeout (attachWs derives the TTL).
     broker, spawnFoldersTimeoutMs, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, sessionControlTimeoutMs, waker: resolvedWaker,
-    journalHost, clientIdleMs, clientIdleClock, securityLog: resolvedSecurityLog,
+    journalHost, clientIdleMs, clientIdleClock, securityLog: resolvedSecurityLog, consentCardHoldMs,
   })
   let retentionInterval = null
   let walCheckpointInterval = null

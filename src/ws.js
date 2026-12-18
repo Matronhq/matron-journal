@@ -13,6 +13,7 @@ import { sanitizePeerText, sanitizeConsentText, PEER_NAME_CAP } from './peer-tex
 import { deliverPendingInvites } from './invite-delivery.js'
 import { countPendingAsks, createSpawnRequest, inheritedSpawnMission, discardSpawnRequest, expireSpawns, expireApproved, sanitizeSpawnActivity, sanitizeSpawnLimits, sanitizeSpawnDisk, sanitizeBoxVitals, sanitizeBoxStatus, sanitizeBoxDefaults, emitSpawnOutcome, refreshSpawnRoomTitle, getSpawn } from './spawns.js'
 import { fileSpawnConsentItem, fileChatConsentItem, closeChatConsentItem, reconcileConsentItems } from './consent-items.js'
+import { holdConsentCard, releaseConsentHolds } from './consent-hold.js'
 import { nudgeCoordinator, chatAskId, getConsentEnabled, isUserOnlySpawn, isUserOnlyChat, autoApprovalsSince, AUTO_APPROVE_REASON, AUTO_APPROVE_WINDOW_MS, AUTO_APPROVE_HOURLY_CAP } from './consent.js'
 import { isProtectedDevice, consentSubject } from './consent-subject.js'
 import { hasActiveKey, requireApproval, approvalKeyIdOfDevice, refuse, ApprovalRefused } from './approval-keys.js'
@@ -363,7 +364,7 @@ export function attachWs({
   revocationSweepMs = 60000, toolStreams, rpcMaxBytes = RPC_MAX_BYTES, inviteTtlMs = 1800000,
   broker, spawnFoldersTimeoutMs = 4000, spawnStartTimeoutMs = 30000, spawnWakeWaitMs = 0, sessionControlTimeoutMs = 30000, waker = null,
   journalHost = null, clientIdleMs, clientIdleClock = Date.now, securityLog = securityLogFor(db),
-  perMessageDeflate = false,
+  perMessageDeflate = false, consentCardHoldMs = 0,
 }) {
   // Derived, never raw: the orphan sweep must always outlast a live `start`
   // RPC still in flight (see APPROVED_ORPHAN_TTL_FLOOR_MS's comment) — and,
@@ -562,6 +563,9 @@ export function attachWs({
       // chat consent item still open on an ask that is not waiting is
       // closed (consent-items.js reconcileConsentItems).
       reconcileConsentItems({ db, hub })
+      // Cards held for the Coordinator (src/consent-hold.js): file the ones
+      // it left past their time, drop the ones it answered.
+      releaseConsentHolds({ db, hub, waker })
       const conns = hub.allConns()
       if (conns.length === 0) return
       const ids = [...new Set(conns.map((c) => c.deviceId))]
@@ -993,7 +997,7 @@ export function attachWs({
         // reserialization, which JSON.parse's whitespace-stripping would
         // shrink. `data` is a Buffer here (ws delivers text frames as
         // Buffers), so .length is the byte count.
-        await handleOp({ db, hub, conn, msg, pushPipeline, toolStreams, statusCache, activityCache, rpcMaxBytes, frameBytes: data.length, broker, spawnFoldersTimeoutMs, spawnStartTimeoutMs, spawnWakeWaitMs, sessionControlTimeoutMs, waker, journalHost, securityLog })
+        await handleOp({ db, hub, conn, msg, pushPipeline, toolStreams, statusCache, activityCache, rpcMaxBytes, frameBytes: data.length, broker, spawnFoldersTimeoutMs, spawnStartTimeoutMs, spawnWakeWaitMs, sessionControlTimeoutMs, waker, journalHost, securityLog, consentCardHoldMs })
       } catch (err) {
         // Process-crash backstop: handleOp already has its own try/catch for authz
         // errors, so anything reaching here is unexpected. Never let it take the
@@ -1082,7 +1086,7 @@ function coordinatorAutoRoot(db, conn, { fromConvoId, causes, userOnly, row }) {
 }
 
 // Extended by Tasks 7-8 with client and agent operations.
-export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipeline, toolStreams, statusCache = makeStatusCache(), activityCache = makeStatusCache(), rpcMaxBytes = RPC_MAX_BYTES, frameBytes = 0, broker, spawnFoldersTimeoutMs, spawnStartTimeoutMs = 4000, spawnWakeWaitMs = 0, sessionControlTimeoutMs = 30000, waker = null, journalHost = null, securityLog = securityLogFor(db) }) {
+export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipeline, toolStreams, statusCache = makeStatusCache(), activityCache = makeStatusCache(), rpcMaxBytes = RPC_MAX_BYTES, frameBytes = 0, broker, spawnFoldersTimeoutMs, spawnStartTimeoutMs = 4000, spawnWakeWaitMs = 0, sessionControlTimeoutMs = 30000, waker = null, journalHost = null, securityLog = securityLogFor(db), consentCardHoldMs = 0 }) {
   const fail = (code, detail) => {
     conn.ws.send(JSON.stringify({
       kind: 'control', op: 'error', code, ref: msg.op,
@@ -1717,6 +1721,10 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           ...(missionNum ? { mission_num: missionNum } : {}),
           ...(missionNum && missionTitle ? { mission_title: missionTitle } : {}),
         }
+        // Held for the Coordinator when it may decide the ask
+        // (src/consent-hold.js): decided before the card is journaled, so
+        // the card's push waits as long. The card is the user's either way.
+        const spawnHeld = holdConsentCard({ db, hub, waker }, 'spawn', { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, fromConvoId: msg.from_convo_id, spawnId, card: cardPayload }, { holdMs: consentCardHoldMs })
         let cardAppend
         const cardHinted = pinHintBeforeAppend(db, conn.userId, msg.from_convo_id, 'permission_request')
         try {
@@ -1742,7 +1750,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // outcome. After the card and before the ack: the card is the
         // commit point above; the item is best-effort and its own failure
         // never costs the ask (the row's item_id simply stays NULL).
-        fileSpawnConsentItem({ db, hub }, { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, fromConvoId: msg.from_convo_id, spawnId, card: cardPayload })
+        if (!spawnHeld) fileSpawnConsentItem({ db, hub }, { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, fromConvoId: msg.from_convo_id, spawnId, card: cardPayload })
         // Opt-in auto-approval (user_settings.auto_approve_coordinator_spawns).
         // Hourly ceiling so a looping Coordinator cannot start sessions without
         // bound: the pending-ask cap never trips once a row is answered at once.
@@ -2158,10 +2166,14 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
             to_convo_id: targetConvoId ?? '',
             to_convo_title: toConvoTitle,
         }
+        const inviteArgs = { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, roomId: msg.room_id, agentDeviceId: msg.target_device_id, card: inviteCard }
+        // Held for the Coordinator when it may decide the ask, before the
+        // card is journaled so its push waits as long (src/consent-hold.js).
+        const inviteHeld = holdConsentCard({ db, hub, waker }, 'chat', inviteArgs, { holdMs: consentCardHoldMs })
         appendAndFan({ userId: conn.userId, convoId: msg.room_id, sender: `agent:${conn.name}`, type: 'permission_request', payload: inviteCard })
         // The card's mirror in the tracker (spec: 2026-09-22 consent-items),
         // best-effort — its failure never costs the ask.
-        fileChatConsentItem({ db, hub }, { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, roomId: msg.room_id, agentDeviceId: msg.target_device_id, card: inviteCard })
+        if (!inviteHeld) fileChatConsentItem({ db, hub }, inviteArgs)
         // Opt-in auto-approval of the Coordinator's OWN chat invite, on the
         // same gate as its spawns (coordinatorAutoRoot). Decided before the
         // ack, applied after it, so the requester hears 'delivered' first and
@@ -2257,10 +2269,12 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
             to_convo_id: '',
             to_convo_title: '',
         }
+        const joinArgs = { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, roomId: msg.room_id, agentDeviceId: conn.deviceId, card: joinCard }
+        const joinHeld = holdConsentCard({ db, hub, waker }, 'chat', joinArgs, { holdMs: consentCardHoldMs })
         appendAndFan({ userId: conn.userId, convoId: msg.room_id, sender: `agent:${conn.name}`, type: 'permission_request', payload: joinCard })
         // Mirror in the tracker, keyed on the joiner like the row (spec:
         // 2026-09-22 consent-items); best-effort.
-        fileChatConsentItem({ db, hub }, { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, roomId: msg.room_id, agentDeviceId: conn.deviceId, card: joinCard })
+        if (!joinHeld) fileChatConsentItem({ db, hub }, joinArgs)
         nudgeCoordinator({ db, hub, waker }, conn.userId, { kind: 'chat', id: chatAskId(msg.room_id, conn.deviceId) }, { askerConvoId: msg.from_convo_id ?? null, askerDeviceId: conn.deviceId })
         conn.ws.send(JSON.stringify({ kind: 'invite', event: 'delivered', room_id: msg.room_id, target_device_id: room.agent_device_id }))
         break
