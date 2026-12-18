@@ -611,6 +611,10 @@ export function startServer({
   // ownSessionChat). Only the value 1 turns it on. Its approvals have a cap
   // of their own per rolling 24 h; 0 = no cap.
   ownSessionChats = process.env.MATRON_COORDINATOR_OWN_SESSION_CHATS === '1',
+  // Opt-in on top of ownSessionChats: also a chat the Coordinator relayed,
+  // unless its relay traces to the user's words or tap (then it is approved
+  // on that root). Only the value 1 turns it on; it does nothing alone.
+  ownSessionChatsRelayed = process.env.MATRON_COORDINATOR_OWN_SESSION_CHATS_RELAYED === '1',
   // Opt-in: the Coordinator may approve a spawn onto one of the user's own
   // boxes without tracing its causes (src/consent-own-ask.js ownBoxSpawn).
   // Only the value 1 turns it on. Its approvals count in the daily cap.
@@ -932,7 +936,7 @@ export function startServer({
     // transferChunkBytes: tests only (small chunks); production uses TRANSFER_CHUNK_BYTES.
     transferMaxBytes: resolvedTransferMaxBytes, transferUserQuotaBytes: resolvedTransferUserQuotaBytes, transferMaxAwaitingPerSender: resolvedTransferMaxAwaiting, transferChunkBytes,
     hub, pushPipeline, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, dbPath: resolvedDbPath, pairs: resolvedPairs, links: resolvedLinks,
-    preapproveKey: resolvedPreapproveKey, broker, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, waker: resolvedWaker, itemTranscription, blobTranscripts, mediaPreviews, consentDailyCap, consentTransferDailyCap, consentRoutineCap, ownSessionChats, ownBoxSpawns, ownSessionChatDailyCap, verifier, consentCardHoldMs,
+    preapproveKey: resolvedPreapproveKey, broker, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, waker: resolvedWaker, itemTranscription, blobTranscripts, mediaPreviews, consentDailyCap, consentTransferDailyCap, consentRoutineCap, ownSessionChats, ownSessionChatsRelayed, ownBoxSpawns, ownSessionChatDailyCap, verifier, consentCardHoldMs,
     agentCommentLimiter: makeAgentCommentLimiter({ now: agentCommentClock }),
     github: resolvedGithub, handleWellKnown, handleFederation, federationOutbox, federationContacts, federationGrants, federationContribute, federationMedia, handleStatic, tokenBox,
     sessionControlTimeoutMs, alertWebhook: resolvedAlertWebhook, routineFirer, semantic, summariser: resolvedSummariser, mailer: resolvedMailer, tts: resolvedTts,
