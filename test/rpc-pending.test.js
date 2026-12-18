@@ -63,13 +63,20 @@ test('a box that gets no more requests still loses its expired entries', () => {
   assert.equal(p.size(), 1)
 })
 
-test('each entry is swept on a timer soon after its own expiry, with no further request', async () => {
-  const p = makeRpcPending({ ttlMs: 200 })
-  p.add(1, 10, 20, 'a')
-  await new Promise((r) => setTimeout(r, 100))
-  p.add(1, 11, 20, 'b') // staggered: expires 100 ms after 'a'
-  await new Promise((r) => setTimeout(r, 150)) // 'a' is past its TTL, 'b' is not
+test('each entry is swept on a timer soon after its own expiry, with no further request', (t) => {
+  // Mocked clock and timers: the test steps time itself, so a slow event
+  // loop cannot move the sweep.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const p = makeRpcPending({ ttlMs: 200, now: () => Date.now() })
+  p.add(1, 10, 20, 'a') // expires at 1200
+  t.mock.timers.tick(100)
+  p.add(1, 11, 20, 'b') // staggered: expires at 1300
+  t.mock.timers.tick(99)
+  assert.equal(p.size(), 2, 'nothing has expired yet')
+  t.mock.timers.tick(2) // just past 'a'
   assert.equal(p.size(), 1)
-  await new Promise((r) => setTimeout(r, 100)) // now 'b' is too
+  t.mock.timers.tick(98)
+  assert.equal(p.size(), 1, "'b' is not due yet")
+  t.mock.timers.tick(2) // just past 'b'
   assert.equal(p.size(), 0)
 })
