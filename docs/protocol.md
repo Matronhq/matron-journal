@@ -3773,6 +3773,40 @@ approval is **409** `daily_cap`. Chats and transfers are unaffected;
 declines are never gated. The decision row records `cause_kind 'setting'`,
 `cause_ref 'own_box_spawns'`.
 
+**Standing chat targets (opt-in).** The operator can list agent boxes in
+`MATRON_STANDING_CHAT_TARGETS`, as device ids separated by commas (empty, the
+default, is off; an entry that is not a device id is ignored and logged). An
+`agent_invite` from one of the user's own sessions to a listed box is then
+approved by the journal itself, right after it parks: no consent card is
+appended, no tracker mirror is filed and the Coordinator is not nudged. The
+requester gets `delivered` and then the answer, as for any approval. It is
+meant for boxes whose every action already sits behind a gate of its own,
+where a card adds nothing.
+
+The journal approves only when all of these hold; otherwise the ask gets its
+card exactly as before:
+
+- the invitee is a listed box and one of the asking user's agent devices;
+- the ask is an invite, not an `agent_join`;
+- the room is a top-level conversation of the user's, and its box, the asking
+  box and every box already in the room are the user's;
+- none of those boxes, nor the invitee, is user-only, protected or private;
+- every conversation the ask names is the user's;
+- the room is not a room with another person or another journal;
+- nothing in the ask's causes traces to an integration, and the asking box
+  was not adopted as one;
+- the account is not panic-locked;
+- fewer than `MATRON_STANDING_CHAT_DAILY_CAP` (default 200; `0` is no cap)
+  such approvals in the last rolling 24 h.
+
+Each approval writes a `consent_decisions` row with `cause_kind 'setting'`,
+`cause_ref 'standing_chat_targets'` and reason
+`auto-approved (standing chat target)`, a `chat_approved` security log line,
+and a client-only `consent_decision` event in the room with `auto: true` and
+`cause: {kind:'setting', ref:'standing_chat_targets'}`. These approvals are not
+the Coordinator's: they count toward neither its daily cap nor its own-session
+cap.
+
 **Causes.** A `spawn_request`, `agent_invite` or `agent_join` may carry
 `causes`: the causes of the bridge's turn that made the ask, a list of 1–8
 `{kind, ref?, at?}` — `kind` one of `user_message` (ref `<convo>:<seq>`: a message, voice note
@@ -3908,8 +3942,12 @@ messages a room cause spans (a `room:<id>` cite with no seq stands for the
 room's recorded messages in the 48 h before the ask; a `room:<id>#<idem>` cite
 is the one message that idem names, or that bare cite when it names none). A turn whose cause list
 the bridge cut short (`other`, ref `truncated`) counts as holding one, at any
-depth, while the journal has an integration device (any user's); so do a cause list it cannot read and a lineage too deep or
-long to follow. On a journal that never had one they cannot hide one, and
+depth, while the journal has an integration device (any user's); so do a cause list it cannot read, a lineage too deep or
+long to follow, and a cite of a room message older than the 14 days the
+journal keeps its recorded hops (its flag may have been pruned), and a range cite
+spanning more than 200 of the room's messages (not read at all). Hops stored
+before the old-cite rule are worked out again once, when a journal first opens
+with it, and any that now read as holding one are flagged. On a journal that never had one they cannot hide one, and
 count as nothing. An `integration` cause itself always counts. Each recorded
 hop keeps its answer (`cause_hops.integration`, `lineage_checked` = 1),
 worked out when it is recorded, so a room cite reads the flags of its recorded messages

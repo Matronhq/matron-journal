@@ -1,4 +1,5 @@
 import { makeWebPushClient, webPushConfigFromEnv } from './webpush.js'
+import { parseStandingChatTargets, STANDING_CHAT_DAILY_CAP_DEFAULT } from './standing-chat-targets.js'
 import http from 'node:http'
 import { makeAgentCommentLimiter } from './agent-comment-limiter.js'
 import path from 'node:path'
@@ -615,6 +616,12 @@ export function startServer({
   // Only the value 1 turns it on. Its approvals count in the daily cap.
   ownBoxSpawns = process.env.MATRON_COORDINATOR_OWN_BOX_SPAWNS === '1',
   ownSessionChatDailyCap = resolveZeroableEnv('MATRON_COORDINATOR_OWN_SESSION_CHAT_DAILY_CAP', process.env.MATRON_COORDINATOR_OWN_SESSION_CHAT_DAILY_CAP, CONSENT_OWN_SESSION_CHAT_CAP_DEFAULT),
+  // Standing chat targets (src/standing-chat-targets.js): agent device ids,
+  // comma-separated, that the user's own sessions may open a chat with at
+  // once, with no card. Empty (the default) turns it off. A Set may be passed
+  // directly (tests). Its own cap per rolling 24 h; 0 = no cap.
+  standingChatTargets = process.env.MATRON_STANDING_CHAT_TARGETS,
+  standingChatDailyCap = resolveZeroableEnv('MATRON_STANDING_CHAT_DAILY_CAP', process.env.MATRON_STANDING_CHAT_DAILY_CAP, STANDING_CHAT_DAILY_CAP_DEFAULT),
   // The second opinion on those asks (src/verifier.js): off without a key,
   // and then every routine-born own ask stays for the user.
   verifier = makeVerifier(),
@@ -940,6 +947,12 @@ export function startServer({
   // left alone: on the Node versions this runs on it times a request's
   // headers from when they start arriving, not the idle wait before them.
   server.keepAliveTimeout = resolveNumericEnv('MATRON_KEEPALIVE_TIMEOUT_MS', process.env.MATRON_KEEPALIVE_TIMEOUT_MS, 120000)
+  const resolvedStandingChatTargets = standingChatTargets instanceof Set ? standingChatTargets : (() => {
+    const { targets, bad } = parseStandingChatTargets(standingChatTargets)
+    if (bad.length) console.error(`journal: MATRON_STANDING_CHAT_TARGETS: ignoring ${bad.length} entr${bad.length === 1 ? 'y' : 'ies'} that are not device ids`)
+    if (targets.size) console.log(`journal: standing chat targets on (${targets.size} device${targets.size === 1 ? '' : 's'})`)
+    return targets
+  })()
   const wss = attachWs({
     server, db, hub, pushPipeline, replayBackpressureBytes, maxReplay: resolvedMaxReplay, toolStreams,
     perMessageDeflate: wsDeflate,
@@ -953,6 +966,7 @@ export function startServer({
     // undercut a configured start timeout (attachWs derives the TTL).
     broker, spawnFoldersTimeoutMs, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, sessionControlTimeoutMs, waker: resolvedWaker,
     journalHost, clientIdleMs, clientIdleClock, securityLog: resolvedSecurityLog, consentCardHoldMs,
+    standingChatTargets: resolvedStandingChatTargets, standingChatDailyCap,
   })
   let retentionInterval = null
   let walCheckpointInterval = null
