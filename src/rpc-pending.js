@@ -26,6 +26,7 @@ export function rpcPendingFor(hub) {
 
 export function makeRpcPending({ ttlMs = RPC_PENDING_TTL_MS, maxPerBox = RPC_PENDING_MAX_PER_BOX, now = Date.now } = {}) {
   const byBox = new Map() // `${userId}:${boxDeviceId}` -> Map(`${clientDeviceId}:${rid}` -> expiresAt)
+  let lastSweep = 0
   const boxKey = (userId, boxDeviceId) => `${userId}:${boxDeviceId}`
   const reqKey = (clientDeviceId, rid) => `${clientDeviceId}:${rid}`
 
@@ -37,27 +38,35 @@ export function makeRpcPending({ ttlMs = RPC_PENDING_TTL_MS, maxPerBox = RPC_PEN
     if (m.size === 0) byBox.delete(key)
   }
 
+  // Every box's expired entries, at most once a TTL: a box that stops
+  // getting requests must not keep its old ones for the hub's lifetime.
+  function sweep(t) {
+    if (t - lastSweep < ttlMs) return
+    lastSweep = t
+    for (const [key, m] of byBox) prune(key, m, t)
+  }
+
   return {
+    // Remember a request about to be sent. → undo(), which puts the list
+    // back exactly as it was (the same id's earlier entry, and any entry
+    // the cap pushed out), for a request that then could not be delivered.
     add(userId, boxDeviceId, clientDeviceId, rid) {
       const t = now()
+      sweep(t)
       const key = boxKey(userId, boxDeviceId)
       let m = byBox.get(key)
       if (!m) { m = new Map(); byBox.set(key, m) }
       const k = reqKey(clientDeviceId, rid)
+      const before = new Map(m)
       m.delete(k) // a re-send moves to the back with a fresh expiry
       m.set(k, t + ttlMs)
       prune(key, m, t)
       while (m.size > maxPerBox) m.delete(m.keys().next().value)
       if (m.size === 0) byBox.delete(key)
-    },
-    // Forget a request that was never delivered (no live box socket, or a
-    // refused approval), so it cannot be answered later.
-    drop(userId, boxDeviceId, clientDeviceId, rid) {
-      const key = boxKey(userId, boxDeviceId)
-      const m = byBox.get(key)
-      if (!m) return
-      m.delete(reqKey(clientDeviceId, rid))
-      if (m.size === 0) byBox.delete(key)
+      return () => {
+        if (before.size) byBox.set(key, before)
+        else byBox.delete(key)
+      }
     },
     // Whether this box may answer this client's request; consumes the entry.
     take(userId, boxDeviceId, clientDeviceId, rid) {

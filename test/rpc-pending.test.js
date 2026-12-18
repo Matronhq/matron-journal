@@ -38,10 +38,27 @@ test('each box keeps at most maxPerBox waiting requests, oldest dropped first', 
   assert.equal(p.take(1, 11, 20, 'z'), true)
 })
 
-test('drop forgets an undelivered request', () => {
-  const p = makeRpcPending()
-  p.add(1, 10, 20, 'a')
-  p.drop(1, 10, 20, 'a')
+test('undo forgets an undelivered request and restores what it replaced or pushed out', () => {
+  const p = makeRpcPending({ maxPerBox: 2 })
+  p.add(1, 10, 20, 'a')()
   assert.equal(p.take(1, 10, 20, 'a'), false)
   assert.equal(p.size(), 0)
+  // A re-send of a waiting id that fails keeps the first send answerable.
+  p.add(1, 10, 20, 'a')
+  p.add(1, 10, 20, 'b')
+  p.add(1, 10, 20, 'a')()
+  // A new request that pushed the oldest out, then failed, brings it back.
+  p.add(1, 10, 20, 'c')()
+  assert.equal(p.take(1, 10, 20, 'a'), true)
+  assert.equal(p.take(1, 10, 20, 'b'), true)
+  assert.equal(p.take(1, 10, 20, 'c'), false)
+})
+
+test('a box that gets no more requests still loses its expired entries', () => {
+  let t = 1000
+  const p = makeRpcPending({ ttlMs: 100, now: () => t })
+  p.add(1, 10, 20, 'a')
+  t += 101
+  p.add(1, 11, 20, 'z') // another box's request sweeps every box
+  assert.equal(p.size(), 1)
 })

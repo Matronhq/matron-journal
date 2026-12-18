@@ -1474,11 +1474,12 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // user's journal event (hub.js agentJournalFrame); never the
         // client's. A locked box binds its unlock window to it.
         // The request is remembered before it goes out, so a fast reply
-        // always finds it, and forgotten again if it never reached the box
-        // (src/rpc-pending.js: only a remembered request may be answered).
+        // always finds it; if it never reached the box the list goes back to
+        // how it was, so an earlier send of the same id can still be
+        // answered (src/rpc-pending.js: only a remembered request may be).
         const pending = rpcPendingFor(hub)
         const send = () => {
-          pending.add(conn.userId, msg.agent_device_id, conn.deviceId, rid)
+          const undo = pending.add(conn.userId, msg.agent_device_id, conn.deviceId, rid)
           const ok = hub.sendRpcRequest(conn.userId, msg.agent_device_id, {
             kind: 'rpc',
             request: {
@@ -1486,7 +1487,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               method: msg.method, params: msg.params ?? null,
             },
           })
-          if (!ok) pending.drop(conn.userId, msg.agent_device_id, conn.deviceId, rid)
+          if (!ok) undo()
           return ok
         }
         // A direct `start` on a protected box (src/consent-subject.js) is an

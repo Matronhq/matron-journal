@@ -763,12 +763,16 @@ test('reconnect: an invite not made for that address starts fresh and ends what 
   const w = await world(t)
   const grant = await bobOnOldKey(w)
   assert.notEqual(grantState(w, grant), 'revoked')
+  // A session alice shared with bob under the old key.
+  const contactId = w.a.db.prepare("SELECT id FROM contacts WHERE peer_journal='b.example'").get().id
+  w.a.db.prepare("INSERT INTO session_shares(id, user_id, convo_id, contact_id, state, requested_by, created_at, updated_at) VALUES('ss_1', ?, 'work', ?, 'active', 'user', 1, 1)").run(w.users.alice.id, contactId)
   const { link } = await invite(w)
   assert.equal((await w.phones.bob('/contacts/invites/accept', post({ link }))).status, 202)
   await w.settle()
   const [c] = await contactsOf(w.phones.alice)
   assert.deepEqual([c.address, c.state, c.key_changed], ['bob@b.example', 'active', false])
   assert.equal(grantState(w, grant), 'revoked', 'the share did not resume under the new key')
+  assert.equal(w.a.db.prepare("SELECT state FROM session_shares WHERE id='ss_1'").get().state, 'revoked')
   assert.match(notices(w.a, w.users.alice.id).at(-1).body, /fresh start/)
 })
 

@@ -418,8 +418,11 @@ export function makeContactFederation({ db, hub = null, pushPipeline = null, fed
         const displayName = sanitizePeerText(body.display_name, NAME_CAP) || name
         let ended = null
         if (reconnect && !carryOver) {
+          // State only, and all of it or nothing: a share or room that
+          // failed to end must not carry on under the new key. People are
+          // told after the commit (after()).
           ended = removeContact(d, { userId: user.id, contactId: cur.id, now })
-          fedRoomsOf(d)?.onContactEnded(cur.id)
+          ended.local = fedRoomsOf(d)?.endForContactTx(cur.id) ?? null
         }
         const row = wasActive ? cur : putRemoteRow(d, { userId: user.id, name, host, pub: peer.key_pub, state: 'active', displayName, requestedBy: null, now })
         if (!invite.used_at) d.prepare('UPDATE fed_invites SET used_at=?, used_by_address=? WHERE id=?').run(now, envelope.from, invite.id)
@@ -435,6 +438,7 @@ export function makeContactFederation({ db, hub = null, pushPipeline = null, fed
         if (p.ended) {
           for (const g of p.ended.revokedGrants) onGrantRevoked(ctx, g, 'contact_removed')
           for (const r of p.ended.endedIncoming ?? []) onIncomingEnded(ctx, r, 'contact_removed')
+          if (p.ended.local) fedRoomsOf(db)?.noticeContactEnded(p.ended.local)
         }
         audit(ctx, p.row.user_id, { event: 'contact.accepted', summary: `${name} accepted your invite: you are now contacts`, contact: p.row, by: 'peer' })
         const shareNote = p.carryOver
