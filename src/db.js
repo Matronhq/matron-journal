@@ -2015,6 +2015,13 @@ export function openDb(path) {
   // share with a contact on another journal (session_shares.fed_title).
   if (!db.prepare('PRAGMA table_info(fed_rooms)').all().some((c) => c.name === 'session_ref')) db.exec('ALTER TABLE fed_rooms ADD COLUMN session_ref TEXT')
   if (!db.prepare('PRAGMA table_info(session_shares)').all().some((c) => c.name === 'fed_title')) db.exec('ALTER TABLE session_shares ADD COLUMN fed_title TEXT')
+  // An invite made for one address (src/federation-contacts.js): only that
+  // address may use it, and only such an invite carries a contact over to
+  // its journal's new key. Probe and ALTER in one immediate transaction, so
+  // a server and an admin CLI opening the database at once cannot both add it.
+  db.transaction(() => {
+    if (!db.prepare('PRAGMA table_info(fed_invites)').all().some((c) => c.name === 'for_address')) db.exec('ALTER TABLE fed_invites ADD COLUMN for_address TEXT')
+  }).immediate()
   // Item handover (mission: hand a tracker item from one session to another).
   // An item's origin_convo_id / origin_device_id is its OWNER: every reply,
   // tap, wake and transcript follows it, and a handover moves it. The

@@ -47,8 +47,8 @@ import { getProject } from './projects.js'
 import { filteredAgent } from './privacy.js'
 import { getItem } from './items.js'
 import { USERNAME_RE } from './users-http.js'
-import { revokeSharesBetween } from './person-rooms.js'
-import { onContactEndedRooms, onGrantEndedRooms, onShareEnded } from './person-rooms-events.js'
+import { revokeSharesBetween, linksBetween, endPersonRoom } from './person-rooms.js'
+import { onPersonRoomEnded, onGrantEndedRooms, onShareEnded } from './person-rooms-events.js'
 import { handleInviteRoute } from './federation-contacts-http.js'
 import { listIncoming, getIncoming, incomingRow } from './federation-grants.js'
 import { applyInviteAnswer } from './federation-invite-asks.js'
@@ -56,24 +56,43 @@ import { shapeReply } from './integration-text.js'
 
 // Phase 2's share of a contact ending: every room between the two people
 // ends on both sides, and every session either one shared with the other
-// stops being offered. After onContactEnded, best-effort like it.
-function endPeopleRooms(ctx, out) {
+// stops being offered. The state changes run inside the same transaction
+// as the contact ending (endContact), so a contact can never end while a
+// joined room between the two keeps copying messages. Telling the apps and
+// agents comes after the commit, best effort.
+function endPeopleRoomsInTx(db, out) {
   const own = out.contact
-  if (own.peer_user_id == null) return
+  if (own.peer_user_id == null) return null
+  const links = []
+  for (const l of linksBetween(db, own.user_id, own.peer_user_id)) {
+    const to = ['awaiting_owner', 'awaiting_guest', 'starting'].includes(l.state) ? 'withdrawn' : 'left'
+    const before = endPersonRoom(db, { linkId: l.id, to, by: 'contact_removed' })
+    if (before) links.push(before)
+  }
+  const peerId = out.peer?.id ?? db.prepare('SELECT id FROM contacts WHERE user_id=? AND peer_user_id=? AND peer_journal IS NULL').get(own.peer_user_id, own.user_id)?.id
+  return { links, shares: revokeSharesBetween(db, [own.id, peerId]) }
+}
+
+function notifyPeopleRoomsEnded(ctx, ended) {
+  if (!ended) return
   try {
-    onContactEndedRooms(ctx, own.user_id, own.peer_user_id)
-    for (const s of revokeSharesBetween(ctx.db, [own.id, out.peer?.id ?? ctx.db.prepare('SELECT id FROM contacts WHERE user_id=? AND peer_user_id=? AND peer_journal IS NULL').get(own.peer_user_id, own.user_id)?.id])) onShareEnded(ctx, s)
+    for (const before of ended.links) onPersonRoomEnded(ctx, before, 'contact_removed')
+    for (const s of ended.shares) onShareEnded(ctx, s)
   } catch (err) {
-    console.error('person rooms: contact end failed (the contact change stands)', err)
+    console.error('person rooms: contact end notice failed (the contact change stands)', err)
   }
 }
 
-// Removing or blocking, and for a contact on another journal the message
-// that tells its journal, in one transaction: the ending never commits
-// without the message that carries it.
+// Removing or blocking, the rooms and session shares between the two
+// people, and for a contact on another journal the message that tells its
+// journal, in one transaction: the ending never commits without the
+// message that carries it, nor with a room still joined.
 const endContact = (ctx, end) => ctx.db.transaction(() => {
   const out = end()
-  if (out) ctx.federationContacts?.queueEnd(out)
+  if (out) {
+    out.peopleRooms = endPeopleRoomsInTx(ctx.db, out)
+    ctx.federationContacts?.queueEnd(out)
+  }
   return out
 })()
 
@@ -152,7 +171,7 @@ async function handleContactSub(ctx, req, res, url, who, id, sub) {
       }
       if (!out) return notFound(res)
       onContactEnded(ctx, who, out, 'removed')
-      endPeopleRooms(ctx, out)
+      notifyPeopleRoomsEnded(ctx, out.peopleRooms)
       ctx.federationContacts?.kick()
       json(res, 200, { contact: contactRow(out.contact) })
       return true
@@ -184,7 +203,7 @@ async function handleContactSub(ctx, req, res, url, who, id, sub) {
     }
     if (!out) return notFound(res)
     onContactEnded(ctx, who, out, 'blocked')
-    endPeopleRooms(ctx, out)
+    notifyPeopleRoomsEnded(ctx, out.peopleRooms)
     ctx.federationContacts?.kick()
     json(res, 200, { contact: contactRow(out.contact) })
     return true
