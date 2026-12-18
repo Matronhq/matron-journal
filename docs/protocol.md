@@ -8646,8 +8646,8 @@ few seconds. The rules:
   everything queued for the peer. They do not wait behind earlier ops on
   their own subject, and may cancel what is still waiting there.
 - **Limits.** A peer may have at most 10,000 waiting ops (queued or dead)
-  and 50 MiB of them, and each user at most 2,000 and 10 MiB of those, so
-  one user's backlog to a host cannot stop everyone else's. Past either, a
+  and 50 MiB of them, and each user at most half of that (5,000 and
+  25 MiB), so one user's backlog to a host cannot stop everyone else's. Past either, a
   new op for that peer fails at once instead of the queue growing; a route
   that would queue one answers **503** `outbox_full` with `Retry-After`.
   Urgent ops are never refused for space.

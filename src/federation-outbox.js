@@ -78,10 +78,11 @@ export const BACKOFF_CAP_MS = 3600_000
 export const MAX_SKEW_ATTEMPTS = 3
 export const PEER_LIVE_CAP = 10_000
 export const PEER_BYTES_CAP = 50 * 1024 * 1024
-// Each user's own share of a peer's budget: one user's backlog to a host
-// cannot fill it for everyone else on this journal.
-export const USER_PEER_LIVE_CAP = 2_000
-export const USER_PEER_BYTES_CAP = 10 * 1024 * 1024
+// Each user's own share of a peer's budget: half of it, so one user's
+// backlog to a host cannot fill it for everyone else on this journal, and
+// a large mission's snapshot still fits.
+export const USER_PEER_LIVE_CAP = PEER_LIVE_CAP / 2
+export const USER_PEER_BYTES_CAP = PEER_BYTES_CAP / 2
 export const PEER_CHAINS = 8
 export const PRUNE_AFTER_MS = 7 * 24 * 3600 * 1000
 // An op may be applied at the peer as late as its last attempt, and the
