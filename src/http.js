@@ -73,7 +73,7 @@ import { revokeAllIntegrations, deliverIntegrationFan } from './integration-mana
 import { readerOf, shapeEvents } from './integration-text.js'
 import { handleSummariseRoute } from './summarise-http.js'
 import { securityLogFor, withRequestScope, handleSecurityFeed, deviceTarget, keyTarget, requestSourceIp } from './security-log.js'
-import { panicLock, lockedBody, refuseLockedClient, clientAuthDead } from './panic.js'
+import { panicLock, lockedBody, refuseLockedClient, clientAuthDead, closeDeviceSockets } from './panic.js'
 import { handlePanic, handlePanicUnlock } from './panic-lock.js'
 
 // A device name on its way to a client: same sieve and cap the live consent
@@ -995,7 +995,12 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // it. An account with no key: today's unsigned revoke.
         // Recorded once the revoke has committed; `who.name` is the calling
         // device's, which may be the one just signed out.
-        const revoked = () => securityLog.record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(revokedId), decidedBy: 'user' })
+        // Its open sockets close now, as the revocation sweep would close
+        // them within a minute: a revoked device stops receiving at once.
+        const revoked = () => {
+          securityLog.record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(revokedId), decidedBy: 'user' })
+          if (hub) closeDeviceSockets(hub, who.userId, [revokedId], null)
+        }
         if (revokedId === who.deviceId && hasActiveKey(db, who.userId)) {
           if (!signOutOwnedDevice(db, who.userId, revokedId)) return json(res, 404, { error: 'not_found' })
           revoked()
