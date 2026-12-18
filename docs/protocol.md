@@ -2580,8 +2580,10 @@ the item's ask (`turn_requested_at`), so `working` reads `running` instead of
 `queued` behind the turn, and appends a `session_status` event carrying the
 conversation's state (`running`) so an open item view re-reads the item. It
 does this only when the item is the user's and owned by `convo_id`, that
-conversation belongs to this agent device and is `running`, and `comment_id`
-is the user's newest comment on the item: a later reply keeps its own wait.
+conversation belongs to this agent device and is `running`, and the item's
+current ask was made by `comment_id` itself. Any later write that asks for a
+turn (another reply, a close, a contributor's comment) replaces the ask and
+keeps its own wait.
 Otherwise nothing happens and nothing is sent back. A client gets
 `forbidden`; a frame missing any of the three ids gets `bad_request`. A
 journal without the op ignores it, as it does any unknown op.

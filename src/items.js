@@ -213,7 +213,7 @@ export function rowToItem(row) {
   if (!row) return null
   const {
     labels, links, attachments, actions, idem_key: _idemKey,
-    turn_requested_at: turnRequestedAt, owner_session_state: sessionState,
+    turn_requested_at: turnRequestedAt, turn_request_comment_id: _turnRequestCommentId, owner_session_state: sessionState,
     owner_turn_started_at: turnStartedAt, owner_turn_ended_at: turnEndedAt,
     // Internal: where a contributor's replies go (src/contribute.js), never
     // on the wire — least of all to the owner.
@@ -300,8 +300,8 @@ export function itemWorking({ sessionState, turnStartedAt, turnEndedAt, turnRequ
 // with the item's `working` as it now stands. Called from the one place that
 // decides a write wakes the agent (items-http.js emitMarker), so "queued"
 // means exactly "a turn is on its way".
-export function requestTurn(db, itemId, now = Date.now()) {
-  db.prepare('UPDATE items SET turn_requested_at=? WHERE id=?').run(now, itemId)
+export function requestTurn(db, itemId, now = Date.now(), commentId = null) {
+  db.prepare('UPDATE items SET turn_requested_at=?, turn_request_comment_id=? WHERE id=?').run(now, commentId, itemId)
   const row = db.prepare(`SELECT i.turn_requested_at, ${WORKING_DECORATE} FROM items i WHERE i.id=?`).get(itemId)
   if (!row) return null
   return itemWorking({
@@ -316,18 +316,16 @@ export function requestTurn(db, itemId, now = Date.now()) {
 // Guarded so it can only ever clear the ask it was told about:
 //   - the item is the user's, owned by `convoId`, and that conversation is
 //     this agent device's and is mid-turn;
-//   - `commentId` is the user's newest comment on the item. A later reply or
-//     tap (written after the bridge steered this one) keeps its own wait.
+//   - the item's current ask was made by `commentId` itself. Any later write
+//     that asks for a turn (another reply, a close, a contributor's comment)
+//     replaces it, and keeps its own wait.
 // Returns true when the stamp was cleared.
 export function takeTurnRequest(db, { userId, deviceId, convoId, itemId, commentId }) {
-  const r = db.prepare(`UPDATE items SET turn_requested_at=NULL
-    WHERE id=? AND user_id=? AND origin_convo_id=? AND turn_requested_at IS NOT NULL
+  const r = db.prepare(`UPDATE items SET turn_requested_at=NULL, turn_request_comment_id=NULL
+    WHERE id=? AND user_id=? AND origin_convo_id=? AND turn_requested_at IS NOT NULL AND turn_request_comment_id=?
       AND EXISTS (SELECT 1 FROM conversations cv WHERE cv.id=items.origin_convo_id AND cv.owner_user_id=items.user_id
-        AND cv.agent_device_id=? AND cv.session_state='running')
-      AND EXISTS (SELECT 1 FROM item_comments c WHERE c.id=? AND c.item_id=items.id AND c.author='user'
-        AND NOT EXISTS (SELECT 1 FROM item_comments l WHERE l.item_id=items.id AND l.author='user'
-          AND (l.created_at > c.created_at OR (l.created_at = c.created_at AND l.id > c.id))))`)
-    .run(itemId, userId, convoId, deviceId, commentId)
+        AND cv.agent_device_id=? AND cv.session_state='running')`)
+    .run(itemId, userId, convoId, commentId, deviceId)
   return r.changes > 0
 }
 

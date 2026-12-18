@@ -2065,6 +2065,11 @@ export function openDb(path) {
   if (!itemHandoverCols.some((c) => c.name === 'turn_requested_at')) {
     db.exec('ALTER TABLE items ADD COLUMN turn_requested_at INTEGER')
   }
+  // The comment whose write made that ask (NULL when the ask had none, e.g.
+  // a task the user filed): what item_taken matches before it clears the ask.
+  if (!itemHandoverCols.some((c) => c.name === 'turn_request_comment_id')) {
+    db.exec('ALTER TABLE items ADD COLUMN turn_request_comment_id TEXT')
+  }
   const turnCols = db.prepare('PRAGMA table_info(conversations)').all()
   if (!turnCols.some((c) => c.name === 'turn_started_at')) db.exec('ALTER TABLE conversations ADD COLUMN turn_started_at INTEGER')
   if (!turnCols.some((c) => c.name === 'turn_ended_at')) db.exec('ALTER TABLE conversations ADD COLUMN turn_ended_at INTEGER')

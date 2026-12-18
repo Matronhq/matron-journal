@@ -281,6 +281,21 @@ test('item_taken: a reply the bridge took into the running turn stops waiting be
   assert.equal('behind_turn' in working, false)
 })
 
+test('item_taken: a contributor write after the steered reply keeps its own wait', async (t) => {
+  const { s, client, bridge, mk, setState } = await fleet(t)
+  const id = (await mk()).json.item.id
+  await setState('running')
+  await new Promise((r) => setTimeout(r, 5))
+  const reply = await s.http(`/items/${id}/comments`, { method: 'POST', token: client, body: { body: 'Use the other branch' } })
+  // What contribute-http.js and integration-owner.js do: a fresh ask with no comment of the owner's.
+  requestTurn(s.db, id, Date.now() + 1)
+  bridge.send({ op: 'item_taken', convo_id: 'c1', item_id: id, comment_id: reply.json.comment.id })
+  bridge.send({ op: 'item_taken', convo_id: 'c1', item_id: id })
+  await bridge.waitFor((f) => f.op === 'error' && f.ref === 'item_taken')
+  assert.notEqual(s.db.prepare('SELECT turn_requested_at AS t FROM items WHERE id=?').get(id).t, null)
+  assert.equal((await s.http(`/items/${id}`, { token: client })).json.item.working.behind_turn, true)
+})
+
 test('item_taken: never clears a later reply, another conversation, an idle session or a client frame', async (t) => {
   const { s, client, bridge, mk, setState } = await fleet(t)
   const id = (await mk()).json.item.id
