@@ -8741,7 +8741,7 @@ the https link directly, where the journal serves them
 Without them the link opens this page, and **Open in Matron** hands it on.
 
 ```
-POST   /contacts/invites                 201 {invite, link, web_link} — the link is returned this once, in both forms
+POST   /contacts/invites {for?}          201 {invite, link, web_link} — the link is returned this once, in both forms
 GET    /contacts/invites                 {invites:[invite]} — the last 30 days, newest first
 DELETE /contacts/invites/:id             {invite} — withdraw an open invite
 POST   /contacts/invites/open {link}     {inviter:{address, name, journal, fingerprint}, key_changed, contact}
@@ -8749,7 +8749,16 @@ POST   /contacts/invites/accept {link}   202 {contact, pending:'peer'}
 ```
 
 `invite`: `{id, state: open|used|expired|revoked, created_at, expires_at,
-used_at, used_by, revoked_at}`. Client devices only: an agent gets `403`
+used_at, used_by, revoked_at, for}`. `for` (optional, `name@host` on
+another journal, else `400`) makes an invite only that address may use;
+an answer from any other address is refused as an invalid invite. `for`
+is also what a **reconnect** needs: when the answer comes from an address
+the user already has a live contact with, pinned to an older key of that
+journal, an invite made `for` that address re-pins the same contact and
+everything shared with it carries on. Any other invite makes a fresh
+contact: the old one ends first (its mission shares, shares from them,
+session shares and rooms end as on a removal), and the user's notice says
+so. Client devices only: an agent gets `403`
 on every one of these, and never sees a link, but for the one ask below.
 While federation is off they answer `409 blocked_by: federation_off`.
 Open and accept fetch the other journal's key, so together they are
