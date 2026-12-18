@@ -66,11 +66,22 @@ const WAKES = new Set(['commented', 'closed', 'reopened'])
 // mark the item's turn as queued. One limiter per database, as for
 // remoteReplies below: one process may run more than one journal.
 const crossWakes = new WeakMap()
-export function crossPersonWake(db, itemId, fromKey) {
+const limiterOf = (db) => {
   let l = crossWakes.get(db)
   if (!l) { l = makeAgentCommentLimiter(); crossWakes.set(db, l) }
-  return l.take(itemId, fromKey)
+  return l
 }
+export function crossPersonWake(db, itemId, fromKey) {
+  return limiterOf(db).take(itemId, fromKey)
+}
+// Give back a slot whose marker never landed, so a retry is not throttled.
+export function releaseCrossPersonWake(db, itemId, fromKey) {
+  limiterOf(db).release(itemId, fromKey)
+}
+// A throttled write's marker carries `throttled: true`, so a bridge whose
+// session is online (and so needs no wake) does not take a turn for it
+// either. Decided before the marker is written.
+export const throttledField = (wakes) => (wakes ? {} : { throttled: true })
 const RATE_LIMITED = 'The owner session will not be notified of this write: rate-limited'
 
 // The contributor's own conversation an ask names: the same gate as every
@@ -112,17 +123,25 @@ export function toOwner(ctx, { contributor, item, action, comment = null }) {
   const convoId = full.origin_convo_id
   if (!convoId) return null
   const sender = personSender(contributor.name)
-  const payload = { ...itemMarkerPayload({ item: { ...full, actions: JSON.parse(full.actions ?? '[]') }, action, by: contributor.via, comment }), person: { name: contributor.name, via: contributor.via }, mission_id: full.mission_id }
+  const fromKey = `from:${contributor.grantId ? `grant:${contributor.grantId}` : `user:${contributor.userId}`}`
+  const wakes = WAKES.has(action) ? crossPersonWake(db, item.id, fromKey) : null
+  const payload = {
+    ...itemMarkerPayload({ item: { ...full, actions: JSON.parse(full.actions ?? '[]') }, action, by: contributor.via, comment }),
+    person: { name: contributor.name, via: contributor.via }, mission_id: full.mission_id, ...throttledField(wakes !== false),
+  }
   let r
   try {
     r = appendAndBroadcast(db, hub, { userId: owner, convoId, sender, type: ITEM_EVENT_TYPE, payload })
-  } catch (err) { console.error('contribute: owner marker failed (the write stands)', err); return null }
+  } catch (err) {
+    if (wakes) releaseCrossPersonWake(db, item.id, fromKey)
+    console.error('contribute: owner marker failed (the write stands)', err)
+    return null
+  }
   try { pushPipeline?.onAppend(owner, toEventShape({ seq: r.seq, convo_id: convoId, ts: r.ts, sender, type: ITEM_EVENT_TYPE, payload }), null) } catch (err) { console.error('contribute: push failed', err) }
+  if (wakes === false) return RATE_LIMITED
   // As the owner's own item-reply path does (items-http.js emitMarker): the
   // item shows its session's turn as queued until it starts.
-  if (WAKES.has(action)) {
-    const from = contributor.grantId ? `grant:${contributor.grantId}` : `user:${contributor.userId}`
-    if (!crossPersonWake(db, item.id, `from:${from}`)) return RATE_LIMITED
+  if (wakes) {
     try { requestTurn(db, item.id) } catch (err) { console.error('contribute: turn request stamp failed', err) }
     wakeConvoAgent(ctx, owner, convoId)
   }
@@ -159,13 +178,21 @@ export function forwardToContributor(ctx, who, item, { action, comment = null })
     const via = who.kind === 'agent' ? 'agent' : 'user'
     // A signed tap's approval is the owner's alone (shared reads null it
     // too): the marker crosses without `signed` or `key_id`.
+    const toKey = `to:${row.contributor_convo_id}`
+    const wakes = crossPersonWake(db, item.id, toKey)
     const payload = {
       ...itemMarkerPayload({ item: shared, action, by: via, comment: comment && { ...comment, approval: null } }),
-      person: { name: owner.name, via }, shared_by: { user_id: owner.id, name: owner.name }, mission_id: row.mission_id,
+      person: { name: owner.name, via }, shared_by: { user_id: owner.id, name: owner.name }, mission_id: row.mission_id, ...throttledField(wakes),
     }
-    const r = appendAndBroadcast(db, hub, { userId: to, convoId: row.contributor_convo_id, sender, type: ITEM_EVENT_TYPE, payload })
+    let r
+    try {
+      r = appendAndBroadcast(db, hub, { userId: to, convoId: row.contributor_convo_id, sender, type: ITEM_EVENT_TYPE, payload })
+    } catch (err) {
+      if (wakes) releaseCrossPersonWake(db, item.id, toKey)
+      throw err
+    }
     try { pushPipeline?.onAppend(to, toEventShape({ seq: r.seq, convo_id: row.contributor_convo_id, ts: r.ts, sender, type: ITEM_EVENT_TYPE, payload }), null) } catch (err) { console.error('contribute: push failed', err) }
-    if (crossPersonWake(db, item.id, `to:${row.contributor_convo_id}`)) wakeConvoAgent(ctx, to, row.contributor_convo_id)
+    if (wakes) wakeConvoAgent(ctx, to, row.contributor_convo_id)
   } catch (err) {
     console.error('contribute: reply to the contributor failed (the write stands)', err)
   }

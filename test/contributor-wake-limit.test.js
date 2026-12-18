@@ -41,6 +41,10 @@ async function sharedWorld(t) {
   assert.equal((await w.bobPhone(`/grants/${g.json.grant.id}/answer`, post({ decision: 'approve' }))).status, 200)
   return w
 }
+// The person: markers in a conversation flagged `throttled`, and not: a
+// bridge takes no turn for a throttled one.
+const throttledMarkers = (s, userId, convoId) => s.db.prepare("SELECT COALESCE(json_extract(payload, '$.throttled'), 0) AS t FROM events WHERE user_id=? AND convo_id=? AND type='item' AND sender LIKE 'person:%' AND json_extract(payload, '$.action')='commented' ORDER BY seq").all(userId, convoId).map((r) => r.t)
+const oneThenThrottled = (n) => [0, ...Array(n - 1).fill(1)]
 const wakesOf = (calls, box) => calls.filter((c) => c.box === box).length
 const personMarkers = (s, userId, convoId) => s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE user_id=? AND convo_id=? AND type='item' AND sender LIKE 'person:%' AND json_extract(payload, '$.action')='commented'").get(userId, convoId).n
 
@@ -68,6 +72,7 @@ test('a burst of contributor comments wakes the owner\'s box as often as the own
   // Every comment is stored and every marker shown.
   assert.equal(w.s.db.prepare("SELECT COUNT(*) AS n FROM item_comments WHERE item_id=? AND kind='comment'").get(item.id).n, N)
   assert.equal(personMarkers(w.s, w.alice.id, 'work'), N)
+  assert.deepEqual(throttledMarkers(w.s, w.alice.id, 'work'), oneThenThrottled(N))
   // The first write woke the owner; the rest say they did not.
   assert.equal(replies[0].owner_notified, undefined)
   for (const r of replies.slice(1)) {
@@ -92,6 +97,7 @@ test('a burst of owner replies on a contributor-filed item wakes the contributor
     assert.equal((await w.aliceBox(`/items/${mine.id}/comments`, post({ body: `reply ${i}`, convo_id: 'work' }))).status, 201)
   }
   assert.equal(personMarkers(w.s, w.bob.id, 'bobwork'), N)
+  assert.deepEqual(throttledMarkers(w.s, w.bob.id, 'bobwork'), oneThenThrottled(N))
   assert.equal(wakesOf(w.calls, 'box-b'), 1)
 })
 
@@ -122,6 +128,7 @@ test('across journals: a contributor\'s burst and the owner\'s replies each wake
   await w.settle()
   assert.equal(w.a.db.prepare("SELECT COUNT(*) AS n FROM item_comments WHERE item_id=? AND kind='comment'").get(hers.id).n, N)
   assert.equal(personMarkers(w.a, w.users.alice.id, 'work'), N)
+  assert.deepEqual(throttledMarkers(w.a, w.users.alice.id, 'work'), oneThenThrottled(N))
   assert.equal(wakesOf(a.calls, 'alice-box'), 1)
 
   // alice's burst of replies reaches the conversation that filed it.
@@ -130,5 +137,6 @@ test('across journals: a contributor\'s burst and the owner\'s replies each wake
   // Each reply is two envelopes (the item's event, then the notice).
   for (let i = 0; i < 3; i++) await w.settle()
   assert.equal(personMarkers(w.b, w.users.bob.id, 'bobwork'), N)
+  assert.deepEqual(throttledMarkers(w.b, w.users.bob.id, 'bobwork'), oneThenThrottled(N))
   assert.equal(wakesOf(b.calls, 'box-b'), 1)
 })
