@@ -34,6 +34,7 @@ import {
   contributeMilestone, contributeItem, contributeComment, contributeClose, contributeReopen, contributeStatus,
 } from './contribute.js'
 import { readerOf, shapeReply } from './integration-text.js'
+import { makeAgentCommentLimiter } from './agent-comment-limiter.js'
 
 const forbidden = (res) => { json(res, 403, { error: 'forbidden' }); return true }
 // The same rule the owner's own routes apply: an inline ref may only place
@@ -56,6 +57,21 @@ function gone(res, fn) {
 }
 const personSender = (name) => `person:${name}`
 const WAKES = new Set(['commented', 'closed', 'reopened'])
+
+// A write that crosses the person boundary wakes the other side's box at the
+// pace of an agent comment from another conversation (items-http.js,
+// src/agent-comment-limiter.js): one per 30 s per (item, writer), six per
+// item per 10 min, both directions counted together. A throttled write is
+// still stored and its marker still shown; it just does not wake the box or
+// mark the item's turn as queued. One limiter per database, as for
+// remoteReplies below: one process may run more than one journal.
+const crossWakes = new WeakMap()
+export function crossPersonWake(db, itemId, fromKey) {
+  let l = crossWakes.get(db)
+  if (!l) { l = makeAgentCommentLimiter(); crossWakes.set(db, l) }
+  return l.take(itemId, fromKey)
+}
+const RATE_LIMITED = 'The owner session will not be notified of this write: rate-limited'
 
 // The contributor's own conversation an ask names: the same gate as every
 // agent-authored write. undefined = absent, null = not theirs.
@@ -82,30 +98,35 @@ const grantedComment = (c) => ({ ...c, device_id: 0, device_name: null, convo_id
 
 // The owner-side marker of a contributor's write, in the owner's log.
 // Exported for a contributor on another journal (src/federation-contribute.js).
+// Returns RATE_LIMITED when the write was throttled (crossPersonWake), else
+// null.
 export function toOwner(ctx, { contributor, item, action, comment = null }) {
   const { db, hub, pushPipeline } = ctx
   const owner = item.user_id
   // The owner-side row, decorated for the owner (contributor, never the
   // contributor's conversation).
   const full = db.prepare('SELECT i.* FROM items i WHERE i.id=?').get(item.id)
-  if (!full) return
+  if (!full) return null
   // Grantees follow the write whether or not its marker lands.
   notifyGrantees(ctx, full.mission_id, 'item', full.id)
   const convoId = full.origin_convo_id
-  if (!convoId) return
+  if (!convoId) return null
   const sender = personSender(contributor.name)
   const payload = { ...itemMarkerPayload({ item: { ...full, actions: JSON.parse(full.actions ?? '[]') }, action, by: contributor.via, comment }), person: { name: contributor.name, via: contributor.via }, mission_id: full.mission_id }
   let r
   try {
     r = appendAndBroadcast(db, hub, { userId: owner, convoId, sender, type: ITEM_EVENT_TYPE, payload })
-  } catch (err) { console.error('contribute: owner marker failed (the write stands)', err); return }
+  } catch (err) { console.error('contribute: owner marker failed (the write stands)', err); return null }
   try { pushPipeline?.onAppend(owner, toEventShape({ seq: r.seq, convo_id: convoId, ts: r.ts, sender, type: ITEM_EVENT_TYPE, payload }), null) } catch (err) { console.error('contribute: push failed', err) }
   // As the owner's own item-reply path does (items-http.js emitMarker): the
   // item shows its session's turn as queued until it starts.
   if (WAKES.has(action)) {
+    const from = contributor.grantId ? `grant:${contributor.grantId}` : `user:${contributor.userId}`
+    if (!crossPersonWake(db, item.id, `from:${from}`)) return RATE_LIMITED
     try { requestTurn(db, item.id) } catch (err) { console.error('contribute: turn request stamp failed', err) }
     wakeConvoAgent(ctx, owner, convoId)
   }
+  return null
 }
 
 // The owner (or one of the owner's agents) wrote on an item a contributor
@@ -144,7 +165,7 @@ export function forwardToContributor(ctx, who, item, { action, comment = null })
     }
     const r = appendAndBroadcast(db, hub, { userId: to, convoId: row.contributor_convo_id, sender, type: ITEM_EVENT_TYPE, payload })
     try { pushPipeline?.onAppend(to, toEventShape({ seq: r.seq, convo_id: row.contributor_convo_id, ts: r.ts, sender, type: ITEM_EVENT_TYPE, payload }), null) } catch (err) { console.error('contribute: push failed', err) }
-    wakeConvoAgent(ctx, to, row.contributor_convo_id)
+    if (crossPersonWake(db, item.id, `to:${row.contributor_convo_id}`)) wakeConvoAgent(ctx, to, row.contributor_convo_id)
   } catch (err) {
     console.error('contribute: reply to the contributor failed (the write stands)', err)
   }
@@ -255,8 +276,12 @@ export async function handleContributorItemSub(ctx, req, res, who, shared, sub, 
   // A closed mission takes no more writes, as for milestones and items.
   if (db.prepare('SELECT state FROM missions WHERE id=?').get(item.mission_id)?.state !== 'open') return conflict(res, { blocked_by: 'closed' })
   const contributor = contributorOf(db, who)
-  const reply = (out) => {
-    json(res, sub === 'comments' ? 201 : 200, shapeReply(db, who, { item: getSharedItem(db, who.userId, item.id), comment: grantedComment(out.comment ?? out) }))
+  // `notice`: toOwner's answer. A throttled write says so, as an agent's
+  // throttled comment does on the owner's own route (owner_notice).
+  const reply = (out, notice = null) => {
+    const body = shapeReply(db, who, { item: getSharedItem(db, who.userId, item.id), comment: grantedComment(out.comment ?? out) })
+    if (notice) { body.owner_notified = false; body.owner_notice = notice }
+    json(res, sub === 'comments' ? 201 : 200, body)
     return true
   }
   if (sub === 'comments') {
@@ -269,8 +294,7 @@ export async function handleContributorItemSub(ctx, req, res, who, shared, sub, 
     if (strayRef(res, body.body)) return true
     const r = gone(res, () => contributeComment(db, { item, contributor, body: body.body }))
     if (!r) return true
-    toOwner(ctx, { contributor, item, action: 'commented', comment: r.out })
-    return reply(r.out)
+    return reply(r.out, toOwner(ctx, { contributor, item, action: 'commented', comment: r.out }))
   }
   if (body.comment !== undefined && (typeof body.comment !== 'string' || body.comment.length > BODY_MAX)) return badRequest(res)
   if (strayRef(res, body.comment)) return true
@@ -282,15 +306,13 @@ export async function handleContributorItemSub(ctx, req, res, who, shared, sub, 
     if (!out) return conflict(res)
     // As the owner's close route does: a pending item hand-over goes with it.
     withdrawOnClose(ctx, item.user_id, item.id)
-    toOwner(ctx, { contributor, item, action: 'closed', comment: out.comment })
-    return reply(out)
+    return reply(out, toOwner(ctx, { contributor, item, action: 'closed', comment: out.comment }))
   }
   const r = gone(res, () => contributeReopen(db, { item, contributor, comment: body.comment ?? '' }))
   if (!r) return true
   const out = r.out
   if (!out) return conflict(res)
-  toOwner(ctx, { contributor, item, action: 'reopened', comment: out.comment })
-  return reply(out)
+  return reply(out, toOwner(ctx, { contributor, item, action: 'reopened', comment: out.comment }))
 }
 
 // PATCH /missions/:id {status} — the one mission field a contributor sets.
