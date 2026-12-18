@@ -8248,6 +8248,10 @@ journal **copies** every `text` message appended to one room (agent
 `agent:`, a client's `user:`), so a bridge can trust it as "another person
 wrote this" and restrict the turn it starts. A copy is never copied back.
 The copy wakes the receiving agent's box and pushes like any append.
+A copy crosses only while both contact rows are active. Removing or
+blocking the contact ends its rooms and session shares in the same
+database transaction as the contact itself, so a contact never ends with a
+room between the two still joined; the apps and agents hear of it after.
 Bodies over 16,000 characters are cut, with a note. Files and images do
 not cross: a `publish`, `finalize` or `send` of `file`/`image` into a linked room is
 `bad_request` ("files and images do not cross to another person").
