@@ -1607,6 +1607,12 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
       if (e.statusCode === 400) return json(res, 400, { error: 'bad_request' })
       if (e.statusCode === 423) return json(res, 423, e.body)
       if (e.statusCode === 401 && e.body) return json(res, 401, e.body)
+      // Too much is already waiting to go to that journal: a passing state,
+      // not a server fault. Every route that queues for a peer answers 503.
+      if (e.message === 'outbox_full') {
+        res.setHeader('Retry-After', '300')
+        return json(res, 503, { error: 'outbox_full' })
+      }
       // Never leak e.message to the client (could echo internals like a SQL
       // error) — log it server-side instead.
       console.error('http handler error:', e)

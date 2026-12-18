@@ -8,7 +8,7 @@ import { exportPublicKey, generateFederationKey, verifyEnvelope, MAX_ENVELOPE_BY
 import { makeFederationClient } from '../src/federation-client.js'
 import {
   backoffMs, enqueue, cancelSubject, makeOutbox, listOutbox, resendDead, discardDead,
-  BACKOFF_BASE_MS, BACKOFF_CAP_MS, OUTBOX_MAX_AGE_MS, PEER_LIVE_CAP,
+  BACKOFF_BASE_MS, BACKOFF_CAP_MS, OUTBOX_MAX_AGE_MS, PEER_LIVE_CAP, USER_PEER_LIVE_CAP, USER_PEER_BYTES_CAP,
 } from '../src/federation-outbox.js'
 import { startTestServer } from './helpers.js'
 import { RESEND_WINDOW_MS } from '../src/federation-outbox.js'
@@ -70,6 +70,24 @@ test('enqueue: refuses bad addresses, bodies that cannot be signed, and a full o
   assert.throws(() => r.q(), { message: 'outbox_full' })
   assert.ok(r.q({ urgent: true }), 'an urgent op is never refused for space')
   assert.ok(r.q({ to: 'carol@c.example' }), 'another peer has its own budget')
+})
+
+test('enqueue: each user has their own share of a peer\'s budget', async () => {
+  const r = await rig()
+  const other = await createUser(r.db, 'olive', 'pw')
+  const ins = r.db.prepare(`INSERT INTO fed_outbox(id, user_id, peer_host, from_addr, to_addr, subject, op, body, next_at, expires_at, created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+  r.db.transaction(() => { for (let i = 0; i < USER_PEER_LIVE_CAP; i++) ins.run(`x${i}`, r.alice.id, 'b.example', 'a@a.example', 'b@b.example', `s${i}`, 'test.op', '{}', 0, 0, 0) })()
+  assert.throws(() => r.q(), { message: 'outbox_full' }, 'alice has used up their share for b.example')
+  assert.ok(r.q({ userId: other.id, from: 'olive@a.example' }), 'another user still reaches b.example')
+  assert.ok(r.q({ to: 'carol@c.example' }), 'alice still reaches another peer')
+  assert.ok(r.q({ urgent: true }), 'an urgent op is never refused for space')
+  r.db.prepare('DELETE FROM fed_outbox').run()
+  const big = 'x'.repeat(200_000)
+  let sent = 0
+  assert.throws(() => { for (;;) { r.q({ body: { big }, subject: `m${sent}` }); sent++ } }, { message: 'outbox_full' })
+  assert.ok(sent * 200_000 <= USER_PEER_BYTES_CAP, 'the byte share binds too')
+  assert.ok(r.q({ userId: other.id, from: 'olive@a.example', body: { big } }), 'and only for that user')
 })
 
 test('delivery: signed with the queued id and a fresh ts; a signed 2xx acknowledges it', async () => {
