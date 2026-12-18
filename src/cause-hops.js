@@ -548,16 +548,19 @@ function scanUnder(db, userId, convoId, causes, depth, st) {
 // that its hop may have been pruned (prune: created_at before now -
 // HOP_TTL_MS; a margin of an hour covers the gap between a message and its
 // hop being written), or when the span holds more than ROOM_SPAN_ROWS_MAX
-// of the room's messages, which are then not read at all. The read walks
-// the (convo_id, seq) index and stops after ROOM_SPAN_ROWS_MAX + 1 rows,
-// however wide the cited span; a single-message cite reads one row.
+// of the room's events, which are then not read at all. The read is pinned
+// to the (convo_id, seq) index and stops after ROOM_SPAN_ROWS_MAX + 1 rows
+// of the room, however wide the cited span: the user filter is applied to
+// those rows afterwards, so a room holding none of the user's events (or
+// another user's room) cannot make it walk further. A single-message cite
+// reads one row.
 const PRUNE_MARGIN_MS = 60 * 60 * 1000
 function citedBeforeKeepWindow(db, userId, roomId, from, to) {
-  const rows = db.prepare('SELECT ts FROM events WHERE convo_id=? AND seq BETWEEN ? AND ? AND user_id=? ORDER BY seq LIMIT ?')
-    .all(roomId, from, to, userId, ROOM_SPAN_ROWS_MAX + 1)
+  const rows = db.prepare('SELECT user_id, ts FROM events INDEXED BY idx_events_convo WHERE convo_id=? AND seq BETWEEN ? AND ? ORDER BY seq LIMIT ?')
+    .all(roomId, from, to, ROOM_SPAN_ROWS_MAX + 1)
   if (rows.length > ROOM_SPAN_ROWS_MAX) return true
   const cutoff = Date.now() - HOP_TTL_MS + PRUNE_MARGIN_MS
-  return rows.some((r) => r.ts < cutoff)
+  return rows.some((r) => r.user_id === userId && r.ts < cutoff)
 }
 
 function roomHops(db, userId, ref, st) {
