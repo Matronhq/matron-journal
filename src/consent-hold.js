@@ -26,7 +26,11 @@
 // survives a restart. releaseConsentHolds runs at every sweep tick
 // (src/ws.js): it files the mirror of every hold whose time is up or whose
 // ask the Coordinator can no longer decide (it went offline, the switch was
-// turned off), and drops the hold of every ask that stopped waiting.
+// turned off), and drops the hold of every ask that stopped waiting. A hold
+// whose mirror was filed keeps its row, marked filed_at, for
+// FILED_HOLD_KEEP_MS: after a restart the push pipeline reads it to know the
+// card was held (its push may still be due), rather than guessing that from
+// timing.
 // Nothing here throws: the consent flow must never fail because of it.
 import { getConsentEnabled, deviceState, isUserOnlySpawn, isUserOnlyChat, isUserOnlyTransfer, spawnAskInvolvesPrivate, chatAskInvolvesPrivate, transferAskInvolvesPrivate, getTransferConsentEnabled } from './consent.js'
 import { getCoordinatorConvoId } from './coordinator.js'
@@ -166,7 +170,25 @@ export function consentHoldDue(db, kind, key) {
         })()
       : holdKey(kind, key)
     if (k == null) return null
-    return db.prepare('SELECT due_at FROM consent_holds WHERE kind=? AND ask_key=?').get(kind, k)?.due_at ?? null
+    return db.prepare('SELECT due_at FROM consent_holds WHERE kind=? AND ask_key=? AND filed_at IS NULL').get(kind, k)?.due_at ?? null
+  } catch (err) {
+    console.error('consent hold: lookup failed', err)
+    return null
+  }
+}
+
+// When the card's held mirror was filed, if it was held and filed within
+// FILED_HOLD_KEEP_MS. For the push pipeline after a restart. → ms, or null.
+export function consentHoldFiledAt(db, kind, key) {
+  try {
+    const k = kind === 'chat'
+      ? (() => {
+          const createdAt = db.prepare("SELECT created_at FROM convo_agents WHERE convo_id=? AND agent_device_id=? AND state='awaiting_user'").get(key.roomId, key.agentDeviceId)?.created_at
+          return createdAt == null ? null : holdKey('chat', { ...key, createdAt })
+        })()
+      : holdKey(kind, key)
+    if (k == null) return null
+    return db.prepare('SELECT filed_at FROM consent_holds WHERE kind=? AND ask_key=? AND filed_at IS NOT NULL').get(kind, k)?.filed_at ?? null
   } catch (err) {
     console.error('consent hold: lookup failed', err)
     return null
@@ -187,9 +209,17 @@ function askHasMirror(db, kind, key) {
   return !!getTransfer(db, key.transferId)?.item_id
 }
 
-// A filing that keeps failing is given up after this many sweeps; the card
-// in its conversation, and the Coordinator, can still answer the ask.
+// A filing that keeps failing is tried at every sweep this many times, then
+// only every HOLD_SLOW_RETRY_EVERY sweeps (about ten minutes) for as long as
+// the ask waits: the hold is never given up while its mirror is missing.
+// Meanwhile the card in its conversation, and the Coordinator, can still
+// answer the ask.
 export const HOLD_FILING_ATTEMPTS_MAX = 10
+export const HOLD_SLOW_RETRY_EVERY = 10
+// How long a filed hold's row is kept (filed_at set): well past the latest a
+// held card's push can be due after its filing (the consent hold from the
+// card, or one recheck after the filing, plus the resume slack).
+export const FILED_HOLD_KEEP_MS = 15 * 60 * 1000
 
 // One pass over the holds (every sweep tick). An ask that stopped waiting
 // loses its hold with nothing filed: the Coordinator, or the user on the
@@ -203,12 +233,14 @@ export function releaseConsentHolds(ctx, { now = Date.now() } = {}) {
   let dropped = 0
   let rows = []
   try {
-    rows = db.prepare('SELECT kind, ask_key, user_id, due_at, args, attempts FROM consent_holds ORDER BY due_at').all()
+    db.prepare('DELETE FROM consent_holds WHERE filed_at IS NOT NULL AND filed_at < ?').run(now - FILED_HOLD_KEEP_MS)
+    rows = db.prepare('SELECT kind, ask_key, user_id, due_at, args, attempts FROM consent_holds WHERE filed_at IS NULL ORDER BY due_at').all()
   } catch (err) {
     console.error('consent hold: reading the holds failed', err)
     return { filed, dropped }
   }
   const del = db.prepare('DELETE FROM consent_holds WHERE kind=? AND ask_key=?')
+  const done = db.prepare('UPDATE consent_holds SET filed_at=? WHERE kind=? AND ask_key=?')
   const failed = db.prepare('UPDATE consent_holds SET attempts=attempts+1 WHERE kind=? AND ask_key=?')
   for (const h of rows) {
     try {
@@ -219,14 +251,20 @@ export function releaseConsentHolds(ctx, { now = Date.now() } = {}) {
       const same = row && (h.kind !== 'chat' || row.created_at === key.createdAt)
       if (!same) { del.run(h.kind, h.ask_key); dropped += 1; continue }
       if (h.due_at > now && coordinatorMayDecide(ctx, h.user_id, h.kind, key, row)) continue
+      // Past the fast retries, try only every HOLD_SLOW_RETRY_EVERY sweeps.
+      const slow = h.attempts >= HOLD_FILING_ATTEMPTS_MAX
+      if (slow && (h.attempts - HOLD_FILING_ATTEMPTS_MAX) % HOLD_SLOW_RETRY_EVERY !== HOLD_SLOW_RETRY_EVERY - 1) {
+        failed.run(h.kind, h.ask_key)
+        continue
+      }
       if (fileNow(ctx, h.kind, args) || askHasMirror(db, h.kind, key)) {
-        del.run(h.kind, h.ask_key)
+        done.run(now, h.kind, h.ask_key)
         filed += 1
-      } else if (h.attempts + 1 >= HOLD_FILING_ATTEMPTS_MAX) {
-        del.run(h.kind, h.ask_key)
-        console.error(`consent hold: gave up filing the ${h.kind} card ${h.ask_key} after ${HOLD_FILING_ATTEMPTS_MAX} tries; it can still be answered in its conversation`)
       } else {
         failed.run(h.kind, h.ask_key)
+        if (h.attempts + 1 === HOLD_FILING_ATTEMPTS_MAX) {
+          console.error(`consent hold: filing the ${h.kind} card ${h.ask_key} failed ${HOLD_FILING_ATTEMPTS_MAX} times; trying every ${HOLD_SLOW_RETRY_EVERY} sweeps while the ask waits (it can still be answered in its conversation)`)
+        }
       }
     } catch (err) {
       console.error('consent hold: releasing a hold failed', err)

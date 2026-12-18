@@ -12,7 +12,7 @@ import { boxPlaintext, sealBox } from './push-box.js'
 import { APS_ALERTS } from './relay.js'
 import { inlineRefsToText } from './inline-refs.js'
 import { isSilentEvent, isQuietEvent } from './message-types.js'
-import { consentHoldDue } from './consent-hold.js'
+import { consentHoldDue, consentHoldFiledAt } from './consent-hold.js'
 import { isPanicLocked } from './panic.js'
 
 // Min gap between routine (priority-5) pushes to the same (device, convo).
@@ -23,9 +23,6 @@ export const CONSENT_HOLD_MS = 30000
 // How often a push held with its card for the Coordinator looks again
 // whether the card is still held (src/consent-hold.js).
 export const CARD_HOLD_RECHECK_MS = 15000
-// A consent mirror filed at least this long after its card was held for the
-// Coordinator; an unheld one is filed in the same request as the card.
-const HELD_MIRROR_MIN_DELAY_MS = 1000
 // How long a push about a tracker item that needs the user waits before it
 // goes out (MATRON_PUSH_HOLD_MS; 0 sends at once). Many such items are
 // settled within seconds of being filed: the Coordinator decides a card, an
@@ -734,17 +731,17 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
   }
 
   // Was the card held, its mirror filed so recently that the push may not
-  // have gone out before a restart? A held mirror is filed well after its
-  // card (an unheld one within the same request); its push goes out at the
-  // later of the consent hold from the card and one recheck after the
-  // filing. Only with consentCardHoldMs on.
+  // have gone out before a restart? The hold's row says so (filed_at, kept
+  // a while after the filing, src/consent-hold.js): an unheld card never had
+  // one. Its push goes out at the later of the consent hold from the card
+  // and one recheck after the filing. Only with consentCardHoldMs on.
   function mirrorJustFiled(payload, ts, at) {
     if (!(consentCardHoldMs > 0)) return false
-    const row = payload.kind === 'agent_spawn'
-      ? db.prepare('SELECT i.created_at FROM agent_spawn_requests r JOIN items i ON i.id = r.item_id WHERE r.id=?').get(payload.request_id)
-      : db.prepare('SELECT i.created_at FROM convo_agents ca JOIN items i ON i.id = ca.item_id WHERE ca.convo_id=? AND ca.agent_device_id=?').get(payload.room_id, payload.target_device_id)
-    if (!row || row.created_at - ts < HELD_MIRROR_MIN_DELAY_MS) return false
-    return at < Math.max(ts + consentHoldMs, row.created_at + cardHoldRecheckMs) + resumeSlackMs
+    const filedAt = payload.kind === 'agent_spawn'
+      ? consentHoldFiledAt(db, 'spawn', { spawnId: payload.request_id })
+      : consentHoldFiledAt(db, 'chat', { roomId: payload.room_id, agentDeviceId: payload.target_device_id })
+    if (filedAt == null) return false
+    return at < Math.max(ts + consentHoldMs, filedAt + cardHoldRecheckMs) + resumeSlackMs
   }
 
   // Hold a consent card's push for the consent hold from the card's time,

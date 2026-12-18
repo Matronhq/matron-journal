@@ -238,7 +238,7 @@ test('consent card hold: when the hold ends early (the mirror is filed, the row 
   ctx.emit('work', 'permission_request', { kind: 'agent_spawn', request_id: 'sp1', from_device_id: ctx.workBox })
   await new Promise((res) => setTimeout(res, 100))
   assert.equal(ctx.stub.calls.length, 0)
-  ctx.db.prepare("DELETE FROM consent_holds WHERE ask_key='sp1'").run()
+  ctx.db.prepare("UPDATE consent_holds SET filed_at=? WHERE ask_key='sp1'").run(Date.now())
   await new Promise((res) => setTimeout(res, 80))
   assert.equal(ctx.stub.calls.length, 1)
 })
@@ -263,15 +263,18 @@ test('resumeHeldConsent with a card hold: past the ordinary window, only a card 
   assert.equal(ctx.pipeline.resumeHeldConsent(later), 0, 'no hold row: it pushed after the ordinary hold, long before the restart')
   ctx.db.prepare("INSERT INTO consent_holds(kind, ask_key, user_id, due_at, args, created_at) VALUES('spawn','sp1',?,?,'{}',?)").run(ctx.alice.id, later + 60000, Date.now())
   assert.equal(ctx.pipeline.resumeHeldConsent(later), 1, 'still held: resumed')
-  // Filed a moment before the restart (the row is gone): its push may not
-  // have gone out yet, so it is resumed too.
-  ctx.db.prepare("DELETE FROM consent_holds WHERE ask_key='sp1'").run()
+  // Filed a moment before the restart (its row is marked filed): its push
+  // may not have gone out yet, so it is resumed too.
   const { item } = createItem(ctx.db, { userId: ctx.alice.id, kind: 'question', title: 'Approve spawn', createdBy: 'agent', originConvoId: 'work', originDeviceId: ctx.workBox })
   ctx.db.prepare("UPDATE agent_spawn_requests SET item_id=? WHERE id='sp1'").run(item.id)
+  ctx.db.prepare("DELETE FROM consent_holds WHERE ask_key='sp1'").run()
   assert.equal(ctx.pipeline.resumeHeldConsent(Date.now() + 70000), 0, 'filed with the card, never held: past the ordinary window, not again')
-  ctx.db.prepare('UPDATE items SET created_at=? WHERE id=?').run(later - 2000, item.id)
+  ctx.db.prepare("INSERT INTO consent_holds(kind, ask_key, user_id, due_at, args, created_at, filed_at) VALUES('spawn','sp1',?,?,'{}',?,?)").run(ctx.alice.id, later + 60000, Date.now(), later - 2000)
   assert.equal(ctx.pipeline.resumeHeldConsent(later), 1, 'held, mirror filed just before the restart: resumed')
   assert.equal(ctx.pipeline.resumeHeldConsent(later + 120000), 0, 'mirror filed long ago: not again')
+  // However soon after its card the mirror was filed: the row, not timing, says it was held.
+  ctx.db.prepare("UPDATE consent_holds SET filed_at=? WHERE ask_key='sp1'").run(Date.now() + 1)
+  assert.equal(ctx.pipeline.resumeHeldConsent(Date.now() + 10000), 1, 'filed within a second of its card: still resumed')
 })
 
 test('consent hold: a chat invite card is held and skipped once answered', async (t) => {

@@ -9,10 +9,11 @@ import { getSpawn } from '../src/spawns.js'
 import { getTransfer } from '../src/transfers.js'
 import { recordJoined } from '../src/participants.js'
 import { createItem } from '../src/items.js'
-import { releaseConsentHolds, consentHoldDue, HOLD_FILING_ATTEMPTS_MAX } from '../src/consent-hold.js'
+import { releaseConsentHolds, consentHoldDue, consentHoldFiledAt, HOLD_FILING_ATTEMPTS_MAX, HOLD_SLOW_RETRY_EVERY, FILED_HOLD_KEEP_MS } from '../src/consent-hold.js'
 
 const HOLD = 300000
-const holds = (f) => f.s.db.prepare('SELECT kind, ask_key, due_at FROM consent_holds ORDER BY kind').all()
+const holds = (f) => f.s.db.prepare('SELECT kind, ask_key, due_at FROM consent_holds WHERE filed_at IS NULL ORDER BY kind').all()
+const filedHolds = (f) => f.s.db.prepare('SELECT kind, ask_key FROM consent_holds WHERE filed_at IS NOT NULL ORDER BY kind').all()
 const ctx = (f) => ({ db: f.s.db, hub: f.s.hub, waker: null })
 const chatItemId = (f) => f.s.db.prepare("SELECT item_id FROM convo_agents WHERE convo_id='room' AND agent_device_id=?").get(f.targetDev.deviceId)?.item_id ?? null
 const sendFile = async (f, scan = { verdict: 'clean', findings: [] }) => {
@@ -117,25 +118,48 @@ test('a Coordinator set on a child conversation can decide nothing, so its cards
   assert.deepEqual(holds(f), [])
 })
 
-test('a filing that fails keeps its hold for the next sweep, and is given up after the limit; a mirror already filed just loses the hold', async (t) => {
+test('a filing that fails keeps its hold: retried every sweep up to the limit, then every few sweeps, never given up while the ask waits', async (t) => {
   const f = await fleet(t, { consentCardHoldMs: HOLD })
   const id = await parkSpawn(f)
   // Break the stored card so the filing throws inside its own guard.
+  const stored = f.s.db.prepare('SELECT args FROM consent_holds WHERE ask_key=?').get(id).args
   f.s.db.prepare("UPDATE consent_holds SET args=json_set(args, '$.args.card', NULL) WHERE ask_key=?").run(id)
   const later = Date.now() + HOLD + 1000
   assert.deepEqual(releaseConsentHolds(ctx(f), { now: later }), { filed: 0, dropped: 0 })
   assert.equal(holds(f).length, 1)
   assert.equal(f.s.db.prepare('SELECT attempts FROM consent_holds').get().attempts, 1)
-  for (let i = 1; i < HOLD_FILING_ATTEMPTS_MAX; i += 1) releaseConsentHolds(ctx(f), { now: later })
-  assert.deepEqual(holds(f), [])
+  for (let i = 1; i < HOLD_FILING_ATTEMPTS_MAX + 3; i += 1) releaseConsentHolds(ctx(f), { now: later })
+  assert.equal(holds(f).length, 1, 'still held past the fast retries')
   assert.equal(getSpawn(f.s.db, id).item_id, null)
-  // A restart between a committed filing and the hold's removal: the next
-  // sweep sees the mirror and only removes the hold.
+  // The filing recovers: a later slow retry files the mirror.
+  f.s.db.prepare('UPDATE consent_holds SET args=? WHERE ask_key=?').run(stored, id)
+  let filed = 0
+  for (let i = 0; i < HOLD_SLOW_RETRY_EVERY && !filed; i += 1) filed = releaseConsentHolds(ctx(f), { now: later }).filed
+  assert.equal(filed, 1)
+  assert.ok(getSpawn(f.s.db, id).item_id)
+  assert.deepEqual(holds(f), [])
+  // A restart between a committed filing and the hold's update: the next
+  // sweep sees the mirror and only marks the hold filed.
   const id2 = await parkSpawn(f, { rid: 'q2' })
   f.s.db.prepare("UPDATE agent_spawn_requests SET item_id='it_already' WHERE id=?").run(id2)
   f.s.db.prepare("UPDATE consent_holds SET args=json_set(args, '$.args.card', NULL) WHERE ask_key=?").run(id2)
   assert.deepEqual(releaseConsentHolds(ctx(f), { now: later }), { filed: 1, dropped: 0 })
   assert.deepEqual(holds(f), [])
+})
+
+test('a filed hold keeps its row, marked filed, for a while: consentHoldDue no longer sees it, consentHoldFiledAt does, and the sweep removes it later', async (t) => {
+  const f = await fleet(t, { consentCardHoldMs: HOLD })
+  const id = await parkSpawn(f)
+  const at = Date.now() + HOLD + 1000
+  assert.deepEqual(releaseConsentHolds(ctx(f), { now: at }), { filed: 1, dropped: 0 })
+  assert.equal(consentHoldDue(f.s.db, 'spawn', { spawnId: id }), null)
+  assert.equal(consentHoldFiledAt(f.s.db, 'spawn', { spawnId: id }), at)
+  assert.deepEqual(filedHolds(f).map((h) => h.ask_key), [id])
+  releaseConsentHolds(ctx(f), { now: at + FILED_HOLD_KEEP_MS - 1 })
+  assert.equal(filedHolds(f).length, 1)
+  releaseConsentHolds(ctx(f), { now: at + FILED_HOLD_KEEP_MS + 1 })
+  assert.equal(filedHolds(f).length, 0)
+  assert.equal(consentHoldFiledAt(f.s.db, 'spawn', { spawnId: id }), null)
 })
 
 test('a renewed chat ask whose row still names the old, closed mirror is not taken as filed: a failed filing keeps its hold', async (t) => {

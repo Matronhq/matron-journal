@@ -9825,11 +9825,14 @@ ends.
 Holds are rows in `consent_holds` and survive a restart. Each sweep tick
 files the mirror of every hold that is due, or whose ask the Coordinator can
 no longer decide (its box went offline, the switch went off), and drops the
-hold of every ask that stopped waiting. A hold is removed only once its
-mirror exists; a filing that fails is tried again at the next tick, up to
-10 times. A Coordinator set on a child conversation cannot answer asks, so
-it holds nothing. The card's push goes out when the hold is due, or within
-15 s of the hold ending early.
+hold of every ask that stopped waiting. A hold ends only once its mirror
+exists; a filing that fails is tried again at every tick 10 times, then
+every 10th tick for as long as the ask waits. A filed hold keeps its row,
+marked `filed_at`, for 15 minutes, so that after a restart the push of a
+held card is still resumed however soon its mirror was filed. A Coordinator
+set on a child conversation cannot answer asks, so it holds nothing. The
+card's push goes out when the hold is due, or within 15 s of the hold ending
+early.
 
 Silent background wakes are never held. A hold lives in memory; at startup
 the journal re-arms the holds a restart cut short (asks and item markers

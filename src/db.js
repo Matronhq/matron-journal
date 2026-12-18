@@ -407,6 +407,7 @@ CREATE TABLE IF NOT EXISTS consent_holds(
   args       TEXT NOT NULL,
   attempts   INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
+  filed_at   INTEGER,
   PRIMARY KEY(kind, ask_key)
 );
 -- Memories (spec: 2026-09-27 memories): the user's shared agent memory.
