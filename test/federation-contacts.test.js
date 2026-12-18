@@ -11,6 +11,7 @@ import { makeTokenBox } from '../src/token-box.js'
 import { upsertConversation } from '../src/journal.js'
 import { expireInviteAsks, onInviteAskExpired, applyInviteAnswer, REPEAT_APPROVE_WINDOW_MS } from '../src/federation-invite-asks.js'
 import { MAX_PARKED_PER_DEVICE } from '../src/contacts.js'
+import { OPEN_PER_MINUTE } from '../src/federation-contacts-http.js'
 
 // Contacts across journals (phase 5 stage 5), end to end between two real
 // journals on loopback: a.example (alice) and b.example (bob, carol). The
@@ -182,6 +183,17 @@ test('accept: a full outbox to that journal answers 503, and another user there 
   assert.deepEqual(r.json, { error: 'outbox_full' })
   const second = await invite(w)
   assert.equal((await w.phones.bob('/contacts/invites/accept', post({ link: second.link }))).status, 202, 'carol\'s backlog does not stop bob')
+})
+
+test('open and accept share a per-user budget; another user keeps theirs', async (t) => {
+  const w = await world(t)
+  const { link } = await invite(w)
+  for (let i = 0; i < OPEN_PER_MINUTE; i++) assert.equal((await w.phones.bob('/contacts/invites/open', post({ link }))).status, 200)
+  const r = await w.phones.bob('/contacts/invites/open', post({ link }))
+  assert.equal(r.status, 429)
+  assert.deepEqual(r.json, { error: 'rate_limited' })
+  assert.equal((await w.phones.bob('/contacts/invites/accept', post({ link }))).status, 429)
+  assert.equal((await w.phones.carol('/contacts/invites/open', post({ link }))).status, 200)
 })
 
 test('end to end: bob opens alice\'s link, accepts, and both sides are contacts', async (t) => {

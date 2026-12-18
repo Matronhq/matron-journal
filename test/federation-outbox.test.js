@@ -12,6 +12,7 @@ import {
 } from '../src/federation-outbox.js'
 import { startTestServer } from './helpers.js'
 import { RESEND_WINDOW_MS } from '../src/federation-outbox.js'
+import { RESEND_PER_MINUTE } from '../src/federation-http.js'
 
 const KEY = 'd'.repeat(64)
 const quietLog = { log() {}, error() {}, warn() {} }
@@ -329,6 +330,22 @@ test('routes: a client lists, resends and discards its own undelivered entries; 
   s.db.prepare("UPDATE fed_outbox SET state='dead' WHERE id=?").run(id)
   assert.deepEqual((await s.http('/federation/outbox/discard', { method: 'POST', token, body: { peer: 'b.example' } })).json, { discarded: 1 })
   assert.equal((await s.http('/federation/outbox/discard', { method: 'POST', token: agent.token, body: { peer: 'b.example' } })).status, 403)
+})
+
+test('routes: resend has a per-user budget; another user keeps theirs', async (t) => {
+  const s = await startTestServer({ tokenKey: KEY, federationEnv: { federation: 'on', publicUrl: 'https://a.example' } })
+  t.after(() => s.close())
+  const tokens = {}
+  for (const name of ['alice', 'olive']) {
+    await createUser(s.db, name, 'pw')
+    tokens[name] = (await s.http('/login', { method: 'POST', body: { username: name, password: 'pw', device_name: 'phone' } })).json.token
+  }
+  const resend = (token) => s.http('/federation/outbox/resend', { method: 'POST', token, body: { peer: 'b.example' } })
+  for (let i = 0; i < RESEND_PER_MINUTE; i++) assert.equal((await resend(tokens.alice)).status, 200)
+  const r = await resend(tokens.alice)
+  assert.equal(r.status, 429)
+  assert.deepEqual(r.json, { error: 'rate_limited' })
+  assert.equal((await resend(tokens.olive)).status, 200)
 })
 
 test('a pass with nothing due does not stop later passes', async () => {
