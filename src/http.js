@@ -250,7 +250,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         return json(res, 200, { token: d.token, device_id: d.deviceId, user_id: u.userId })
       }
       if (await handleTwoFactorLogin({ db, tokenBox: twoFactorBox, tickets: signInTickets, twoFactorLimiter: codeLimiter, loginGuard, securityLog }, req, res, url, { rejectEarly })) return
-      if (await handlePasswordResetRoute({ db, hub, pushPipeline, mailer, resetLimiter: passwordResetLimiter, loginGuard, signInTickets, securityLog }, req, res, url, { rejectEarly })) return
+      if (await handlePasswordResetRoute({ db, hub, pushPipeline, mailer, resetLimiter: passwordResetLimiter, loginGuard, signInTickets, securityLog, pairs }, req, res, url, { rejectEarly })) return
       if (req.method === 'POST' && url.pathname === '/pair/start') {
         // Unauthenticated by design: this grants nothing — the pair becomes
         // an agent only if an authenticated client approves the code, and
@@ -281,6 +281,16 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // The pair is spent either way.
         const pairLock = lockOf(c.userId)
         if (pairLock) return refuseLocked(res, pairLock)
+        // A pair a device approved dies with that device, as a link does at
+        // /link/poll: once the approver is revoked or signed out, the pair
+        // mints nothing. Device ids are never reused.
+        if (c.approvedBy != null && !db.prepare("SELECT 1 FROM devices WHERE id=? AND user_id=? AND kind='client'").get(c.approvedBy, c.userId)) {
+          return json(res, 404, { error: 'not_found' })
+        }
+        // The box name rule of /devices/:id/rename, again at mint: another
+        // account may have taken the name since the approve. The pair is
+        // spent; the box pairs again under another name.
+        if (nameClashesForWake(db, c.userId, c.agentName)) return json(res, 409, { error: 'name_taken' })
         // Mint at claim (spec): the devices row first exists HERE. The pair
         // is already deleted; if createAgent somehow threw, the box retries
         // with a fresh code and no orphan row exists either way.
@@ -495,7 +505,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
       }
       if (await handleUsersRoute({ db, links, journalHost, securityLog }, req, res, url, who)) return
       if (await handleAccountEmailRoute({ db, mailer, loginGuard, passwordChecks }, req, res, url, who)) return
-      if (await handleTwoFactorRoute({ db, hub, pushPipeline, tokenBox: twoFactorBox, loginGuard, journalHost, securityLog }, req, res, url, who)) return
+      if (await handleTwoFactorRoute({ db, hub, pushPipeline, tokenBox: twoFactorBox, loginGuard, journalHost, securityLog, pairs }, req, res, url, who)) return
       // Approval keys (src/approval-keys-http.js). `journalHost` is the host of
       // the configured public URL, null while approval keys are off.
       if (await handleApprovalKeysRoute({ db, hub, pushPipeline, tokenBox: twoFactorBox, loginGuard, journalHost, passwordChecks, securityLog }, req, res, url, who)) return
@@ -698,6 +708,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         if (r.revoked) return json(res, 401, { error: 'unauthenticated' })
         if (!r.ok) return json(res, 401, { error: 'bad_password' })
         securityLog.record(who.userId, 'password_changed', { deviceId: who.deviceId, deviceName: who.name, decidedBy: 'user' })
+        pairs.dropApprovedBy(r.signedOutIds ?? [])
         for (const id of r.signedOutIds ?? []) securityLog.record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(id), decidedBy: 'user' })
         deliverIntegrationFan({ db, hub, pushPipeline }, r.integrations?.fan)
         return json(res, 200, { ok: true, signed_out: r.signedOut, ...(r.integrations ? { integrations_revoked: r.integrations.ids.length } : {}) })
@@ -995,7 +1006,11 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // it. An account with no key: today's unsigned revoke.
         // Recorded once the revoke has committed; `who.name` is the calling
         // device's, which may be the one just signed out.
-        const revoked = () => securityLog.record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(revokedId), decidedBy: 'user' })
+        // The bridge pairs it approved go with it (src/pairing.js).
+        const revoked = () => {
+          pairs.dropApprovedBy([revokedId])
+          securityLog.record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(revokedId), decidedBy: 'user' })
+        }
         if (revokedId === who.deviceId && hasActiveKey(db, who.userId)) {
           if (!signOutOwnedDevice(db, who.userId, revokedId)) return json(res, 404, { error: 'not_found' })
           revoked()
@@ -1169,6 +1184,15 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
             (tag_char != null && typeof tag_char !== 'string')) {
           return json(res, 400, { error: 'bad_request' })
         }
+        // The name the box will have, through rename's sieve (control
+        // characters flattened, whitespace collapsed, trimmed); the signed
+        // subject below stays the name as sent.
+        const cleanName = deviceName(agent_name)
+        if (!cleanName) return json(res, 400, { error: 'bad_request' })
+        // And rename's box name rule (nameClashesForWake): a name the wake
+        // command could take that another account's agent device already
+        // has is refused, and the pair stays pending.
+        if (nameClashesForWake(db, who.userId, cleanName)) return json(res, 409, { error: 'name_taken' })
         // An account action: with an approval key, signed over the code and
         // the name as sent ({op:'pair_bridge', code, name}; a value over 200
         // characters as its hash). The in-memory approve is the transaction's
@@ -1180,7 +1204,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         // into 404, same anti-enumeration stance as everywhere else.
         const g = guardedAccountAction({ db, journalHost }, who, body, boundedSubject({ op: 'pair_bridge', code: pair_code, name: agent_name }), {
           write: () => {
-            const r = pairs.approve(pair_code, { userId: who.userId, agentName: agent_name, tagChar: tagChar(tag_char), approvedBy: who.deviceId })
+            const r = pairs.approve(pair_code, { userId: who.userId, agentName: cleanName, tagChar: tagChar(tag_char), approvedBy: who.deviceId })
             if (r === 'conflict') refuse(409, { error: 'conflict' })
             if (r === 'not_found') refuse(404, { error: 'not_found' })
           },

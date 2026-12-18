@@ -77,6 +77,8 @@ export async function handlePasswordResetRoute(ctx, req, res, url, { rejectEarly
     loginGuard.ok(r.name)
     // Nor may a two-factor sign-in started with the old password finish.
     signInTickets.dropUser(r.userId)
+    // And no bridge pair a signed-out client approved may complete.
+    ctx.pairs?.dropApprovedBy(r.signedOutIds ?? [])
     securityLogOf(ctx).record(r.userId, 'password_changed', { decidedBy: 'user' })
     // Every client it signed out, by no device.
     for (const id of r.signedOutIds ?? []) securityLogOf(ctx).record(r.userId, 'device_revoked', { deviceId: null, target: deviceTarget(id), decidedBy: 'user' })

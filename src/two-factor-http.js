@@ -298,6 +298,8 @@ export async function handleTwoFactorRoute(ctx, req, res, url, who) {
     if (!g.ok) return true
     deliverIntegrationFan(ctx, g.value.integrations?.fan)
     recordChange(ctx, who.userId, 'enable', who)
+    // The bridge pairs those clients approved go with them (src/pairing.js).
+    ctx.pairs?.dropApprovedBy(g.value.ids)
     // Each client it signed out (the security log).
     for (const id of g.value.ids) securityLogOf(ctx).record(who.userId, 'device_revoked', { deviceId: who.deviceId, deviceName: who.name, target: deviceTarget(id), decidedBy: 'user' })
     json(res, 200, { recovery_codes: r.recoveryCodes, signed_out: g.value.ids.length, ...(g.value.integrations ? { integrations_revoked: g.value.integrations.ids.length } : {}) })
