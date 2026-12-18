@@ -550,12 +550,12 @@ function scanUnder(db, userId, convoId, causes, depth, st) {
 // hop being written), or when the span holds more than ROOM_SPAN_ROWS_MAX
 // of the room's events, which are then not read at all. The read is pinned
 // to the (convo_id, seq) index and stops after ROOM_SPAN_ROWS_MAX + 1 rows
-// of the room, however wide the cited span: the user filter is applied to
-// those rows afterwards, so a room holding none of the user's events (or
-// another user's room) cannot make it walk further. A single-message cite
-// reads one row.
+// of the room, however wide the cited span. A room the user does not own
+// holds none of their messages or hops, and is not read at all. A
+// single-message cite reads one row.
 const PRUNE_MARGIN_MS = 60 * 60 * 1000
 function citedBeforeKeepWindow(db, userId, roomId, from, to) {
+  if (!db.prepare('SELECT 1 FROM conversations WHERE id=? AND owner_user_id=?').get(roomId, userId)) return false
   const rows = db.prepare('SELECT user_id, ts FROM events INDEXED BY idx_events_convo WHERE convo_id=? AND seq BETWEEN ? AND ? ORDER BY seq LIMIT ?')
     .all(roomId, from, to, ROOM_SPAN_ROWS_MAX + 1)
   if (rows.length > ROOM_SPAN_ROWS_MAX) return true

@@ -248,18 +248,17 @@ test('opening a database whose clean hops predate the keep-window rule raises th
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
-test('the old-cite lookup reads the room index and stops at the cap, whoever owns the room', async (t) => {
+test('the old-cite lookup reads the room index, stops at the cap, and skips a room the user does not own', async (t) => {
   const f = await standing(t)
   haveIntegration(f)
   const plan = f.s.db.prepare("EXPLAIN QUERY PLAN SELECT user_id, ts FROM events INDEXED BY idx_events_convo WHERE convo_id='room' AND seq BETWEEN 1 AND 999999999999999 ORDER BY seq LIMIT 201").all()
   assert.ok(plan.some((r) => /idx_events_convo/.test(r.detail)), JSON.stringify(plan))
   assert.ok(!plan.some((r) => /TEMP B-TREE/.test(r.detail)), 'no sort: the index order is the seq order')
-  // A cite of another user's room reads that room only as far as the cap.
   const bob = await createUser(f.s.db, 'bob', 'pw')
   const bobDev = createAgent(f.s.db, bob.id, 'bob-box')
   upsertConversation(f.s.db, { id: 'bobs', ownerUserId: bob.id, title: 'bobs', agentDeviceId: bobDev.deviceId })
-  for (let i = 0; i < 3; i++) append(f.s.db, { userId: bob.id, convoId: 'bobs', sender: 'agent:bob-box', type: 'text', payload: { body: 'x' } })
+  for (let i = 0; i < 201; i++) append(f.s.db, { userId: bob.id, convoId: 'bobs', sender: 'agent:bob-box', type: 'text', payload: { body: 'x' } })
   f.s.db.prepare('UPDATE events SET ts=? WHERE user_id=?').run(Date.now() - HOP_TTL_MS - 2 * 3600 * 1000, bob.id)
-  // Bob's old events are not Alice's: they do not count against her cite.
+  // Bob's room holds none of Alice's messages: neither its old events nor its size count against her cite.
   assert.equal(integrationInLineage(f.s.db, { userId: f.alice.id, causes: [{ kind: 'room_message', ref: 'room:bobs@1-999999999999999' }], createdAt: Date.now(), convoId: 'ask' }), false)
 })
