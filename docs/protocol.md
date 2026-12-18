@@ -481,7 +481,9 @@ the machine-checkable version of this page.
   X25519 bytes as unpadded base64url (43 characters); anything else is 400
   `{error:'bad_request'}`. Each registration replaces the key, so one without
   `push_key` (or with `null`) ends content for that device, and unregistering
-  drops it with the token.
+  drops it with the token. A push still waiting to be sent (a coalesced one)
+  is dropped if the device has registered another token, or none, since it
+  was built: it never goes to a token the device has given up.
   Which events push is decided by the user's synced notification settings
   and the device's own level (`GET`/`PUT /notify`). By default, for a user
   with a Coordinator, no session's finished turn pushes, the Coordinator's
