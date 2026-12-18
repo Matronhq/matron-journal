@@ -9828,8 +9828,10 @@ no longer decide (its box went offline, the switch went off), and drops the
 hold of every ask that stopped waiting. A hold ends only once its mirror
 exists; a filing that fails is tried again at every tick 10 times, then
 every 10th tick for as long as the ask waits. A filed hold keeps its row,
-marked `filed_at`, for 15 minutes, so that after a restart the push of a
-held card is still resumed however soon its mirror was filed. A Coordinator
+marked `filed_at`, while its ask still waits (24 h at most), so that after a
+restart the push of a held card is still resumed however soon its mirror was
+filed. A chat card's push is dropped once its row was renewed for a later
+ask: that ask's own card pushes for it. A Coordinator
 set on a child conversation cannot answer asks, so it holds nothing. The
 card's push goes out when the hold is due, or within 15 s of the hold ending
 early.

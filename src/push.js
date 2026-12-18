@@ -751,7 +751,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
   // every CARD_HOLD_RECHECK_MS. Sent only if the ask is still waiting.
   function holdConsentPush(payload, ts, send, what) {
     const recheck = () => {
-      if (!consentStillPending(db, payload)) return
+      if (!consentStillPending(db, payload, ts)) return
       const due = cardHeld(payload)
       if (due == null || due <= now()) { send(); return }
       hold(Math.max(1, Math.min(due - now(), cardHoldRecheckMs)), recheck, what)
@@ -775,7 +775,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
       let payload
       try { payload = JSON.parse(r.payload) } catch { continue }
       if (!payload || (payload.kind !== 'agent_spawn' && payload.kind !== 'agent_chat')) continue
-      if (!consentStillPending(db, payload)) continue
+      if (!consentStillPending(db, payload, r.ts)) continue
       // Past the ordinary window only a card still held for the Coordinator
       // was mid-hold; any other pushed long ago and must not push again.
       const held = cardHeld(payload) != null || mirrorJustFiled(payload, r.ts, now)

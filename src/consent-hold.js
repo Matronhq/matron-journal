@@ -27,10 +27,10 @@
 // (src/ws.js): it files the mirror of every hold whose time is up or whose
 // ask the Coordinator can no longer decide (it went offline, the switch was
 // turned off), and drops the hold of every ask that stopped waiting. A hold
-// whose mirror was filed keeps its row, marked filed_at, for
-// FILED_HOLD_KEEP_MS: after a restart the push pipeline reads it to know the
-// card was held (its push may still be due), rather than guessing that from
-// timing.
+// whose mirror was filed keeps its row, marked filed_at, while its ask still
+// waits (FILED_HOLD_KEEP_MS at most): after a restart the push pipeline
+// reads it to know the card was held (its push may still be due), rather
+// than guessing that from timing.
 // Nothing here throws: the consent flow must never fail because of it.
 import { getConsentEnabled, deviceState, isUserOnlySpawn, isUserOnlyChat, isUserOnlyTransfer, spawnAskInvolvesPrivate, chatAskInvolvesPrivate, transferAskInvolvesPrivate, getTransferConsentEnabled } from './consent.js'
 import { getCoordinatorConvoId } from './coordinator.js'
@@ -216,10 +216,11 @@ function askHasMirror(db, kind, key) {
 // answer the ask.
 export const HOLD_FILING_ATTEMPTS_MAX = 10
 export const HOLD_SLOW_RETRY_EVERY = 10
-// How long a filed hold's row is kept (filed_at set): well past the latest a
-// held card's push can be due after its filing (the consent hold from the
-// card, or one recheck after the filing, plus the resume slack).
-export const FILED_HOLD_KEEP_MS = 15 * 60 * 1000
+// A filed hold's row (filed_at set) is kept while its ask still waits, since
+// its push may be due as late as the push hold allows, and only matters
+// while the ask waits; it goes once the ask stops waiting, and at the
+// latest after FILED_HOLD_KEEP_MS.
+export const FILED_HOLD_KEEP_MS = 24 * 60 * 60 * 1000
 
 // One pass over the holds (every sweep tick). An ask that stopped waiting
 // loses its hold with nothing filed: the Coordinator, or the user on the
@@ -234,6 +235,12 @@ export function releaseConsentHolds(ctx, { now = Date.now() } = {}) {
   let rows = []
   try {
     db.prepare('DELETE FROM consent_holds WHERE filed_at IS NOT NULL AND filed_at < ?').run(now - FILED_HOLD_KEEP_MS)
+    for (const h of db.prepare('SELECT kind, ask_key, args FROM consent_holds WHERE filed_at IS NOT NULL').all()) {
+      let key = null
+      try { key = JSON.parse(h.args).key } catch { key = null }
+      const row = key ? waitingAsk(db, h.kind, key) : null
+      if (!row || (h.kind === 'chat' && row.created_at !== key.createdAt)) db.prepare('DELETE FROM consent_holds WHERE kind=? AND ask_key=?').run(h.kind, h.ask_key)
+    }
     rows = db.prepare('SELECT kind, ask_key, user_id, due_at, args, attempts FROM consent_holds WHERE filed_at IS NULL ORDER BY due_at').all()
   } catch (err) {
     console.error('consent hold: reading the holds failed', err)

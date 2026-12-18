@@ -277,6 +277,18 @@ test('resumeHeldConsent with a card hold: past the ordinary window, only a card 
   assert.equal(ctx.pipeline.resumeHeldConsent(Date.now() + 10000), 1, 'filed within a second of its card: still resumed')
 })
 
+test('consent hold: a chat card whose row was renewed for a later ask does not push for it', async (t) => {
+  const ctx = await setup(t, { holdMs: 60 })
+  upsertConversation(ctx.db, { id: 'room', ownerUserId: ctx.alice.id, title: 'room' })
+  ctx.db.prepare("INSERT INTO convo_agents(convo_id, agent_device_id, initiator_device_id, state, created_at) VALUES('room',?,?,'awaiting_user',?)").run(ctx.coordBox, ctx.workBox, Date.now() - 5)
+  ctx.emit('room', 'permission_request', { kind: 'agent_chat', request: 'invite', room_id: 'room', from_device_id: ctx.workBox, target_device_id: ctx.coordBox })
+  // Answered, then a fresh ask parks on the same row before the hold ends.
+  await new Promise((res) => setTimeout(res, 10))
+  ctx.db.prepare("UPDATE convo_agents SET state='awaiting_user', created_at=? WHERE convo_id='room'").run(Date.now())
+  await new Promise((res) => setTimeout(res, 150))
+  assert.equal(ctx.stub.calls.length, 0)
+})
+
 test('consent hold: a chat invite card is held and skipped once answered', async (t) => {
   const ctx = await setup(t)
   upsertConversation(ctx.db, { id: 'room', ownerUserId: ctx.alice.id, title: 'room' })

@@ -162,6 +162,20 @@ test('a filed hold keeps its row, marked filed, for a while: consentHoldDue no l
   assert.equal(consentHoldFiledAt(f.s.db, 'spawn', { spawnId: id }), null)
 })
 
+test('a filed hold goes as soon as its ask stops waiting', async (t) => {
+  const f = await fleet(t, { consentCardHoldMs: HOLD })
+  const id = await parkSpawn(f)
+  const at = Date.now() + HOLD + 1000
+  releaseConsentHolds(ctx(f), { now: at })
+  assert.equal(filedHolds(f).length, 1)
+  releaseConsentHolds(ctx(f), { now: at + 60000 })
+  assert.equal(filedHolds(f).length, 1, 'still waiting: kept')
+  const r = await f.s.http('/agent-spawn/answer', { method: 'POST', token: f.clientToken, body: { request_id: id, decision: 'deny' } })
+  assert.equal(r.status, 200)
+  releaseConsentHolds(ctx(f), { now: at + 120000 })
+  assert.equal(filedHolds(f).length, 0)
+})
+
 test('a renewed chat ask whose row still names the old, closed mirror is not taken as filed: a failed filing keeps its hold', async (t) => {
   const f = await fleet(t, { consentCardHoldMs: HOLD })
   await parkInviteAsk(f)
