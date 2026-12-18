@@ -3944,7 +3944,10 @@ is the one message that idem names, or that bare cite when it names none). A tur
 the bridge cut short (`other`, ref `truncated`) counts as holding one, at any
 depth, while the journal has an integration device (any user's); so do a cause list it cannot read, a lineage too deep or
 long to follow, and a cite of a room message older than the 14 days the
-journal keeps its recorded hops (its flag may have been pruned). On a journal that never had one they cannot hide one, and
+journal keeps its recorded hops (its flag may have been pruned), and a range cite
+spanning more than 200 of the room's messages (not read at all). Hops stored
+before the old-cite rule are worked out again once, when a journal first opens
+with it, and any that now read as holding one are flagged. On a journal that never had one they cannot hide one, and
 count as nothing. An `integration` cause itself always counts. Each recorded
 hop keeps its answer (`cause_hops.integration`, `lineage_checked` = 1),
 worked out when it is recorded, so a room cite reads the flags of its recorded messages

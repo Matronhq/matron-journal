@@ -5,8 +5,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fleet, parkInviteAsk, settle } from './consent-fleet.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { upsertConversation, append } from '../src/journal.js'
-import { HOP_TTL_MS } from '../src/cause-hops.js'
+import { HOP_TTL_MS, integrationInLineage } from '../src/cause-hops.js'
+import { openDb } from '../src/db.js'
+import { createUser, createAgent } from '../src/auth.js'
 import { getParticipant } from '../src/participants.js'
 import { coordinatorApprovalsSince } from '../src/consent.js'
 import { parseStandingChatTargets, standingChatApprovalsSince } from '../src/standing-chat-targets.js'
@@ -176,4 +181,58 @@ test('with the Coordinator card hold on, a standing target still opens at once a
   assert.equal(cards(f), 0)
   assert.equal(mirrors(f), 0)
   assert.equal(f.s.db.prepare('SELECT COUNT(*) c FROM consent_holds').get().c, 0)
+})
+
+test('a short range of recent clean messages still opens at once', async (t) => {
+  const f = await standing(t)
+  haveIntegration(f)
+  const a = roomMessage(f)
+  const b = roomMessage(f)
+  await parkInviteAsk(f, { causes: [{ kind: 'room_message', ref: `room:room@${a}-${b}` }] })
+  await f.target.waitFor((x) => x.kind === 'invite' && x.room_id === 'room')
+  assert.equal(cards(f), 0)
+})
+
+test('a range cite spanning more room messages than the journal reads keeps the card', async (t) => {
+  const f = await standing(t)
+  haveIntegration(f)
+  const first = roomMessage(f)
+  let last = first
+  for (let i = 0; i < 200; i++) last = roomMessage(f)
+  await parkInviteAsk(f, { causes: [{ kind: 'room_message', ref: `room:room@${first}-${last}` }] })
+  await expectCard(f)
+  // A span far wider than the room is read only as far as the cap, and still can't be ruled clean.
+  assert.equal(integrationInLineage(f.s.db, { userId: f.alice.id, causes: [{ kind: 'room_message', ref: `room:room@${first}-999999999999999` }], createdAt: Date.now(), convoId: 'ask' }), true)
+})
+
+test('opening a database whose clean hops predate the keep-window rule raises the ones that cite an old message', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keep-window-'))
+  const file = path.join(dir, 'j.db')
+  let db = openDb(file)
+  const alice = await createUser(db, 'alice', 'pw')
+  const dev = createAgent(db, alice.id, 'box-a')
+  db.prepare("INSERT INTO devices(user_id, kind, name, token_hash, created_at) VALUES(?, 'integration', 'ci', 'integ-hash', ?)").run(alice.id, Date.now())
+  upsertConversation(db, { id: 'room', ownerUserId: alice.id, title: 'room', agentDeviceId: dev.deviceId })
+  const msg = () => append(db, { userId: alice.id, convoId: 'room', sender: 'agent:box-a', type: 'text', payload: { body: 'hi' } }).seq
+  const oldSeq = msg()
+  db.prepare('UPDATE events SET ts=? WHERE user_id=? AND seq=?').run(Date.now() - HOP_TTL_MS - 2 * 3600 * 1000, alice.id, oldSeq)
+  const recentSeq = msg()
+  const bSeq = msg()
+  const cSeq = msg()
+  // B cited the old message and C a recent one; both were stored clean and checked.
+  const ins = db.prepare("INSERT INTO cause_hops(user_id, key, room_id, seq, from_convo_id, coordinator, causes, integration, lineage_checked, created_at) VALUES(?,?,?,?,'room',1,?,0,1,?)")
+  ins.run(alice.id, `room:room@${bSeq}`, 'room', bSeq, JSON.stringify([{ kind: 'room_message', ref: `room:room@${oldSeq}` }]), Date.now())
+  ins.run(alice.id, `room:room@${cSeq}`, 'room', cSeq, JSON.stringify([{ kind: 'room_message', ref: `room:room@${recentSeq}` }]), Date.now())
+  const cites = (seq) => integrationInLineage(db, { userId: alice.id, causes: [{ kind: 'room_message', ref: `room:room@${seq}` }], createdAt: Date.now(), convoId: 'room' })
+  assert.equal(cites(bSeq), false, 'before the upgrade, B reads clean')
+  db.exec('ALTER TABLE cause_hops DROP COLUMN keep_window_checked')
+  db.close()
+  db = openDb(file)
+  const flag = (seq) => ({ ...db.prepare('SELECT integration, lineage_checked FROM cause_hops WHERE key=?').get(`room:room@${seq}`) })
+  assert.deepEqual(flag(bSeq), { integration: 1, lineage_checked: 1 })
+  assert.deepEqual(flag(cSeq), { integration: 0, lineage_checked: 1 })
+  assert.equal(cites(bSeq), true)
+  assert.equal(cites(cSeq), false)
+  db.close()
+  fs.rmSync(dir, { recursive: true, force: true })
 })

@@ -2399,6 +2399,20 @@ export function openDb(path) {
     const r = backfillLineageFlags(db)
     if (r.checked || r.deleted) console.log(`cause_hops: lineage checked on ${r.checked} hops, ${r.cleared} wrong integration marks cleared, ${r.deleted} marker rows dropped`)
   }).immediate()
+  // keep_window_checked: present once every stored hop has been worked out
+  // again under the rule that a cite of a message older than the hop keep
+  // window can not be ruled clean (src/cause-hops.js citedBeforeKeepWindow).
+  // A hop recorded before that rule may hold a clean answer reached through
+  // such a cite; the one-time pass raises it (raiseOnly never lowers a flag
+  // or drops a row). Hops recorded from then on are worked out under the
+  // rule as they are written, so the column's value is never read. Same
+  // immediate transaction as lineage_checked above.
+  db.transaction(() => {
+    if (db.prepare('PRAGMA table_info(cause_hops)').all().some((c) => c.name === 'keep_window_checked')) return
+    db.exec('ALTER TABLE cause_hops ADD COLUMN keep_window_checked INTEGER NOT NULL DEFAULT 1')
+    const r = backfillLineageFlags(db, { raiseOnly: true })
+    if (r.raised) console.log(`cause_hops: ${r.raised} of ${r.checked} clean hops now count as holding an integration (old cites)`)
+  }).immediate()
   // A routine's envelope (JSON): the bounds on what an ask born of one of
   // its fires may do — how many spawns per fire, whether chats, which boxes.
   // NULL = no envelope, the value for every routine predating the column.
