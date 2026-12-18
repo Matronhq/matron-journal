@@ -9791,14 +9791,20 @@ typing text commands into the control conversation.
   boxes*.
 - Agent op: `agent_response {request_id, to_device_id, ok, result?, error?}`
   (agent connections only). For a reply to a client-relayed request,
-  `to_device_id` must be a client device of the same user (else `not_found`);
+  `to_device_id` must be a client device of the same user, and the reply
+  must answer a request that this client sent to this box with this
+  `request_id` and that is still waiting (else `not_found`). The journal
+  remembers each forwarded request in memory for 10 minutes
+  (`RPC_PENDING_TTL_MS`, at most 256 waiting per box, oldest dropped
+  first), forgets one that never reached the box, and relays only the
+  first answer to each; a later one with the same id is `not_found`;
   a reply to a **journal-originated** request instead carries
   `to_device_id: 0` and is settled internally rather than relayed — see
   "Journal-originated requests" below. `ok:false` requires `error.code`.
   Delivered as `{kind:'rpc', response:{request_id, agent_device_id, ok,
   result?|error?}}` to ALL live sockets of that device (responses are
   side-effect-free; clients dedupe by `request_id`).
-- The relay is stateless and nothing is journaled: no seq, no unread/push
+- The relay keeps no state beyond that list of waiting requests, and nothing is journaled: no seq, no unread/push
   effects, no retention surface. Timeouts are the client's job; at-most-once
   delivery, re-asking is the retry.
 - v1 method vocabulary (bridge-owned, normative in the spec):
