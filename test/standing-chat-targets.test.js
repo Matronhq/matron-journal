@@ -159,3 +159,12 @@ test('a range cite that starts on a recent seq of another room but spans an old 
   await parkInviteAsk(f, { causes: [{ kind: 'room_message', ref: `room:room@${start}-${end}` }] })
   await expectCard(f)
 })
+
+test('a reversed range cite keeps the card', async (t) => {
+  const f = await standing(t)
+  haveIntegration(f)
+  const a = roomMessage(f)
+  const b = roomMessage(f)
+  await parkInviteAsk(f, { causes: [{ kind: 'room_message', ref: `room:room@${b}-${a}` }] })
+  await expectCard(f)
+})

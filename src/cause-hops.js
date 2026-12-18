@@ -568,6 +568,9 @@ function roomHops(db, userId, ref, st) {
     } else bare = BARE_ROOM_REF_RE.exec(ref)
   }
   if (!m && !bare) return { flagged: false, unchecked: [] }
+  // A reversed span names no message to read: unchecked, as roomOrigins
+  // reads it.
+  if (m && m[3] != null && Number(m[3]) < Number(m[2])) return null
   const [where, args] = m
     ? ['user_id=? AND room_id=? AND seq BETWEEN ? AND ?', [userId, m[1], Number(m[2]), Number(m[3] ?? m[2])]]
     : ['user_id=? AND room_id=? AND seq IS NOT NULL AND created_at BETWEEN ? AND ?', [userId, bare[1], st.createdAt - SELF_APPROVAL_USER_WINDOW_MS, st.createdAt]]
