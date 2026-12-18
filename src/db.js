@@ -2067,8 +2067,13 @@ export function openDb(path) {
   }
   // The comment whose write made that ask (NULL when the ask had none, e.g.
   // a task the user filed): what item_taken matches before it clears the ask.
+  // Re-checked under the write lock: two processes opening the file during
+  // the upgrade must not both add it.
   if (!itemHandoverCols.some((c) => c.name === 'turn_request_comment_id')) {
-    db.exec('ALTER TABLE items ADD COLUMN turn_request_comment_id TEXT')
+    db.transaction(() => {
+      const now = db.prepare('PRAGMA table_info(items)').all()
+      if (!now.some((c) => c.name === 'turn_request_comment_id')) db.exec('ALTER TABLE items ADD COLUMN turn_request_comment_id TEXT')
+    }).immediate()
   }
   const turnCols = db.prepare('PRAGMA table_info(conversations)').all()
   if (!turnCols.some((c) => c.name === 'turn_started_at')) db.exec('ALTER TABLE conversations ADD COLUMN turn_started_at INTEGER')

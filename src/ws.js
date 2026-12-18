@@ -2578,17 +2578,20 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         if (conn.kind !== 'agent') return fail('forbidden')
         const ids = [msg.convo_id, msg.item_id, msg.comment_id]
         if (!ids.every((v) => typeof v === 'string' && v && v.length <= 128)) return fail('bad_request')
-        const cleared = takeTurnRequest(db, {
-          userId: conn.userId, deviceId: conn.deviceId,
-          convoId: msg.convo_id, itemId: msg.item_id, commentId: msg.comment_id,
-        })
-        if (cleared) {
-          appendAndFan({
-            userId: conn.userId, convoId: msg.convo_id,
-            sender: `agent:${conn.name}`, type: 'session_status',
-            payload: { state: 'running' },
-            pushHint: { prevSessionState: 'running' },
+        // The clear and its status event commit together: a failed append
+        // leaves the ask in place for the bridge's re-send. Fanned out only
+        // once both are stored.
+        const status = { userId: conn.userId, convoId: msg.convo_id, sender: `agent:${conn.name}`, type: 'session_status', payload: { state: 'running' } }
+        const r = db.transaction(() => {
+          const cleared = takeTurnRequest(db, {
+            userId: conn.userId, deviceId: conn.deviceId,
+            convoId: msg.convo_id, itemId: msg.item_id, commentId: msg.comment_id,
           })
+          return cleared ? append(db, status) : null
+        }).immediate()
+        if (r && !r.duplicate) {
+          fanOut(journalFrame({ seq: r.seq, convo_id: status.convoId, ts: r.ts, sender: status.sender, type: status.type, payload: status.payload }), { prevSessionState: 'running' })
+          if (r.unarchived) sendArchiveFrame(hub, conn.userId, [r.unarchived], r.ts)
         }
         break
       }
