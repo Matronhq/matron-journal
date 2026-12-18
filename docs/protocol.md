@@ -2324,7 +2324,7 @@ reserved or written.
 
 **`POST /transfers`** `{room_id, from_convo_id, name, size, sha256, content_type?, reason?, scan?, causes?}` — `room_id` must be a room the caller's device owns or has joined; `from_convo_id` must be a conversation the caller's device owns (the session the file is "from", shown on the card). `name` is a bare file name (no `/`, `\`, `.` or `..` — it is written into a recipient's inbox verbatim) capped at 255 characters; `size` is the file's declared length in bytes, checked against the uploaded chunks and the final sha256 at `/complete` but never trusted before that. A declared size over the per-file cap (`MATRON_TRANSFER_MAX_BYTES`, default 10 GiB) is `413 too_large`; one that would push the sender's **user**, not the room's, outstanding declared bytes — summed over every transfer still `open` or `released`, plus every `delivered` one whose bytes the journal has not deleted yet, regardless of room — over the per-user quota (`MATRON_TRANSFER_USER_QUOTA_BYTES`, default 20 GiB, separate from the media/attachment quota) is `413 quota_exceeded`. The reservation is released when the journal's copy goes: at once for an expired, cancelled, declined or failed transfer, and for a delivered one when its copy is deleted an hour after the receipt (see Retention).
 
-A successful create answers `201 {transfer_id, chunk_bytes, chunks, item_id}`. `item_id` is the id of the approval item filed on the sender's conversation, or `null` when the item could not be filed (the transfer stands; it can still be answered through the Coordinator). A client that wants to tell its agent "an approval card exists" should check `item_id`; journals from before the field answer without it.
+A successful create answers `201 {transfer_id, chunk_bytes, chunks, item_id}`. `item_id` is the id of the approval item filed on the sender's conversation, or `null` when the item could not be filed (the transfer stands; it can still be answered through the Coordinator) or is held for the Coordinator (see "Consent card hold"). A client that wants to tell its agent "an approval card exists" should check `item_id`; journals from before the field answer without it.
 
 **One recipient per transfer.** A transfer goes to exactly one agent device, fixed when it is created: the room's agent devices (its recorded owner and joined participants, agent devices of the room's user only) other than the sender's. When that leaves none and the sender's device is both the room's owner and a joined participant — a same-device room, two sessions of one bridge — the sender's own device is the recipient. Delivery is tracked per transfer, not per device, so a room with nobody to receive the file is `409 {error:'conflict', detail:'no_recipients'}` and a room with more than one possible recipient device is `409 {error:'conflict', detail:'multiple_recipients', message}`, both before any quota is reserved; send from a room with only the receiving box in it. A device that joins the room later is not a recipient: only the device stored at create may fetch, confirm or fail the transfer, receives its `ready` frame, finds it in `GET /transfers?for=me`, and is named on the card. A sending box may have at most `MATRON_TRANSFER_MAX_AWAITING_PER_SENDER` (default 50) transfers waiting for the user's approval at once (consent `awaiting_user`, phase `open`); the next create is `409 {error:'conflict', detail:'too_many_awaiting', message}`, until one of them is answered, cancelled or expires.
 
@@ -3787,6 +3787,40 @@ approval is **409** `daily_cap`. Chats and transfers are unaffected;
 declines are never gated. The decision row records `cause_kind 'setting'`,
 `cause_ref 'own_box_spawns'`.
 
+**Standing chat targets (opt-in).** The operator can list agent boxes in
+`MATRON_STANDING_CHAT_TARGETS`, as device ids separated by commas (empty, the
+default, is off; an entry that is not a device id is ignored and logged). An
+`agent_invite` from one of the user's own sessions to a listed box is then
+approved by the journal itself, right after it parks: no consent card is
+appended, no tracker mirror is filed and the Coordinator is not nudged. The
+requester gets `delivered` and then the answer, as for any approval. It is
+meant for boxes whose every action already sits behind a gate of its own,
+where a card adds nothing.
+
+The journal approves only when all of these hold; otherwise the ask gets its
+card exactly as before:
+
+- the invitee is a listed box and one of the asking user's agent devices;
+- the ask is an invite, not an `agent_join`;
+- the room is a top-level conversation of the user's, and its box, the asking
+  box and every box already in the room are the user's;
+- none of those boxes, nor the invitee, is user-only, protected or private;
+- every conversation the ask names is the user's;
+- the room is not a room with another person or another journal;
+- nothing in the ask's causes traces to an integration, and the asking box
+  was not adopted as one;
+- the account is not panic-locked;
+- fewer than `MATRON_STANDING_CHAT_DAILY_CAP` (default 200; `0` is no cap)
+  such approvals in the last rolling 24 h.
+
+Each approval writes a `consent_decisions` row with `cause_kind 'setting'`,
+`cause_ref 'standing_chat_targets'` and reason
+`auto-approved (standing chat target)`, a `chat_approved` security log line,
+and a client-only `consent_decision` event in the room with `auto: true` and
+`cause: {kind:'setting', ref:'standing_chat_targets'}`. These approvals are not
+the Coordinator's: they count toward neither its daily cap nor its own-session
+cap.
+
 **Causes.** A `spawn_request`, `agent_invite` or `agent_join` may carry
 `causes`: the causes of the bridge's turn that made the ask, a list of 1–8
 `{kind, ref?, at?}` — `kind` one of `user_message` (ref `<convo>:<seq>`: a message, voice note
@@ -3922,8 +3956,12 @@ messages a room cause spans (a `room:<id>` cite with no seq stands for the
 room's recorded messages in the 48 h before the ask; a `room:<id>#<idem>` cite
 is the one message that idem names, or that bare cite when it names none). A turn whose cause list
 the bridge cut short (`other`, ref `truncated`) counts as holding one, at any
-depth, while the journal has an integration device (any user's); so do a cause list it cannot read and a lineage too deep or
-long to follow. On a journal that never had one they cannot hide one, and
+depth, while the journal has an integration device (any user's); so do a cause list it cannot read, a lineage too deep or
+long to follow, and a cite of a room message older than the 14 days the
+journal keeps its recorded hops (its flag may have been pruned), and a range cite
+spanning more than 200 of the room's messages (not read at all). Hops stored
+before the old-cite rule are worked out again once, when a journal first opens
+with it, and any that now read as holding one are flagged. On a journal that never had one they cannot hide one, and
 count as nothing. An `integration` cause itself always counts. Each recorded
 hop keeps its answer (`cause_hops.integration`, `lineage_checked` = 1),
 worked out when it is recorded, so a room cite reads the flags of its recorded messages
@@ -9807,6 +9845,48 @@ never buzzes a phone:
 - **Consent cards.** In Coordinator mode, a spawn or chat card the
   Coordinator may decide is held for the same time, but never less than
   30 s, and goes out only if the ask is still waiting.
+- **Consent cards held for the Coordinator.** With
+  `MATRON_CONSENT_CARD_HOLD_MS` set (default `0`, off), a card's push waits
+  until its tracker mirror is due (see "Consent card hold"), when that is
+  later than the consent hold above, in every notification mode.
+
+### Consent card hold
+
+With `MATRON_CONSENT_CARD_HOLD_MS` set to more than `0`, an ask the
+Coordinator may decide (a spawn, a chat invite or join, a file transfer)
+does not file its tracker mirror at once. The card is journaled in its
+conversation as always, and the user can answer it there; only the mirror
+item, which puts the ask in front of the user, waits. When the hold runs
+out and the ask is still waiting, the mirror is filed exactly as it would
+have been at once. An ask answered during the hold (by the Coordinator, or
+by the user on the card) never gets a mirror. While a mirror is held,
+`GET /consent/pending` carries no `item_num` for the ask, and a transfer's
+create answers `item_id: null`.
+
+The mirror is filed at once, as without a hold, for an ask the Coordinator
+can never approve: no Coordinator, its box offline, its approval switch
+off, the account panic-locked, a user-only, protected or private box taking
+part (private only for an ordinary Coordinator), an integration in the
+ask's lineage, and for a file also a secret-scan flag, a file the
+Coordinator sent, or one from work the Coordinator relayed while its file
+approvals are off. The deeper checks of `POST /consent/answer` (the own-ask
+cause trace, the verifier, the caps) are not predicted: such an ask is held
+and, if the Coordinator cannot answer it, reaches the user when the hold
+ends.
+
+Holds are rows in `consent_holds` and survive a restart. Each sweep tick
+files the mirror of every hold that is due, or whose ask the Coordinator can
+no longer decide (its box went offline, the switch went off), and drops the
+hold of every ask that stopped waiting. A hold ends only once its mirror
+exists; a filing that fails is tried again at every tick 10 times, then
+every 10th tick for as long as the ask waits. A filed hold keeps its row,
+marked `filed_at`, while its ask still waits (24 h at most), so that after a
+restart the push of a held card is still resumed however soon its mirror was
+filed. A chat card's push is dropped once its row was renewed for a later
+ask: that ask's own card pushes for it. A Coordinator
+set on a child conversation cannot answer asks, so it holds nothing. The
+card's push goes out when the hold is due, or within 15 s of the hold ending
+early.
 
 Silent background wakes are never held. A hold lives in memory; at startup
 the journal re-arms the holds a restart cut short (asks and item markers

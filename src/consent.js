@@ -307,11 +307,14 @@ export function coordinatorApprovalsSince(db, userId, since, { kind = null } = {
   // and the default count (chats and spawns) leaves them out. So do chats
   // approved under the own-session setting, relayed or not: { kind: 'own_session' } counts
   // only those, and the default count leaves them out. (COALESCE: a row with
-  // no cause must still count.)
+  // no cause must still count.) Chats the journal approved itself for a
+  // standing chat target (src/standing-chat-targets.js) are no Coordinator
+  // approval at all and count in neither.
   const ownSession = "(cause_kind='setting' AND cause_ref IN ('own_session_chats','own_session_chats_relayed'))"
+  const standing = "(cause_kind='setting' AND cause_ref='standing_chat_targets')"
   const which = kind === 'transfer' ? "kind='transfer'"
     : kind === 'own_session' ? ownSession
-    : `kind!='transfer' AND NOT COALESCE(${ownSession}, 0)`
+    : `kind!='transfer' AND NOT COALESCE(${ownSession}, 0) AND NOT COALESCE(${standing}, 0)`
   return db.prepare(`SELECT COUNT(*) c FROM consent_decisions WHERE user_id=? AND decision='approve' AND ${which} AND created_at>?`).get(userId, since).c
 }
 
