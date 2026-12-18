@@ -2322,7 +2322,7 @@ with another person's agent (a *person room*, see "Rooms between people")
 refuses `POST /transfers` with `403 person_room` before anything is
 reserved or written.
 
-**`POST /transfers`** `{room_id, from_convo_id, name, size, sha256, content_type?, reason?, scan?, causes?}` — `room_id` must be a room the caller's device owns or has joined; `from_convo_id` must be a conversation the caller's device owns (the session the file is "from", shown on the card). `name` is a bare file name (no `/`, `\`, `.` or `..` — it is written into a recipient's inbox verbatim) capped at 255 characters; `size` is the file's declared length in bytes, checked against the uploaded chunks and the final sha256 at `/complete` but never trusted before that. A declared size over the per-file cap (`MATRON_TRANSFER_MAX_BYTES`, default 10 GiB) is `413 too_large`; one that would push the sender's **user**, not the room's, outstanding declared bytes — summed over every transfer still `open` or `released`, plus every `delivered` one whose bytes the journal has not deleted yet, regardless of room — over the per-user quota (`MATRON_TRANSFER_USER_QUOTA_BYTES`, default 20 GiB, separate from the media/attachment quota) is `413 quota_exceeded`. The reservation is released when the journal's copy goes: at once for an expired, cancelled, declined or failed transfer, and for a delivered one when its copy is deleted an hour after the receipt (see Retention).
+**`POST /transfers`** `{room_id, from_convo_id, name, size, sha256, content_type?, reason?, scan?, causes?}` — `room_id` must be a room the caller's device owns or has joined; `from_convo_id` must be a top-level conversation the caller's device owns (the session the file is "from", shown on the card); a child conversation (`parent_convo_id` set) is `404 not_found`, as it is for `spawn_request` and `agent_invite`. `name` is a bare file name (no `/`, `\`, `.` or `..` — it is written into a recipient's inbox verbatim) capped at 255 characters; `size` is the file's declared length in bytes, checked against the uploaded chunks and the final sha256 at `/complete` but never trusted before that. A declared size over the per-file cap (`MATRON_TRANSFER_MAX_BYTES`, default 10 GiB) is `413 too_large`; one that would push the sender's **user**, not the room's, outstanding declared bytes — summed over every transfer still `open` or `released`, plus every `delivered` one whose bytes the journal has not deleted yet, regardless of room — over the per-user quota (`MATRON_TRANSFER_USER_QUOTA_BYTES`, default 20 GiB, separate from the media/attachment quota) is `413 quota_exceeded`. The reservation is released when the journal's copy goes: at once for an expired, cancelled, declined or failed transfer, and for a delivered one when its copy is deleted an hour after the receipt (see Retention).
 
 A successful create answers `201 {transfer_id, chunk_bytes, chunks, item_id}`. `item_id` is the id of the approval item filed on the sender's conversation, or `null` when the item could not be filed (the transfer stands; it can still be answered through the Coordinator) or is held for the Coordinator (see "Consent card hold"). A client that wants to tell its agent "an approval card exists" should check `item_id`; journals from before the field answer without it.
 
@@ -3131,7 +3131,8 @@ prompts use), `title` (one line ≤ 200), exactly one of `schedule` (five
 cron fields, evaluated by `croner` in `tz`) and `trigger` (below), `tz`
 (IANA, default `Europe/London`), `prompt` (≤ 2000 chars, line breaks
 kept, other control characters stripped), `enabled`, `origin`
-(`seed|user|agent`), `envelope` (below; `null` = none), `next_at` (ms;
+(`seed|user|agent`), `origin_private` (created by an agent on a private
+device, snapshotted at create as for a memory), `envelope` (below; `null` = none), `next_at` (ms;
 NULL while paused, always NULL for a triggered routine), `last_fired_at`,
 `last_outcome`, `created_at`, `updated_at`. A schedule whose consecutive fires (checked over the next
 five from now) are under 15 minutes apart, or with fewer than five future
@@ -3218,8 +3219,8 @@ whatever matches now, records untouched.
 
 | Route | Who | Body | Returns |
 |---|---|---|---|
-| `GET /routines` | any | | 200 `{routines}` by name |
-| `GET /routines/:key` | any | | 200 `{routine}`; `:key` is the id or the name |
+| `GET /routines` | any | | 200 `{routines}` by name; an ordinary agent's list leaves out every routine with `origin_private`, as `GET /memories` does |
+| `GET /routines/:key` | any | | 200 `{routine}`; `:key` is the id or the name. A routine with `origin_private` is **404** to an ordinary agent, here and on every write and `run` below |
 | `POST /routines` | client, or the Coordinator | `{name, title, schedule \| trigger, prompt, tz?, enabled?, envelope?, convo_id?, causes?}` | 201 `{routine}`; **403** `routine_write_unverified`; **409** `{error:'conflict', blocked_by:'name' \| 'cap'}` |
 | `PATCH /routines/:key` | client, or the Coordinator | `{title?, schedule?, trigger?, tz?, prompt?, enabled?, envelope? (null clears), convo_id?, causes?}` — at least one; `name` is not editable | 200 `{routine}`; **403** `routine_write_unverified` |
 | `DELETE /routines/:key` | client, or the Coordinator | `{convo_id?, causes?}` | 200 `{ok:true}` |
@@ -4435,8 +4436,10 @@ It never holds a token or a hash; `detail` is there too. `limit` is 1 to 500 (de
 left, so a last page that is exactly full has none either. Another
 user's integration, or an id that is none, is `404 not_found`.
 
-- **Step-up.** Creating an integration, a `PATCH` that adds a scope,
-  rotating a token and re-confirming a suspended integration each need
+- **Step-up.** Creating an integration, a `PATCH` that adds a scope or
+  raises a limit (the push level from `quiet` to `normal`, or a daily
+  question or notice cap above the one in force, the integration's own or
+  else the journal's), rotating a token and re-confirming a suspended integration each need
   `approval`: an account statement (*Approval keys*, type `account`)
   signed by an approval key attached to the calling device, over a nonce
   from `POST /approvals/nonce`. The subjects (every value a string;
@@ -4448,6 +4451,7 @@ user's integration, or an id that is none, is `404 not_found`.
   | --- | --- |
   | create | `{op: 'integration_create', slug, scopes}` |
   | `PATCH` that adds a scope | `{op: 'integration_scopes', integration: '<id>', scopes}` |
+  | `PATCH` that raises a limit (adding scopes or not) | `{op: 'integration_limits', integration: '<id>', scopes, push_level, caps}` |
   | rotate | `{op: 'integration_rotate', integration: '<id>'}` |
   | confirm | `{op: 'integration_confirm', integration: '<id>'}` |
 
@@ -4459,9 +4463,13 @@ user's integration, or an id that is none, is `404 not_found`.
   the account has, and a statement that does not check out is `400
   approval_invalid` with `reason` (counted towards the device's lockdown
   as any other). A token outlives the session that made it, so a session
-  alone must not be able to mint one. A `PATCH` that only narrows scopes,
-  renames, or sets the push level or caps needs no `approval`; one that
-  adds a scope is refused whole without it. `matron-admin` needs none.
+  alone must not be able to mint one, or give one more reach. In
+  `integration_limits`, `push_level` and `caps` are what the integration
+  ends with: `caps` is its own caps as `questions=<n>,notices=<n>` (the
+  keys it sets, in that order), empty when it uses the journal's. A `PATCH`
+  that only narrows scopes, renames, lowers the push level or lowers a cap
+  needs no `approval`; one that adds a scope or raises a limit is refused
+  whole without it. `matron-admin` needs none.
 - **Create.** `slug` matches `^[a-z0-9][a-z0-9-]{0,31}$` (`400
   slug_invalid`), is not `journal` (`400 slug_reserved`) and is unique
   among the user's integrations not yet removed (`409 slug_taken`); it
@@ -8010,8 +8018,10 @@ mission in the project — is already asked, to anyone), `too_many_asks`.
 ```
 
 `preview` counts exactly what will cross, through the same private sieve as
-a read share (milestones and items from a private box, consent mirrors and
-item-handover lines are never counted or copied); for a project it is the
+a read share (milestones and items from a private box, replies an agent on
+a private box wrote — their words and their files —, withdrawn replies,
+consent mirrors and item-handover lines are never counted or copied; an
+item's own body row and its files cross with the item); for a project it is the
 sum over its open missions. `attachments` lists each copyable file once.
 The owner answers `POST /grants/:id/answer {decision, exclude_media?, keep_level?}` —
 the ids of the files to leave behind (a tap on the mirror's Approve sends

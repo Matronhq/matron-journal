@@ -283,6 +283,7 @@ export function routineRow(row) {
   out.schedule = out.schedule ?? null
   out.trigger = parseTrigger(out.trigger)
   out.envelope = parseEnvelope(out.envelope)
+  out.origin_private = !!out.origin_private
   return out
 }
 
@@ -295,19 +296,28 @@ export function getRoutine(db, userId, key) {
   return routineRow(db.prepare(`SELECT * FROM routines WHERE user_id=? AND ${byKey(key)}`).get(userId, key))
 }
 
-export function listRoutines(db, userId) {
-  return db.prepare('SELECT * FROM routines WHERE user_id=? ORDER BY name').all(userId).map(routineRow)
+// excludePrivateOwned: leave out routines created from a private device,
+// for an ordinary agent (listMemories' sieve).
+export function listRoutines(db, userId, { excludePrivateOwned = false } = {}) {
+  const sieve = excludePrivateOwned ? 'AND origin_private = 0' : ''
+  return db.prepare(`SELECT * FROM routines WHERE user_id=? ${sieve} ORDER BY name`).all(userId).map(routineRow)
 }
 
-export function createRoutine(db, { userId, origin, fields, now = Date.now() }) {
+// Created from a private device → hidden from an ordinary agent. Read from
+// the snapshot taken at create, never a live devices join, for the reason
+// memories give (src/memories.js privateOrigin): the device may be revoked
+// and its id reused long after.
+export const privateOrigin = (routine) => routine?.origin_private === true
+
+export function createRoutine(db, { userId, origin, originPrivate = false, fields, now = Date.now() }) {
   return db.transaction(() => {
     const n = db.prepare('SELECT COUNT(*) n FROM routines WHERE user_id=?').get(userId).n
     if (n >= ROUTINES_MAX) throw new Error('cap')
     if (db.prepare('SELECT 1 FROM routines WHERE user_id=? AND name=?').get(userId, fields.name)) throw new Error('conflict')
     const id = newRoutineId()
     const nextAt = fields.enabled && fields.schedule ? nextRunAt(fields.schedule, fields.tz, now) : null
-    db.prepare(`INSERT INTO routines(id, user_id, name, title, schedule, trigger, tz, prompt, enabled, origin, next_at, envelope, created_at, updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, userId, fields.name, fields.title, fields.schedule ?? null, fields.trigger ? JSON.stringify(fields.trigger) : null, fields.tz, fields.prompt, fields.enabled ? 1 : 0, origin, nextAt, envelopeText(fields.envelope), now, now)
+    db.prepare(`INSERT INTO routines(id, user_id, name, title, schedule, trigger, tz, prompt, enabled, origin, origin_private, next_at, envelope, created_at, updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, userId, fields.name, fields.title, fields.schedule ?? null, fields.trigger ? JSON.stringify(fields.trigger) : null, fields.tz, fields.prompt, fields.enabled ? 1 : 0, origin, originPrivate ? 1 : 0, nextAt, envelopeText(fields.envelope), now, now)
     return getRoutine(db, userId, id)
   })()
 }
