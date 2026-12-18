@@ -62,3 +62,11 @@ test('a box that gets no more requests still loses its expired entries', () => {
   p.add(1, 11, 20, 'z') // another box's request sweeps every box
   assert.equal(p.size(), 1)
 })
+
+test('expired entries are swept on a timer when no further request comes', async () => {
+  const p = makeRpcPending({ ttlMs: 30 })
+  p.add(1, 10, 20, 'a')
+  assert.equal(p.size(), 1)
+  await new Promise((r) => setTimeout(r, 120))
+  assert.equal(p.size(), 0)
+})

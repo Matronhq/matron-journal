@@ -40,10 +40,23 @@ export function makeRpcPending({ ttlMs = RPC_PENDING_TTL_MS, maxPerBox = RPC_PEN
 
   // Every box's expired entries, at most once a TTL: a box that stops
   // getting requests must not keep its old ones for the hub's lifetime.
-  function sweep(t) {
-    if (t - lastSweep < ttlMs) return
+  function sweep(t, force = false) {
+    if (!force && t - lastSweep < ttlMs) return
     lastSweep = t
     for (const [key, m] of byBox) prune(key, m, t)
+  }
+  // And when no requests come at all: a timer, running only while something
+  // is waiting, sweeps once a TTL. Unref'd, so it never holds the process
+  // open; it stops itself once the list is empty.
+  let timer = null
+  function schedule() {
+    if (timer || byBox.size === 0) return
+    timer = setTimeout(() => {
+      timer = null
+      sweep(now(), true)
+      schedule()
+    }, ttlMs)
+    timer.unref?.()
   }
 
   return {
@@ -63,6 +76,7 @@ export function makeRpcPending({ ttlMs = RPC_PENDING_TTL_MS, maxPerBox = RPC_PEN
       prune(key, m, t)
       while (m.size > maxPerBox) m.delete(m.keys().next().value)
       if (m.size === 0) byBox.delete(key)
+      schedule()
       return () => {
         if (before.size) byBox.set(key, before)
         else byBox.delete(key)
