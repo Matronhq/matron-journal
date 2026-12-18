@@ -168,3 +168,12 @@ test('a reversed range cite keeps the card', async (t) => {
   await parkInviteAsk(f, { causes: [{ kind: 'room_message', ref: `room:room@${b}-${a}` }] })
   await expectCard(f)
 })
+
+test('with the Coordinator card hold on, a standing target still opens at once and leaves no hold behind', async (t) => {
+  const f = await standing(t, { consentCardHoldMs: 300000 })
+  await parkInviteAsk(f)
+  await f.target.waitFor((x) => x.kind === 'invite' && x.room_id === 'room')
+  assert.equal(cards(f), 0)
+  assert.equal(mirrors(f), 0)
+  assert.equal(f.s.db.prepare('SELECT COUNT(*) c FROM consent_holds').get().c, 0)
+})
