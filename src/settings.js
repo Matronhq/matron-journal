@@ -32,10 +32,30 @@ export function setAutoApproveCoordinatorSpawns(db, userId, on, now = Date.now()
     .run(userId, on ? 1 : 0, now)
 }
 
+// display_mode — how much of Matron's working a person sees, one value for
+// every device: 'quiet' (their messages, their agent's replies, cards to
+// answer, failures), 'standard' or 'developer'. It changes only what is
+// shown, never what is approved. NULL (no choice yet) reads as 'quiet'.
+export const DISPLAY_MODES = ['quiet', 'standard', 'developer']
+export const DEFAULT_DISPLAY_MODE = 'quiet'
+export const isDisplayMode = (v) => DISPLAY_MODES.includes(v)
+
+export function getDisplayMode(db, userId) {
+  const v = db.prepare('SELECT display_mode FROM user_settings WHERE user_id=?').get(userId)?.display_mode
+  return isDisplayMode(v) ? v : DEFAULT_DISPLAY_MODE
+}
+
+export function setDisplayMode(db, userId, mode, now = Date.now()) {
+  db.prepare(`INSERT INTO user_settings(user_id, display_mode, updated_at) VALUES(?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET display_mode=excluded.display_mode, updated_at=excluded.updated_at`)
+    .run(userId, mode, now)
+}
+
 // auto_archive_days — archive conversations idle this long (src/archive.js);
 // 0 = off.
 export const settingsView = (db, userId) => ({
   notices: getNoticesEnabled(db, userId),
   auto_approve_coordinator_spawns: getAutoApproveCoordinatorSpawns(db, userId),
   auto_archive_days: getAutoArchiveDays(db, userId),
+  display_mode: getDisplayMode(db, userId),
 })
