@@ -25,6 +25,7 @@ import { MISSION_EVENT_TYPE, MILESTONE_EVENT_TYPE, missionMarkerPayload, milesto
 import { MILESTONE_KINDS, TITLE_MAX, validateMissionFields, getMission, getGrantedMission, milestoneRow } from './missions.js'
 import { missionAccess } from './visibility.js'
 import { wakeConvoAgent } from './wake.js'
+import { joinedAgentIds } from './participants.js'
 import { strayInlineRef } from './inline-refs.js'
 import { withdrawOnClose } from './item-handover-http.js'
 import { notifyGrantees } from './sharing-events.js'
@@ -82,6 +83,11 @@ export function releaseCrossPersonWake(db, itemId, fromKey) {
 // session is online (and so needs no wake) does not take a turn for it
 // either. Decided before the marker is written.
 export const throttledField = (wakes) => (wakes ? {} : { throttled: true })
+// The conversation has an assigned or joined agent a wake could reach.
+function hasAgent(db, userId, convoId) {
+  const row = db.prepare('SELECT agent_device_id FROM conversations WHERE id=? AND owner_user_id=?').get(convoId, userId)
+  return !!row && (row.agent_device_id != null || joinedAgentIds(db, convoId).length > 0)
+}
 const RATE_LIMITED = 'The owner session will not be notified of this write: rate-limited'
 
 // The contributor's own conversation an ask names: the same gate as every
@@ -124,7 +130,11 @@ export function toOwner(ctx, { contributor, item, action, comment = null }) {
   if (!convoId) return null
   const sender = personSender(contributor.name)
   const fromKey = `from:${contributor.grantId ? `grant:${contributor.grantId}` : `user:${contributor.userId}`}`
-  const wakes = WAKES.has(action) ? crossPersonWake(db, item.id, fromKey) : null
+  // An item the contributor filed lives in the People conversation, which
+  // has no agent: no turn is on its way, so the item is not marked queued,
+  // and the write does not spend the item's wake budget, which the owner's
+  // replies to the contributor share.
+  const wakes = WAKES.has(action) && hasAgent(db, owner, convoId) ? crossPersonWake(db, item.id, fromKey) : null
   const payload = {
     ...itemMarkerPayload({ item: { ...full, actions: JSON.parse(full.actions ?? '[]') }, action, by: contributor.via, comment }),
     person: { name: contributor.name, via: contributor.via }, mission_id: full.mission_id, ...throttledField(wakes !== false),
