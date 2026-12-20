@@ -69,6 +69,40 @@ test('counts only GC pauses that started inside the stall, including ones report
   assert.equal(disconnected, true)
 })
 
+test('a stall longer than the GC keep window still counts its GC pauses', () => {
+  const lines = []
+  const t = fakeTimers()
+  let clock = 100
+  let onGc = null
+  const h = startStallLog({
+    thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l),
+    now: () => clock, cpu: () => ({ user: 0, system: 0 }),
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    observeGc: (fn) => { onGc = fn; return () => {} }, heapMb: () => 1,
+  })
+  onGc({ startTime: 200, duration: 20 })
+  clock = 130_100; t.fire() // a 130 s stall, window 100..130100
+  clock = 130_200; t.fire()
+  assert.deepEqual(lines, ['stall: event loop blocked 129900ms (cpu 0ms, mostly blocked in a syscall or descheduled; gc 20ms, heap 1MB)'])
+  h.stop()
+})
+
+test('stop hands over buffered GC entries before writing the pending line', () => {
+  const lines = []
+  const t = fakeTimers()
+  let clock = 0
+  let onGc = null
+  const h = startStallLog({
+    thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l),
+    now: () => clock, cpu: () => ({ user: 0, system: 0 }),
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    observeGc: (fn) => { onGc = fn; return () => onGc({ startTime: 300, duration: 400 }) }, heapMb: () => 1,
+  })
+  clock = 900; t.fire() // stall pending, its GC entry not delivered yet
+  h.stop()
+  assert.deepEqual(lines, ['stall: event loop blocked 800ms (cpu 0ms, mostly blocked in a syscall or descheduled; gc 400ms, heap 1MB)'])
+})
+
 test('a failing heap read still logs the stall', () => {
   const lines = []
   const t = fakeTimers()

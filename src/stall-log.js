@@ -25,7 +25,9 @@ const defaultNow = () => performance.now()
 export const STALL_THRESHOLD_MS = 500
 export const STALL_TICK_MS = 100
 
-// Calls onEntry({ startTime, duration }) for each GC pause; returns a disconnect.
+// Calls onEntry({ startTime, duration }) for each GC pause; returns a
+// disconnect that first hands over any entries still buffered, so a stall
+// flushed on stop still counts them.
 function observeGcDefault(onEntry) {
   let obs
   try {
@@ -34,7 +36,10 @@ function observeGcDefault(onEntry) {
   } catch {
     return () => {}
   }
-  return () => obs.disconnect()
+  return () => {
+    try { for (const e of obs.takeRecords()) onEntry(e) } catch {}
+    obs.disconnect()
+  }
 }
 
 const heapMbDefault = () => Math.round(v8.getHeapStatistics().used_heap_size / 1048576)
@@ -81,7 +86,9 @@ export function startStallLog({
       const cpuMs = Math.round((c.user - lastCpu.user + c.system - lastCpu.system) / 1000)
       pending = { lateMs, cpuMs, from: last, to: t }
     }
-    if (gcs.length && gcs[0].start < t - GC_KEEP_MS) gcs = gcs.filter((g) => g.start >= t - GC_KEEP_MS)
+    // Never prune entries a pending stall still needs, however long it was.
+    const keepFrom = pending ? Math.min(t - GC_KEEP_MS, pending.from) : t - GC_KEEP_MS
+    if (gcs.length && gcs[0].start < keepFrom) gcs = gcs.filter((g) => g.start >= keepFrom)
     last = t
     lastCpu = c
   }, tickMs)
@@ -89,8 +96,8 @@ export function startStallLog({
   return {
     stop: () => {
       clearIntervalImpl(timer)
-      flush()
       disconnectGc()
+      flush()
     },
   }
 }
