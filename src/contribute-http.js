@@ -25,6 +25,7 @@ import { MISSION_EVENT_TYPE, MILESTONE_EVENT_TYPE, missionMarkerPayload, milesto
 import { MILESTONE_KINDS, TITLE_MAX, validateMissionFields, getMission, getGrantedMission, milestoneRow } from './missions.js'
 import { missionAccess } from './visibility.js'
 import { wakeConvoAgent } from './wake.js'
+import { joinedAgentIds } from './participants.js'
 import { strayInlineRef } from './inline-refs.js'
 import { withdrawOnClose } from './item-handover-http.js'
 import { notifyGrantees } from './sharing-events.js'
@@ -70,6 +71,11 @@ export function crossPersonWake(db, itemId, fromKey) {
   let l = crossWakes.get(db)
   if (!l) { l = makeAgentCommentLimiter(); crossWakes.set(db, l) }
   return l.take(itemId, fromKey)
+}
+// The conversation has an assigned or joined agent a wake could reach.
+function hasAgent(db, userId, convoId) {
+  const row = db.prepare('SELECT agent_device_id FROM conversations WHERE id=? AND owner_user_id=?').get(convoId, userId)
+  return !!row && (row.agent_device_id != null || joinedAgentIds(db, convoId).length > 0)
 }
 const RATE_LIMITED = 'The owner session will not be notified of this write: rate-limited'
 
@@ -122,7 +128,10 @@ export function toOwner(ctx, { contributor, item, action, comment = null }) {
   // item shows its session's turn as queued until it starts.
   if (WAKES.has(action)) {
     const from = contributor.grantId ? `grant:${contributor.grantId}` : `user:${contributor.userId}`
-    if (!crossPersonWake(db, item.id, `from:${from}`)) return RATE_LIMITED
+    // An item the contributor filed lives in the People conversation, which
+    // has no agent: nothing is woken, so the write must not spend the item's
+    // wake budget, which the owner's replies to the contributor share.
+    if (hasAgent(db, owner, convoId) && !crossPersonWake(db, item.id, `from:${from}`)) return RATE_LIMITED
     try { requestTurn(db, item.id) } catch (err) { console.error('contribute: turn request stamp failed', err) }
     wakeConvoAgent(ctx, owner, convoId)
   }

@@ -95,6 +95,27 @@ test('a burst of owner replies on a contributor-filed item wakes the contributor
   assert.equal(wakesOf(w.calls, 'box-b'), 1)
 })
 
+test('a contributor\'s comments on an item they filed leave its wake budget for the owner\'s replies', async (t) => {
+  const w = await sharedWorld(t)
+  assert.equal((await w.bobBox('/items', post({ mission: w.mission.id, kind: 'question', title: 'Gluten free?', convo_id: 'bobwork' }))).status, 201)
+  const mine = (await w.alicePhone('/items?limit=500')).json.items.find((i) => i.title === 'Gluten free?')
+  const theirs = (await w.bobPhone('/items?scope=shared')).json.items.find((i) => i.title === 'Gluten free?')
+  w.calls.length = 0
+  // The item lives in alice's People conversation, which has no agent: bob's
+  // writes on it wake nobody, are never reported as throttled, and spend
+  // none of the six wakes the item allows in ten minutes.
+  for (let i = 0; i < N; i++) {
+    const r = await w.bobBox(`/items/${theirs.id}/comments`, post({ body: `more ${i}`, convo_id: 'bobwork' }))
+    assert.equal(r.status, 201)
+    assert.equal(r.json.owner_notified, undefined)
+  }
+  assert.equal(w.calls.length, 0)
+  const { crossPersonWake } = await import('../src/contribute-http.js')
+  let left = 0
+  for (let i = 0; i < 10; i++) if (crossPersonWake(w.s.db, mine.id, `probe:${i}`)) left++
+  assert.equal(left, 6)
+})
+
 test('across journals: a contributor\'s burst and the owner\'s replies each wake the other box once', async (t) => {
   const a = recordingWaker()
   const b = recordingWaker()
