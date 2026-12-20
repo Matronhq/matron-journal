@@ -8036,7 +8036,9 @@ comment from another conversation: one per 30 s per (item, writer) and six
 per item per 10 min, the two directions counted together; across journals
 the receiving journal applies the same pace. A throttled write is still
 stored and its marker still appended and pushed, but it neither wakes the
-box nor queues the item's turn. A contributor's throttled comment, close or
+box nor queues the item's turn. Its marker carries `throttled: true`, so a
+bridge whose session is already online takes no turn for it either (an
+unthrottled marker has no such field). A contributor's throttled comment, close or
 reopen answers with `owner_notified: false` and `owner_notice` ("The owner
 session will not be notified of this write: rate-limited").
 
