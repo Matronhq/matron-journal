@@ -394,6 +394,22 @@ CREATE TABLE IF NOT EXISTS consent_decisions(
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_consent_decisions_user ON consent_decisions(user_id, created_at);
+-- Consent card holds (src/consent-hold.js): an ask the Coordinator may
+-- decide, whose tracker mirror is filed only when due_at passes and the ask
+-- still waits. args is the filing's own input as JSON (the ask's key, and
+-- the card payload a spawn or chat mirror is written from); attempts counts
+-- filings that failed, so one that keeps failing is given up.
+CREATE TABLE IF NOT EXISTS consent_holds(
+  kind       TEXT NOT NULL CHECK(kind IN ('spawn','chat','transfer')),
+  ask_key    TEXT NOT NULL,
+  user_id    INTEGER NOT NULL,
+  due_at     INTEGER NOT NULL,
+  args       TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  filed_at   INTEGER,
+  PRIMARY KEY(kind, ask_key)
+);
 -- Memories (spec: 2026-09-27 memories): the user's shared agent memory.
 -- One row per name; PUT /memories/:name overwrites. origin_convo_id is
 -- deliberately not a foreign key — deleting the conversation a memory was
@@ -1999,6 +2015,13 @@ export function openDb(path) {
   // share with a contact on another journal (session_shares.fed_title).
   if (!db.prepare('PRAGMA table_info(fed_rooms)').all().some((c) => c.name === 'session_ref')) db.exec('ALTER TABLE fed_rooms ADD COLUMN session_ref TEXT')
   if (!db.prepare('PRAGMA table_info(session_shares)').all().some((c) => c.name === 'fed_title')) db.exec('ALTER TABLE session_shares ADD COLUMN fed_title TEXT')
+  // An invite made for one address (src/federation-contacts.js): only that
+  // address may use it, and only such an invite carries a contact over to
+  // its journal's new key. Probe and ALTER in one immediate transaction, so
+  // a server and an admin CLI opening the database at once cannot both add it.
+  db.transaction(() => {
+    if (!db.prepare('PRAGMA table_info(fed_invites)').all().some((c) => c.name === 'for_address')) db.exec('ALTER TABLE fed_invites ADD COLUMN for_address TEXT')
+  }).immediate()
   // Item handover (mission: hand a tracker item from one session to another).
   // An item's origin_convo_id / origin_device_id is its OWNER: every reply,
   // tap, wake and transcript follows it, and a handover moves it. The
@@ -2046,8 +2069,32 @@ export function openDb(path) {
     if (!cols.some((c) => c.name === 'multi_select')) db.exec(`ALTER TABLE ${table} ADD COLUMN multi_select INTEGER NOT NULL DEFAULT 0`)
     if (!cols.some((c) => c.name === 'chosen_actions')) db.exec(`ALTER TABLE ${table} ADD COLUMN chosen_actions TEXT`)
   }
+  // Recommended action: the one of an item's (or a comment's) offered labels
+  // the agent would pick, so an app can draw that button as the primary one,
+  // and an optional one-line reason shown under the buttons. NULL = no
+  // recommendation, which every row from before the columns reads as.
+  // Re-checked under the write lock: two processes opening the file during
+  // the upgrade must not both add them.
+  for (const [table, cols] of [['items', itemHandoverCols], ['item_comments', commentActionCols]]) {
+    if (cols.some((c) => c.name === 'recommended_action') && cols.some((c) => c.name === 'recommended_reason')) continue
+    db.transaction(() => {
+      const now = db.prepare(`PRAGMA table_info(${table})`).all()
+      if (!now.some((c) => c.name === 'recommended_action')) db.exec(`ALTER TABLE ${table} ADD COLUMN recommended_action TEXT`)
+      if (!now.some((c) => c.name === 'recommended_reason')) db.exec(`ALTER TABLE ${table} ADD COLUMN recommended_reason TEXT`)
+    }).immediate()
+  }
   if (!itemHandoverCols.some((c) => c.name === 'turn_requested_at')) {
     db.exec('ALTER TABLE items ADD COLUMN turn_requested_at INTEGER')
+  }
+  // The comment whose write made that ask (NULL when the ask had none, e.g.
+  // a task the user filed): what item_taken matches before it clears the ask.
+  // Re-checked under the write lock: two processes opening the file during
+  // the upgrade must not both add it.
+  if (!itemHandoverCols.some((c) => c.name === 'turn_request_comment_id')) {
+    db.transaction(() => {
+      const now = db.prepare('PRAGMA table_info(items)').all()
+      if (!now.some((c) => c.name === 'turn_request_comment_id')) db.exec('ALTER TABLE items ADD COLUMN turn_request_comment_id TEXT')
+    }).immediate()
   }
   const turnCols = db.prepare('PRAGMA table_info(conversations)').all()
   if (!turnCols.some((c) => c.name === 'turn_started_at')) db.exec('ALTER TABLE conversations ADD COLUMN turn_started_at INTEGER')
@@ -2363,6 +2410,7 @@ export function openDb(path) {
   addTransferCauses(db)
   addTransferRecipient(db)
   addTransferConsentSetting(db)
+  addDisplayModeSetting(db)
   addPeerFailingSince(db)
   addProtectedDevices(db)
   addInboundReplies(db)
@@ -2382,6 +2430,20 @@ export function openDb(path) {
     db.exec('ALTER TABLE cause_hops ADD COLUMN lineage_checked INTEGER NOT NULL DEFAULT 0')
     const r = backfillLineageFlags(db)
     if (r.checked || r.deleted) console.log(`cause_hops: lineage checked on ${r.checked} hops, ${r.cleared} wrong integration marks cleared, ${r.deleted} marker rows dropped`)
+  }).immediate()
+  // keep_window_checked: present once every stored hop has been worked out
+  // again under the rule that a cite of a message older than the hop keep
+  // window can not be ruled clean (src/cause-hops.js citedBeforeKeepWindow).
+  // A hop recorded before that rule may hold a clean answer reached through
+  // such a cite; the one-time pass raises it (raiseOnly never lowers a flag
+  // or drops a row). Hops recorded from then on are worked out under the
+  // rule as they are written, so the column's value is never read. Same
+  // immediate transaction as lineage_checked above.
+  db.transaction(() => {
+    if (db.prepare('PRAGMA table_info(cause_hops)').all().some((c) => c.name === 'keep_window_checked')) return
+    db.exec('ALTER TABLE cause_hops ADD COLUMN keep_window_checked INTEGER NOT NULL DEFAULT 1')
+    const r = backfillLineageFlags(db, { raiseOnly: true })
+    if (r.raised) console.log(`cause_hops: ${r.raised} of ${r.checked} clean hops now count as holding an integration (old cites)`)
   }).immediate()
   // A routine's envelope (JSON): the bounds on what an ask born of one of
   // its fires may do — how many spawns per fire, whether chats, which boxes.
@@ -3183,6 +3245,20 @@ export function addTransferConsentSetting(db) {
   if (!cols.some((c) => c.name === 'coordinator_transfer_consent')) {
     db.exec('ALTER TABLE user_settings ADD COLUMN coordinator_transfer_consent INTEGER NOT NULL DEFAULT 0')
   }
+}
+
+// How much of Matron's working the person sees (src/settings.js
+// getDisplayMode). NULL = no choice yet, read as 'quiet'. Idempotent.
+// The probe and the ALTER share one immediate transaction (as in
+// addIntegrations): the server and the admin CLI both open the database, and
+// a probe taken outside the write lock lets two openers both see the column
+// missing, so the second ALTER would fail on a duplicate column.
+export function addDisplayModeSetting(db) {
+  db.transaction(() => {
+    if (!db.prepare('PRAGMA table_info(user_settings)').all().some((c) => c.name === 'display_mode')) {
+      db.exec('ALTER TABLE user_settings ADD COLUMN display_mode TEXT')
+    }
+  }).immediate()
 }
 
 // The one device a transfer goes to (src/transfers.js recipientCandidates),

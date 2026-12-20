@@ -481,7 +481,9 @@ the machine-checkable version of this page.
   X25519 bytes as unpadded base64url (43 characters); anything else is 400
   `{error:'bad_request'}`. Each registration replaces the key, so one without
   `push_key` (or with `null`) ends content for that device, and unregistering
-  drops it with the token.
+  drops it with the token. A push still waiting to be sent (a coalesced one)
+  is dropped if the device has registered another token, or none, since it
+  was built: it never goes to a token the device has given up.
   Which events push is decided by the user's synced notification settings
   and the device's own level (`GET`/`PUT /notify`). By default, for a user
   with a Coordinator, no session's finished turn pushes, the Coordinator's
@@ -2324,7 +2326,7 @@ reserved or written.
 
 **`POST /transfers`** `{room_id, from_convo_id, name, size, sha256, content_type?, reason?, scan?, causes?}` — `room_id` must be a room the caller's device owns or has joined; `from_convo_id` must be a conversation the caller's device owns (the session the file is "from", shown on the card). `name` is a bare file name (no `/`, `\`, `.` or `..` — it is written into a recipient's inbox verbatim) capped at 255 characters; `size` is the file's declared length in bytes, checked against the uploaded chunks and the final sha256 at `/complete` but never trusted before that. A declared size over the per-file cap (`MATRON_TRANSFER_MAX_BYTES`, default 10 GiB) is `413 too_large`; one that would push the sender's **user**, not the room's, outstanding declared bytes — summed over every transfer still `open` or `released`, plus every `delivered` one whose bytes the journal has not deleted yet, regardless of room — over the per-user quota (`MATRON_TRANSFER_USER_QUOTA_BYTES`, default 20 GiB, separate from the media/attachment quota) is `413 quota_exceeded`. The reservation is released when the journal's copy goes: at once for an expired, cancelled, declined or failed transfer, and for a delivered one when its copy is deleted an hour after the receipt (see Retention).
 
-A successful create answers `201 {transfer_id, chunk_bytes, chunks, item_id}`. `item_id` is the id of the approval item filed on the sender's conversation, or `null` when the item could not be filed (the transfer stands; it can still be answered through the Coordinator). A client that wants to tell its agent "an approval card exists" should check `item_id`; journals from before the field answer without it.
+A successful create answers `201 {transfer_id, chunk_bytes, chunks, item_id}`. `item_id` is the id of the approval item filed on the sender's conversation, or `null` when the item could not be filed (the transfer stands; it can still be answered through the Coordinator) or is held for the Coordinator (see "Consent card hold"). A client that wants to tell its agent "an approval card exists" should check `item_id`; journals from before the field answer without it.
 
 **One recipient per transfer.** A transfer goes to exactly one agent device, fixed when it is created: the room's agent devices (its recorded owner and joined participants, agent devices of the room's user only) other than the sender's. When that leaves none and the sender's device is both the room's owner and a joined participant — a same-device room, two sessions of one bridge — the sender's own device is the recipient. Delivery is tracked per transfer, not per device, so a room with nobody to receive the file is `409 {error:'conflict', detail:'no_recipients'}` and a room with more than one possible recipient device is `409 {error:'conflict', detail:'multiple_recipients', message}`, both before any quota is reserved; send from a room with only the receiving box in it. A device that joins the room later is not a recipient: only the device stored at create may fetch, confirm or fail the transfer, receives its `ready` frame, finds it in `GET /transfers?for=me`, and is named on the card. A sending box may have at most `MATRON_TRANSFER_MAX_AWAITING_PER_SENDER` (default 50) transfers waiting for the user's approval at once (consent `awaiting_user`, phase `open`); the next create is `409 {error:'conflict', detail:'too_many_awaiting', message}`, until one of them is answered, cancelled or expires.
 
@@ -2437,9 +2439,9 @@ degrade path for clients predating the tracker, not a second timeline.
 | `GET /items` | `convo, kind (one or several, comma-separated), state=open\|closed\|done, awaiting, label, sort=rank\|updated\|acted, since, limit≤500, cursor, scope=mine\|shared (shared: kind/state/awaiting/limit/cursor only, and not state=done; rows carry owner{user_id,name,github_login} and repo)`. `state=done` is For you's Done view: closed items, plus open agent-filed ones with a `last_user_input_at` that are not awaiting the user (answered, waiting on their agent). `sort=acted` orders by the user's last action on the item (`last_user_input_at`), falling back to `closed_at`, then `updated_at`; newest first | `{items:[…], next_cursor}` |
 | `GET /items/:id` | `:id` = `it_…` or `#num` (URL-encode `#`) | `{item, comments:[…]}` |
 | `GET /items/:id` (shared) | `:id` = `it_…` of a colleague's item visible under *Shared visibility* | `{item, comments}` with `item.owner`; any other method or sub-route on it is **403 `forbidden`** |
-| `POST /items` | `{kind, title, body?, labels?, links?, attachments?, actions?, multi_select?, step_up?, subject?, awaiting?, position?, after?, before?, convo_id, supersedes?, on_behalf_of?:'user' (agent callers only), private?: boolean (an owner-only item — see *Sharing between people → What a grantee reads*)}` + optional `Idempotency-Key`; `position` is **exclusive** of `after`/`before` (given together is 400); `after`/`before` may be given alone or together (a midpoint between the two, consistent with `/rank`; none means bottom) | 201 `{item}` (200 on replay) |
-| `PATCH /items/:id` | `{title?, body?, labels?, links?, awaiting?, actions?, multi_select?, step_up?, subject?, mission?: id \| "#num" \| null}` — `attachments` is **400** (create-only in v1; it used to be dropped silently, which told a client its blob had landed), and a patch carrying neither a field nor `mission` is **400**. `mission` moves the item to that mission, or detaches it when `null`; it is an explicit move only, never inferred. Fields and the move are one write with one `updated_at`. | `{item}`. **404** if `mission` names a mission that does not exist **or** is invisible to the caller — the same sieve `GET /missions/:id` applies (see *Missions & milestones → Visibility*), never a 403, so a hidden mission is not an existence oracle here either. **409** only for `awaiting` on a closed item (clearing it with `null` is fine); a **closed mission is not refused** as a move target in v1 — closing a mission blocks on open items precisely so they can be moved, and a finished mission must stay correctable. |
-| `POST /items/:id/comments` | `{body?, attachments?, action?, selected?, reply_to?, replaces?, approval?, actions?, multi_select?, step_up?, subject?, as_convo_id?}` (body or attachments required, unless `action` is given; `step_up`/`subject` with an agent's `actions` only) + optional `Idempotency-Key` | 201 `{item, comment}` (200 on replay); `action` from an agent is **403 `forbidden`**, one not among the current `actions` of what it answers (the item, or the comment `reply_to` names) is **400 `unknown_action`** — see *Action buttons*; `actions` from a client is **403 `forbidden`**, on a closed item **409 `conflict`** — see *Comment action buttons* |
+| `POST /items` | `{kind, title, body?, labels?, links?, attachments?, actions?, multi_select?, recommended_action?, recommended_reason?, step_up?, subject?, awaiting?, position?, after?, before?, convo_id, supersedes?, on_behalf_of?:'user' (agent callers only), private?: boolean (an owner-only item — see *Sharing between people → What a grantee reads*)}` + optional `Idempotency-Key`; `position` is **exclusive** of `after`/`before` (given together is 400); `after`/`before` may be given alone or together (a midpoint between the two, consistent with `/rank`; none means bottom) | 201 `{item}` (200 on replay) |
+| `PATCH /items/:id` | `{title?, body?, labels?, links?, awaiting?, actions?, multi_select?, recommended_action?, recommended_reason?, step_up?, subject?, mission?: id \| "#num" \| null}` — `attachments` is **400** (create-only in v1; it used to be dropped silently, which told a client its blob had landed), and a patch carrying neither a field nor `mission` is **400**. `mission` moves the item to that mission, or detaches it when `null`; it is an explicit move only, never inferred. Fields and the move are one write with one `updated_at`. | `{item}`. **404** if `mission` names a mission that does not exist **or** is invisible to the caller — the same sieve `GET /missions/:id` applies (see *Missions & milestones → Visibility*), never a 403, so a hidden mission is not an existence oracle here either. **409** only for `awaiting` on a closed item (clearing it with `null` is fine); a **closed mission is not refused** as a move target in v1 — closing a mission blocks on open items precisely so they can be moved, and a finished mission must stay correctable. |
+| `POST /items/:id/comments` | `{body?, attachments?, action?, selected?, reply_to?, replaces?, approval?, actions?, multi_select?, recommended_action?, recommended_reason?, step_up?, subject?, as_convo_id?}` (body or attachments required, unless `action` is given; `step_up`/`subject` with an agent's `actions` only) + optional `Idempotency-Key` | 201 `{item, comment}` (200 on replay); `action` from an agent is **403 `forbidden`**, one not among the current `actions` of what it answers (the item, or the comment `reply_to` names) is **400 `unknown_action`** — see *Action buttons*; `actions` from a client is **403 `forbidden`**, on a closed item **409 `conflict`** — see *Comment action buttons* |
 | `PATCH /items/:id/comments/:cid` | `{blob_ref, transcript}` — agent only, else 403 | `{comment}` |
 | `POST /items/:id/close` | `{resolution, comment?, as_convo_id?}` | `{item, comment}`; 409 if already closed |
 | `POST /items/:id/reopen` | `{comment?, as_convo_id?}` | `{item, comment}`; 409 if already open |
@@ -2567,9 +2569,24 @@ else `{state, since, until}`:
   turn that started before the user wrote, so the reply is waiting for that
   turn to end. `until` is `null` while the turn runs. A client says the agent
   is busy with something else and the reply goes next, not that the agent is
-  working on it. Absent on every other state. (A bridge set to steer replies
-  into the running turn takes the reply in at once; the item still says
-  `queued` until that turn ends.)
+  working on it. Absent on every other state. A bridge that steers a reply
+  into the running turn says so with `item_taken` (below), and the item then
+  reads `running`.
+
+**`item_taken` (agent op).** `{op:'item_taken', convo_id, item_id,
+comment_id}` tells the journal that the owning bridge took the user's reply
+or tap `comment_id` into the turn its session is running. The journal clears
+the item's ask (`turn_requested_at`), so `working` reads `running` instead of
+`queued` behind the turn, and appends a `session_status` event carrying the
+conversation's state (`running`) so an open item view re-reads the item. It
+does this only when the item is the user's and owned by `convo_id`, that
+conversation belongs to this agent device and is `running`, and the item's
+current ask was made by `comment_id` itself. Any later write that asks for a
+turn (another reply, a close, a contributor's comment) replaces the ask and
+keeps its own wait.
+Otherwise nothing happens and nothing is sent back. A client gets
+`forbidden`; a frame missing any of the three ids gets `bad_request`. A
+journal without the op ignores it, as it does any unknown op.
 
 It is derived at read time from the item's last such write and the
 conversation's last turn start and end, like `origin_convo_title`: a turn
@@ -2680,6 +2697,47 @@ is multi-select, and `comment.selected` only on a multi-select answer, so a
 one-tap marker is unchanged. A push for a multi-select question offers no
 notification buttons: it is answered in the app. A step-up item cannot take
 a multi-select answer of more than one label.
+
+**Recommended action.** An agent may name the one of the offered labels it
+would pick, so an app can draw that button as the primary one and the rest
+as secondary: `recommended_action: "<label>"` alongside `actions` on
+`POST /items`, `PATCH /items/:id` or an agent's `POST /items/:id/comments`,
+with an optional `recommended_reason`, one line the app shows muted under
+the buttons. It is a hint for drawing the buttons only: any of them is still
+a valid tap, and nothing else changes when the user picks another.
+
+- `recommended_action` must equal one of the `actions` of the same row
+  exactly (after trimming): this write's list, or on a `PATCH` without
+  `actions` the stored one. A non-string, a label not offered, one on a
+  comment that offers no buttons, on a multi-select question or on a notice
+  is **400 `invalid_recommended_action`**. `null` or `""` clears it.
+- `recommended_reason` is a string of 1–120 characters on one line (no
+  control characters, line separators or lone surrogates, checked before
+  trimming), sent only together with a
+  non-empty `recommended_action`; anything else is **400
+  `invalid_recommended_reason`** (with `max: 120` when too long). Sending
+  `recommended_action` sets the pair: a write that leaves the reason out
+  leaves the recommendation without one, and `recommended_reason: null`
+  alone clears only the reason.
+- A `PATCH` that changes `actions` without naming a recommendation keeps the
+  old one only while its label is still offered (and the question is still
+  one-tap); otherwise it is cleared.
+- Every item and comment carries `recommended_action` and
+  `recommended_reason` (`null` when none). On markers both appear on the
+  item, and on the `comment` object of a comment that asks, only when there
+  is a recommendation, so every other marker is unchanged; an app reads a
+  missing key as none. No marker about a consent item carries them (no
+  agent can read that item, and a reply on it reaches the asking agent as a
+  turn). A grantee's read (`shared_via: 'grant'`) and a
+  reader that gets an integration's labels replaced show `null`. Old clients
+  ignore both fields and draw every button alike.
+- A contributor's write and a user's tap offer no buttons, so a
+  recommendation on one (on this journal or through a copy of the mission
+  on another, and on a tap that answers one of the journal's own questions)
+  is refused the same way, with the same `max`. The owner's
+  recommendations, the item's and its comments', do not appear in the
+  markers a contributor's conversation hears, whether the contributor
+  reads the item through the share or the org rule too.
 
 The `commented` marker's `comment` object carries `actions`,
 `chosen_action` and `reply_to` too, so a connected app draws the buttons
@@ -3753,6 +3811,20 @@ detail:'own_session_cap', cap}` and the ask stays for the user (it does not
 fall back to the cause check). They do not count toward the daily cap on
 chats and spawns.
 
+**Relayed chats between the user's own sessions (opt-in).** With
+`MATRON_COORDINATOR_OWN_SESSION_CHATS=1`, the operator can also set
+`MATRON_COORDINATOR_OWN_SESSION_CHATS_RELAYED=1` (alone it does nothing;
+any other value is off; off is the default). Then a chat ask that meets
+every condition above except the last, because the Coordinator had a hand
+in it, is approved under the setting too, unless its relay traces to the
+user's own words or tap: that ask is approved on its root, as without the
+setting, so the decision row keeps the root. Everything else above still
+holds: the Coordinator's own chat asks, user-only, protected and private
+boxes, other people and journals, an integration in the ask's lineage
+(**403** `integration_ask`), spawns and transfers are unchanged. The decision
+row records `cause_kind 'setting'`, `cause_ref 'own_session_chats_relayed'`,
+and the approval counts toward the own-session cap above.
+
 **Spawns onto the user's own boxes (opt-in).** The operator can set
 `MATRON_COORDINATOR_OWN_BOX_SPAWNS=1` (any other value, or none, is off; off
 is the default). With it on, a **spawn** ask (`kind:'spawn'`) is approved
@@ -3772,6 +3844,40 @@ approvals count toward the daily cap on chats and spawns, and at the cap an
 approval is **409** `daily_cap`. Chats and transfers are unaffected;
 declines are never gated. The decision row records `cause_kind 'setting'`,
 `cause_ref 'own_box_spawns'`.
+
+**Standing chat targets (opt-in).** The operator can list agent boxes in
+`MATRON_STANDING_CHAT_TARGETS`, as device ids separated by commas (empty, the
+default, is off; an entry that is not a device id is ignored and logged). An
+`agent_invite` from one of the user's own sessions to a listed box is then
+approved by the journal itself, right after it parks: no consent card is
+appended, no tracker mirror is filed and the Coordinator is not nudged. The
+requester gets `delivered` and then the answer, as for any approval. It is
+meant for boxes whose every action already sits behind a gate of its own,
+where a card adds nothing.
+
+The journal approves only when all of these hold; otherwise the ask gets its
+card exactly as before:
+
+- the invitee is a listed box and one of the asking user's agent devices;
+- the ask is an invite, not an `agent_join`;
+- the room is a top-level conversation of the user's, and its box, the asking
+  box and every box already in the room are the user's;
+- none of those boxes, nor the invitee, is user-only, protected or private;
+- every conversation the ask names is the user's;
+- the room is not a room with another person or another journal;
+- nothing in the ask's causes traces to an integration, and the asking box
+  was not adopted as one;
+- the account is not panic-locked;
+- fewer than `MATRON_STANDING_CHAT_DAILY_CAP` (default 200; `0` is no cap)
+  such approvals in the last rolling 24 h.
+
+Each approval writes a `consent_decisions` row with `cause_kind 'setting'`,
+`cause_ref 'standing_chat_targets'` and reason
+`auto-approved (standing chat target)`, a `chat_approved` security log line,
+and a client-only `consent_decision` event in the room with `auto: true` and
+`cause: {kind:'setting', ref:'standing_chat_targets'}`. These approvals are not
+the Coordinator's: they count toward neither its daily cap nor its own-session
+cap.
 
 **Causes.** A `spawn_request`, `agent_invite` or `agent_join` may carry
 `causes`: the causes of the bridge's turn that made the ask, a list of 1–8
@@ -3908,8 +4014,12 @@ messages a room cause spans (a `room:<id>` cite with no seq stands for the
 room's recorded messages in the 48 h before the ask; a `room:<id>#<idem>` cite
 is the one message that idem names, or that bare cite when it names none). A turn whose cause list
 the bridge cut short (`other`, ref `truncated`) counts as holding one, at any
-depth, while the journal has an integration device (any user's); so do a cause list it cannot read and a lineage too deep or
-long to follow. On a journal that never had one they cannot hide one, and
+depth, while the journal has an integration device (any user's); so do a cause list it cannot read, a lineage too deep or
+long to follow, and a cite of a room message older than the 14 days the
+journal keeps its recorded hops (its flag may have been pruned), and a range cite
+spanning more than 200 of the room's messages (not read at all). Hops stored
+before the old-cite rule are worked out again once, when a journal first opens
+with it, and any that now read as holding one are flagged. On a journal that never had one they cannot hide one, and
 count as nothing. An `integration` cause itself always counts. Each recorded
 hop keeps its answer (`cause_hops.integration`, `lineage_checked` = 1),
 worked out when it is recorded, so a room cite reads the flags of its recorded messages
@@ -4701,6 +4811,11 @@ user, from an app, sends no `as_convo_id`.
   sends the offer on. **Keep it here** settles it as `refused`. A tap on a
   question that is already settled is **409 `handover_settled`**. An agent
   can't tap, as with every action.
+- **Accept** checks the rules again, in case either box changed while the
+  offer waited: a box turned private, or back, is **409
+  `privacy_mismatch`**; a box made user-only since an offer that never
+  had the user's tap is **409 `needs_user_tap`** (offer it again, and it
+  waits for the tap).
 - **Accept** moves `origin_convo_id` / `origin_device_id` to the target. From
   then on, the user's replies and taps, the wake, the voice-note
   transcription and `GET /items?convo=` all follow the new owner. Without a
@@ -6141,9 +6256,10 @@ Events are recorded for every account; only the feed is bound to one.
 - `last_seq` is the account's latest sequence number (0 when it has none),
   whether or not it is in the page.
 - A missing or wrong token is **401** `unauthenticated`, and counts against
-  the caller address's budget, the one `/login` and the alerts webhook
-  share; once it is spent, every request from that address is **429**
-  `rate_limited`, the right token included. The token is bound
+  the caller address's own feed budget (5/min), kept apart from the one
+  `/login` and the alerts webhook share, so failed sign-ins from a shared
+  address never lock the feed's reader out; once it is spent, every request
+  from that address is **429** `rate_limited`, the right token included. The token is bound
   to one account and only ever returns that account's events. It is not a
   device token: it authenticates nothing else, and a device token cannot
   read the feed. Compared in constant time.
@@ -6561,8 +6677,8 @@ stored and read back by `GET /panic`, never written to a line.
 
 ## User settings
 
-`GET /settings` (either device kind) → `{notices: boolean, auto_approve_coordinator_spawns: boolean, auto_archive_days: integer}`.
-`PATCH /settings {notices?, auto_approve_coordinator_spawns?, auto_archive_days?}` (or `PUT`; client only, else **403**;
+`GET /settings` (either device kind) → `{notices: boolean, auto_approve_coordinator_spawns: boolean, auto_archive_days: integer, display_mode: 'quiet' | 'standard' | 'developer'}`. `display_mode` is how much of Matron's working the person sees on every device; it changes only what is shown, never what is approved. No choice yet reads as `quiet`.
+`PATCH /settings {notices?, auto_approve_coordinator_spawns?, auto_archive_days?, display_mode?}` (or `PUT`; client only, else **403**;
 an empty object, an unknown key, a non-boolean switch or an `auto_archive_days` outside
 0–3650 is **400**) → the new view. `auto_archive_days` is the auto-archive
 idle window (see *Archived conversations*), default 30, `0` = off. `notices` — "Send things I need to
@@ -8184,6 +8300,10 @@ journal **copies** every `text` message appended to one room (agent
 `agent:`, a client's `user:`), so a bridge can trust it as "another person
 wrote this" and restrict the turn it starts. A copy is never copied back.
 The copy wakes the receiving agent's box and pushes like any append.
+A copy crosses only while both contact rows are active. Removing or
+blocking the contact ends its rooms and session shares in the same
+database transaction as the contact itself, so a contact never ends with a
+room between the two still joined; the apps and agents hear of it after.
 Bodies over 16,000 characters are cut, with a note. Files and images do
 not cross: a `publish`, `finalize` or `send` of `file`/`image` into a linked room is
 `bad_request` ("files and images do not cross to another person").
@@ -8386,7 +8506,7 @@ Two optional lists say which other journals may federate with this one:
 | Variable | |
 |---|---|
 | `MATRON_FEDERATION_ALLOW_JOURNALS` | comma-separated hosts. When set, only these journals |
-| `MATRON_FEDERATION_DENY_JOURNALS` | comma-separated hosts never allowed, even if also allowed |
+| `MATRON_FEDERATION_DENY_JOURNALS` | comma-separated hosts never allowed, even if also allowed; a host without a port is denied on every port |
 
 With no allow list, any journal a user exchanges an invite with may
 federate: the invite is the trust. A refused journal's envelopes are
@@ -8597,8 +8717,11 @@ few seconds. The rules:
   everything queued for the peer. They do not wait behind earlier ops on
   their own subject, and may cancel what is still waiting there.
 - **Limits.** A peer may have at most 10,000 waiting ops (queued or dead)
-  and 50 MiB of them. Past that, a new op for that peer fails at once
-  instead of the queue growing. Urgent ops are never refused for space.
+  and 50 MiB of them, and each user at most half of that (5,000 and
+  25 MiB), so one user's backlog to a host cannot stop everyone else's. Past either, a
+  new op for that peer fails at once instead of the queue growing; a route
+  that would queue one answers **503** `outbox_full` with `Retry-After`.
+  Urgent ops are never refused for space.
 
 ```
 GET  /federation/outbox[?state=dead|queued|sent|cancelled]   {entries:[{id, peer, op, subject, state, attempts, last_status, last_error, created_at, ended_at}]}
@@ -8607,7 +8730,8 @@ POST /federation/outbox/discard {peer}                       {discarded}
 ```
 
 Client devices only (`403` to an agent). A client sees only its own
-user's entries, and never their bodies.
+user's entries, and never their bodies. Resend is limited to 10 a minute
+per user (**429** `rate_limited`).
 
 ### Calling another journal
 
@@ -8618,7 +8742,8 @@ Every request a journal makes to another journal follows these rules:
   must be public. Refused: loopback, private (10/8, 172.16/12,
   192.168/16), link-local and metadata (169.254/16, fe80::/10), CGNAT
   (100.64/10), ULA (fc00::/7), multicast, documentation, benchmarking and
-  reserved ranges, and IPv4 written inside IPv6 (mapped, NAT64, 6to4).
+  reserved ranges, and IPv4 written inside IPv6 (mapped, IPv4-compatible
+  `::/96`, NAT64, 6to4, Teredo `2001::/32`).
   `MATRON_FEDERATION_ALLOW_HOSTS` (comma-separated host names or
   addresses) lets the operator allow a peer on a LAN or tailnet.
 - The connection goes to the checked address, while TLS still verifies
@@ -8668,7 +8793,7 @@ the https link directly, where the journal serves them
 Without them the link opens this page, and **Open in Matron** hands it on.
 
 ```
-POST   /contacts/invites                 201 {invite, link, web_link} — the link is returned this once, in both forms
+POST   /contacts/invites {for?}          201 {invite, link, web_link} — the link is returned this once, in both forms
 GET    /contacts/invites                 {invites:[invite]} — the last 30 days, newest first
 DELETE /contacts/invites/:id             {invite} — withdraw an open invite
 POST   /contacts/invites/open {link}     {inviter:{address, name, journal, fingerprint}, key_changed, contact}
@@ -8676,9 +8801,20 @@ POST   /contacts/invites/accept {link}   202 {contact, pending:'peer'}
 ```
 
 `invite`: `{id, state: open|used|expired|revoked, created_at, expires_at,
-used_at, used_by, revoked_at}`. Client devices only: an agent gets `403`
+used_at, used_by, revoked_at, for}`. `for` (optional, `name@host` on
+another journal, else `400`) makes an invite only that address may use;
+an answer from any other address is refused as an invalid invite. `for`
+is also what a **reconnect** needs: when the answer comes from an address
+the user already has a live contact with, pinned to an older key of that
+journal, an invite made `for` that address re-pins the same contact and
+everything shared with it carries on. Any other invite makes a fresh
+contact: the old one ends first (its mission shares, shares from them,
+session shares and rooms end as on a removal), and the user's notice says
+so. Client devices only: an agent gets `403`
 on every one of these, and never sees a link, but for the one ask below.
 While federation is off they answer `409 blocked_by: federation_off`.
+Open and accept fetch the other journal's key, so together they are
+limited to 20 a minute per user (**429** `rate_limited`).
 
 **An agent's ask.** An agent may ask for an invite; it never gets one.
 
@@ -9486,7 +9622,9 @@ every inbound frame *after* hello re-checks the device row still exists
 every *registered* connection's device row, so a revoked device that just
 listens without ever sending — a lost or compromised phone — is cut off
 too, with the same error frame and `4001` close. WS enforcement is
-therefore **next-frame or ≤60s, whichever comes first**.
+therefore **next-frame or ≤60s, whichever comes first** for the CLI. A
+revoke from an app (`POST /devices/:id/revoke`) closes the device's open
+sockets at once, with the same frame and close code.
 `matron-admin device list <username>` shows each device's kind, cursor,
 and last-seen time. Room membership goes with the row — see "Device
 revocation clears room membership" under agent chat. A private device's
@@ -9718,14 +9856,20 @@ typing text commands into the control conversation.
   boxes*.
 - Agent op: `agent_response {request_id, to_device_id, ok, result?, error?}`
   (agent connections only). For a reply to a client-relayed request,
-  `to_device_id` must be a client device of the same user (else `not_found`);
+  `to_device_id` must be a client device of the same user, and the reply
+  must answer a request that this client sent to this box with this
+  `request_id` and that is still waiting (else `not_found`). The journal
+  remembers each forwarded request in memory for 10 minutes
+  (`RPC_PENDING_TTL_MS`, at most 256 waiting per box, oldest dropped
+  first), forgets one that never reached the box, and relays only the
+  first answer to each; a later one with the same id is `not_found`;
   a reply to a **journal-originated** request instead carries
   `to_device_id: 0` and is settled internally rather than relayed — see
   "Journal-originated requests" below. `ok:false` requires `error.code`.
   Delivered as `{kind:'rpc', response:{request_id, agent_device_id, ok,
   result?|error?}}` to ALL live sockets of that device (responses are
   side-effect-free; clients dedupe by `request_id`).
-- The relay is stateless and nothing is journaled: no seq, no unread/push
+- The relay keeps no state beyond that list of waiting requests, and nothing is journaled: no seq, no unread/push
   effects, no retention surface. Timeouts are the client's job; at-most-once
   delivery, re-asking is the retry.
 - v1 method vocabulary (bridge-owned, normative in the spec):
@@ -9804,6 +9948,48 @@ never buzzes a phone:
 - **Consent cards.** In Coordinator mode, a spawn or chat card the
   Coordinator may decide is held for the same time, but never less than
   30 s, and goes out only if the ask is still waiting.
+- **Consent cards held for the Coordinator.** With
+  `MATRON_CONSENT_CARD_HOLD_MS` set (default `0`, off), a card's push waits
+  until its tracker mirror is due (see "Consent card hold"), when that is
+  later than the consent hold above, in every notification mode.
+
+### Consent card hold
+
+With `MATRON_CONSENT_CARD_HOLD_MS` set to more than `0`, an ask the
+Coordinator may decide (a spawn, a chat invite or join, a file transfer)
+does not file its tracker mirror at once. The card is journaled in its
+conversation as always, and the user can answer it there; only the mirror
+item, which puts the ask in front of the user, waits. When the hold runs
+out and the ask is still waiting, the mirror is filed exactly as it would
+have been at once. An ask answered during the hold (by the Coordinator, or
+by the user on the card) never gets a mirror. While a mirror is held,
+`GET /consent/pending` carries no `item_num` for the ask, and a transfer's
+create answers `item_id: null`.
+
+The mirror is filed at once, as without a hold, for an ask the Coordinator
+can never approve: no Coordinator, its box offline, its approval switch
+off, the account panic-locked, a user-only, protected or private box taking
+part (private only for an ordinary Coordinator), an integration in the
+ask's lineage, and for a file also a secret-scan flag, a file the
+Coordinator sent, or one from work the Coordinator relayed while its file
+approvals are off. The deeper checks of `POST /consent/answer` (the own-ask
+cause trace, the verifier, the caps) are not predicted: such an ask is held
+and, if the Coordinator cannot answer it, reaches the user when the hold
+ends.
+
+Holds are rows in `consent_holds` and survive a restart. Each sweep tick
+files the mirror of every hold that is due, or whose ask the Coordinator can
+no longer decide (its box went offline, the switch went off), and drops the
+hold of every ask that stopped waiting. A hold ends only once its mirror
+exists; a filing that fails is tried again at every tick 10 times, then
+every 10th tick for as long as the ask waits. A filed hold keeps its row,
+marked `filed_at`, while its ask still waits (24 h at most), so that after a
+restart the push of a held card is still resumed however soon its mirror was
+filed. A chat card's push is dropped once its row was renewed for a later
+ask: that ask's own card pushes for it. A Coordinator
+set on a child conversation cannot answer asks, so it holds nothing. The
+card's push goes out when the hold is due, or within 15 s of the hold ending
+early.
 
 Silent background wakes are never held. A hold lives in memory; at startup
 the journal re-arms the holds a restart cut short (asks and item markers

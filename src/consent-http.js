@@ -26,6 +26,9 @@
 // asks, an ask it caused, spawns and transfers keep their rules. Its decision row has cause_kind
 // 'setting', cause_ref 'own_session_chats'. These approvals have their own
 // cap, MATRON_COORDINATOR_OWN_SESSION_CHAT_DAILY_CAP (default 200, 0 = no cap)
+// (MATRON_COORDINATOR_OWN_SESSION_CHATS_RELAYED=1 on top, also off by default:
+// the same for an ask the Coordinator relayed whose relay does not trace to
+// the user's words or tap; cause_ref 'own_session_chats_relayed'.)
 // per rolling 24 h; past it the approval is 409 own_session_cap (the ask
 // stays for the user; it does not fall back to the cause check). They do not
 // count toward the daily cap above.
@@ -49,7 +52,7 @@ import { sanitizePeerText } from './peer-text.js'
 import { getCoordinatorConvoId } from './coordinator.js'
 import { panicLock } from './panic.js'
 import {
-  CONSENT_REASON_MAX, CONSENT_DAILY_CAP_DEFAULT, CONSENT_OWN_SESSION_CHAT_CAP_DEFAULT, OWN_SESSION_CHATS_REF, OWN_BOX_SPAWNS_REF, CONSENT_TRANSFER_DAILY_CAP_DEFAULT, CONSENT_DAILY_WINDOW_MS, CONSENT_KINDS, CONSENT_DECISIONS,
+  CONSENT_REASON_MAX, CONSENT_DAILY_CAP_DEFAULT, CONSENT_OWN_SESSION_CHAT_CAP_DEFAULT, OWN_SESSION_CHATS_REF, OWN_SESSION_CHATS_RELAYED_REF, OWN_BOX_SPAWNS_REF, CONSENT_TRANSFER_DAILY_CAP_DEFAULT, CONSENT_DAILY_WINDOW_MS, CONSENT_KINDS, CONSENT_DECISIONS,
   getConsentEnabled, getTransferConsentEnabled, listPendingAsks, parseChatAskId, coordinatorApprovalsSince, deviceState,
   isUserOnlySpawn, isUserOnlyChat, isUserOnlyTransfer, spawnAskInvolvesPrivate, chatAskInvolvesPrivate, transferAskInvolvesPrivate,
 } from './consent.js'
@@ -160,9 +163,18 @@ export async function handleConsentRoute(ctx, req, res, url, who) {
     // trace, its own cap, and the decision row names the setting. Only for an
     // ask the Coordinator had no hand in: one it caused (a room message, a
     // carry-on, a spawn) is still held to the own-ask rule.
-    const ownSession = ctx.ownSessionChats === true && ownSessionChat(db, who, ask) &&
-      !resolveRelayedAsk(db, { who, userId: who.userId, causes: parseCauses(ask.causes), createdAt: ask.createdAt, fromConvoId: ask.askConvoId }).relayed
-    if (ownSession) Object.assign(decidedBy, { causeKind: 'setting', causeRef: OWN_SESSION_CHATS_REF })
+    // With MATRON_COORDINATOR_OWN_SESSION_CHATS_RELAYED=1 as well, an ask the
+    // Coordinator relayed qualifies too, unless its relay traces to the
+    // user's own words or tap: that one is approved on its root, as before,
+    // so the decision row keeps the root.
+    let ownSession = false
+    let relayedRef = false
+    if (ctx.ownSessionChats === true && ownSessionChat(db, who, ask)) {
+      const relay = resolveRelayedAsk(db, { who, userId: who.userId, causes: parseCauses(ask.causes), createdAt: ask.createdAt, fromConvoId: ask.askConvoId })
+      if (!relay.relayed) ownSession = true
+      else if (ctx.ownSessionChatsRelayed === true && !(relay.ok && relay.root.kind !== 'routine')) { ownSession = true; relayedRef = true }
+    }
+    if (ownSession) Object.assign(decidedBy, { causeKind: 'setting', causeRef: relayedRef ? OWN_SESSION_CHATS_RELAYED_REF : OWN_SESSION_CHATS_REF })
     const verdict = ask && !ownSession ? await verifyOwnAsk(ctx, { who, convoId: body.convo_id, reason, ask }) : null
     if (!approvalAllowed(ctx, res, who, ask, verdict, decidedBy, { ownSession })) return true
   }
