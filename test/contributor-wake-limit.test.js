@@ -110,6 +110,8 @@ test('a contributor\'s comments on an item they filed leave its wake budget for 
     assert.equal(r.json.owner_notified, undefined)
   }
   assert.equal(w.calls.length, 0)
+  // No session will start a turn for it, so it is never shown as queued.
+  assert.equal(w.s.db.prepare('SELECT turn_requested_at FROM items WHERE id=?').get(mine.id).turn_requested_at, null)
   const { crossPersonWake } = await import('../src/contribute-http.js')
   let left = 0
   for (let i = 0; i < 10; i++) if (crossPersonWake(w.s.db, mine.id, `probe:${i}`)) left++

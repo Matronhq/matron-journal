@@ -126,12 +126,13 @@ export function toOwner(ctx, { contributor, item, action, comment = null }) {
   try { pushPipeline?.onAppend(owner, toEventShape({ seq: r.seq, convo_id: convoId, ts: r.ts, sender, type: ITEM_EVENT_TYPE, payload }), null) } catch (err) { console.error('contribute: push failed', err) }
   // As the owner's own item-reply path does (items-http.js emitMarker): the
   // item shows its session's turn as queued until it starts.
-  if (WAKES.has(action)) {
+  // An item the contributor filed lives in the People conversation, which
+  // has no agent: no turn is on its way, so the item is not marked queued,
+  // and the write does not spend the item's wake budget, which the owner's
+  // replies to the contributor share.
+  if (WAKES.has(action) && hasAgent(db, owner, convoId)) {
     const from = contributor.grantId ? `grant:${contributor.grantId}` : `user:${contributor.userId}`
-    // An item the contributor filed lives in the People conversation, which
-    // has no agent: nothing is woken, so the write must not spend the item's
-    // wake budget, which the owner's replies to the contributor share.
-    if (hasAgent(db, owner, convoId) && !crossPersonWake(db, item.id, `from:${from}`)) return RATE_LIMITED
+    if (!crossPersonWake(db, item.id, `from:${from}`)) return RATE_LIMITED
     try { requestTurn(db, item.id) } catch (err) { console.error('contribute: turn request stamp failed', err) }
     wakeConvoAgent(ctx, owner, convoId)
   }
