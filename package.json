@@ -22,7 +22,7 @@
     "sharp": "^0.35.5"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.135.0",
+    "@anthropic-ai/sdk": "^1.23.0",
     "argon2": "^0.41.0",
     "better-sqlite3": "^12.11.1",
     "croner": "^10.0.1",
