@@ -687,6 +687,8 @@ export function startServer({
   // model. Undefined (the production default) means "resolve for real",
   // gated by MATRON_SEMANTIC_SEARCH below.
   embedder,
+  // Message search (src/search-reader.js): the test seam.
+  searchReader: injectedSearchReader,
   // Startup backfills and vector indexing (src/background.js): wait this
   // long after listening before starting them, so a restart's reconnect
   // burst is served first, and then rest `backgroundPace`× each batch's
@@ -931,7 +933,7 @@ export function startServer({
   let semanticTimer = null
   let indexingNow = false
   let semanticInFlight = Promise.resolve()
-  const searchReader = createSearchReader({ db, dbPath: resolvedDbPath })
+  const searchReader = injectedSearchReader ?? createSearchReader({ db, dbPath: resolvedDbPath })
   const server = http.createServer(logSlowRequests(makeHttpHandler({
     db, searchReader, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir: resolvedMediaDir, mediaMaxBytes: resolvedMediaMaxBytes,
     mediaUserQuotaBytes: resolvedMediaUserQuotaBytes,

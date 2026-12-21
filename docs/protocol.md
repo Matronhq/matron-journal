@@ -130,6 +130,11 @@ the machine-checkable version of this page.
   still fails to parse, is 400 `{error:'bad_request'}`, never a 500 with
   SQLite internals in it. `limit` defaults to 20, clamped to 50 (400 on
   non-integer/NaN/<1, same convention as `/convo/:id/messages`).
+  Searches wait their turn in a queue: when it is full, or the search
+  could not be run, the answer is 503 `{error:'search_busy'}` or
+  `{error:'search_unavailable'}` with `Retry-After`. An agent that stops
+  being private while its search waits gets 409
+  `{error:'visibility_changed'}` and can ask again.
   `convo_id`, when given, narrows to one conversation; an id belonging to
   another user (or a nonexistent one) yields the same empty result set
   the user-scoping already guarantees for a genuinely-unmatched query —

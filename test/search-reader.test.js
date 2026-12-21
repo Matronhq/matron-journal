@@ -68,7 +68,7 @@ test('a search process killed mid-life is replaced', { skip: process.platform !=
   const pid = Number(fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p)).find((p) => {
     try { return fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes(file) } catch { return false }
   }))
-  const doomed = assert.rejects(reader.messages(1, { query: 'tulips' }), /exited/)
+  const doomed = assert.rejects(reader.messages(1, { query: 'tulips' }), /search_unavailable/)
   process.kill(pid, 'SIGKILL')
   // Either it answered first or it was killed first; both leave a working reader.
   await doomed.catch(() => {})
@@ -81,10 +81,10 @@ test('close fails what is waiting and refuses new searches', async (t) => {
   const { db } = seeded(file)
   t.after(() => db.close())
   const reader = createSearchReader({ db, dbPath: file })
-  const waiting = assert.rejects(reader.messages(1, { query: 'tulips' }), /closed/)
+  const waiting = assert.rejects(reader.messages(1, { query: 'tulips' }), /search_unavailable/)
   await reader.close()
   await waiting
-  await assert.rejects(reader.messages(1, { query: 'tulips' }), /closed/)
+  await assert.rejects(reader.messages(1, { query: 'tulips' }), /search_unavailable/)
 })
 
 test('an in-memory database is searched directly', async (t) => {
@@ -93,4 +93,23 @@ test('an in-memory database is searched directly', async (t) => {
   const reader = createSearchReader({ db, dbPath: ':memory:' })
   assert.equal((await reader.messages(1, { query: 'tulips' })).hits.length, 2)
   await reader.close()
+})
+
+test('a caller that leaves the queue is never searched for, and a full queue refuses at once', async (t) => {
+  const file = tmpDb(t)
+  const { db } = seeded(file)
+  const reader = createSearchReader({ db, dbPath: file, queueMax: 3, queueMaxPerUser: 2 })
+  t.after(async () => { await reader.close(); db.close() })
+  const q = { query: 'tulips' }
+  const leave = new AbortController()
+  // The first runs; the next two wait.
+  const first = reader.messages(1, q)
+  const left = assert.rejects(reader.messages(1, q, { signal: leave.signal }), { name: 'AbortError' })
+  const third = reader.messages(1, q)
+  await assert.rejects(reader.messages(1, q), { statusCode: 503, message: 'search_busy' })
+  const other = reader.messages(2, q)
+  await assert.rejects(reader.messages(3, q), { message: 'search_busy' })
+  leave.abort()
+  await left
+  assert.deepEqual((await Promise.all([first, third, other])).map((r) => r.hits.length), [2, 2, 0])
 })

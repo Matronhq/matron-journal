@@ -12,8 +12,12 @@
 // in the middle of a search.
 //
 // One child, so searches queue behind each other and never use more than one
-// core. It starts with the first search. If it dies, the searches it held
-// fail and the next one starts a new child.
+// core. It starts with the first search. If it dies, the search it was running
+// fails and the next one gets a new child.
+//
+// The queue is kept here, not in the child: a search whose caller has gone is
+// dropped before it runs, and past the caps below a new one is refused at once
+// (`search_busy`) instead of waiting behind work nobody may read.
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { searchMessages, searchChats, searchRecent } from './search.js'
@@ -28,52 +32,78 @@ const childEnv = () => Object.fromEntries(CHILD_ENV.filter((k) => process.env[k]
 // A private in-memory or temporary database can't be opened twice.
 const isShareable = (dbPath) => typeof dbPath === 'string' && dbPath !== '' && !dbPath.startsWith(':memory:')
 
-export function createSearchReader({ db, dbPath }) {
+export const SEARCH_QUEUE_MAX = 100
+export const SEARCH_QUEUE_MAX_PER_USER = 20
+
+const failure = (code) => Object.assign(new Error(code), { statusCode: 503, body: { error: code } })
+
+export function createSearchReader({ db, dbPath, queueMax = SEARCH_QUEUE_MAX, queueMaxPerUser = SEARCH_QUEUE_MAX_PER_USER }) {
   let child = null
   let closed = false
   let nextId = 1
-  const waiting = new Map()
-
-  const failAll = (err) => {
-    for (const { reject } of waiting.values()) reject(err)
-    waiting.clear()
-  }
+  let running = null
+  let queue = []
 
   const start = () => {
     const c = fork(CHILD, [dbPath], { env: childEnv(), execArgv: [] })
-    const gone = (err) => {
+    const gone = (why) => {
       if (child !== c) return
       child = null
-      failAll(err)
+      console.error(`search process ${why}`)
+      settle((call) => call.reject(failure('search_unavailable')))
     }
     c.on('message', ({ id, result, error }) => {
-      const call = waiting.get(id)
-      if (!call) return
-      waiting.delete(id)
-      if (!waiting.size) c.channel?.unref()
-      if (error !== undefined) call.reject(new Error(error))
-      else call.resolve(result)
+      if (running?.id !== id) return
+      if (error !== undefined) console.error(`search failed: ${error}`)
+      settle((call) => (error !== undefined ? call.reject(failure('search_unavailable')) : call.resolve(result)))
     })
-    c.on('error', (err) => { console.error('search process failed', err); gone(err) })
-    c.on('exit', (code, signal) => {
-      if (child === c) console.error(`search process exited (${signal ?? code})`)
-      gone(new Error('search process exited'))
-    })
-    // Only a search in progress keeps this process alive.
-    c.unref()
+    c.on('error', (err) => gone(`failed: ${err.message}`))
+    c.on('exit', (code, signal) => gone(`exited (${signal ?? code})`))
     return c
   }
 
-  const run = (kind) => (userId, opts) => {
-    if (closed) return Promise.reject(new Error('search reader closed'))
-    if (!isShareable(dbPath)) return Promise.resolve(INLINE[kind](db, userId, opts))
+  // Ends the running search, then starts the next.
+  const settle = (how) => {
+    const call = running
+    running = null
+    if (call) how(call)
+    next()
+  }
+
+  // Only a search in progress keeps this process alive. The child itself is
+  // held too, not just its channel, so its exit is always heard.
+  const hold = (on) => {
+    child?.[on ? 'ref' : 'unref']()
+    child?.channel?.[on ? 'ref' : 'unref']()
+  }
+
+  const next = () => {
+    if (running || closed) return
+    running = queue.shift() ?? null
+    if (!running) { hold(false); return }
+    child ??= start()
+    hold(true)
+    const { id, kind, userId, opts } = running
+    // A failed send is followed by the child's `exit`, which fails the call.
+    child.send({ id, kind, userId, opts }, () => {})
+  }
+
+  // `signal` aborts when the caller has gone. A search already running is
+  // left to finish; its answer goes nowhere.
+  const run = (kind) => async (userId, opts, { signal } = {}) => {
+    if (closed) throw failure('search_unavailable')
+    if (!isShareable(dbPath)) return INLINE[kind](db, userId, opts)
+    if (queue.length >= queueMax || queue.filter((c) => c.userId === userId).length >= queueMaxPerUser) throw failure('search_busy')
+    signal?.throwIfAborted()
     return new Promise((resolve, reject) => {
-      child ??= start()
-      const id = nextId++
-      waiting.set(id, { resolve, reject })
-      child.channel?.ref()
-      // A failed send is followed by the child's `exit`, which fails the call.
-      child.send({ id, kind, userId, opts }, () => {})
+      const call = { id: nextId++, kind, userId, opts, resolve, reject }
+      signal?.addEventListener('abort', () => {
+        if (!queue.includes(call)) return
+        queue = queue.filter((c) => c !== call)
+        reject(signal.reason)
+      }, { once: true })
+      queue.push(call)
+      next()
     })
   }
 
@@ -86,7 +116,9 @@ export function createSearchReader({ db, dbPath }) {
       closed = true
       const c = child
       child = null
-      failAll(new Error('search reader closed'))
+      for (const call of [running, ...queue]) call?.reject(failure('search_unavailable'))
+      running = null
+      queue = []
       if (!c || c.exitCode !== null || c.signalCode !== null) return
       c.ref()
       await new Promise((done) => { c.once('exit', done); c.kill('SIGKILL') })
