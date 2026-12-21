@@ -85,8 +85,11 @@ test('a private device taking a conversation over, or a flag flipped and flipped
     give('open')
     during = () => { w.setPrivate('hidden', false); w.setPrivate('hidden', true) }
     assert.equal((await ask(url)).status, 409, `${url} flipped back`)
-    // Writes that change nothing here don't, another account's included.
-    during = () => { for (const on of [1, 0]) w.s.db.prepare('UPDATE devices SET private=? WHERE id=?').run(on, bobs.deviceId); w.setPrivate('hidden', true); give('open'); w.s.db.prepare("UPDATE conversations SET title='x'").run() }
+    // Another account's device counts: it can run a room this account owns.
+    during = () => { for (const on of [1, 0]) w.s.db.prepare('UPDATE devices SET private=? WHERE id=?').run(on, bobs.deviceId) }
+    assert.equal((await ask(url)).status, 409, `${url} another account`)
+    // Writes that change nobody's visibility don't.
+    during = () => { w.setPrivate('hidden', true); give('open'); w.s.db.prepare("UPDATE conversations SET title='x'").run() }
     assert.equal((await ask(url)).status, 200, `${url} unrelated`)
   }
 })

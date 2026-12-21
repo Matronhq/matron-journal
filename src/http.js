@@ -160,11 +160,10 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
   // through them.
   const searchGate = (req, who) => {
     if (who.kind !== 'agent') return () => recheckCaller(req)
-    // Which devices are private (the private_devices view, for this account),
+    // Which devices are private, in any account (visibility-epoch.js says why),
     // and the count of changes, which also sees one that was undone.
-    const ids = db.prepare(`SELECT id FROM devices WHERE user_id=@u AND private=1
-      UNION SELECT id FROM revoked_private_devices WHERE user_id=@u ORDER BY id`).pluck()
-    const now = () => `${visibilityEpoch(db, who.userId)}:${ids.all({ u: who.userId }).join()}`
+    const ids = db.prepare('SELECT DISTINCT id FROM private_devices ORDER BY id').pluck()
+    const now = () => `${visibilityEpoch(db)}:${ids.all().join()}`
     const before = now()
     return () => {
       if (!db.prepare('SELECT 1 FROM devices WHERE id=? AND user_id=?').get(who.deviceId, who.userId)) {
