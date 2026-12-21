@@ -12,7 +12,9 @@ import { imageSizeFromFile } from './image-size.js'
 import { buildMetrics } from './metrics.js'
 import { listAwaiting } from './participants.js'
 import { sanitizePeerText, PEER_NAME_CAP } from './peer-text.js'
-import { searchMessages, searchChats, searchRecent, indexableBody } from './search.js'
+import { indexableBody } from './search.js'
+import { createSearchReader } from './search-reader.js'
+import { visibilityEpoch } from './visibility-epoch.js'
 import { searchAll } from './search-all.js'
 import { canReadConvo, canReadBlob } from './visibility.js'
 import { parseCitation, verifySaid } from './said.js'
@@ -145,7 +147,46 @@ const rejectEarly = (req, res, status, obj) => {
   return json(res, status, obj)
 }
 
-export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir, mediaMaxBytes, mediaUserQuotaBytes = Infinity, transferMaxBytes, transferUserQuotaBytes, transferMaxAwaitingPerSender, transferChunkBytes, hub, pushPipeline, webPushClient, fcmClient, dbPath, pairs, links, preapproveKey, broker, spawnStartTimeoutMs = 30000, spawnWakeWaitMs = 0, waker = null, consentDailyCap = null, consentTransferDailyCap = null, consentRoutineCap = null, ownSessionChats = false, ownSessionChatsRelayed = false, ownBoxSpawns = false, ownSessionChatDailyCap = null, verifier = null, itemTranscription = null, agentCommentLimiter = makeAgentCommentLimiter(), blobTranscripts = null, mediaPreviews = null, github = null, handleWellKnown = () => false, handleFederation = async () => false, federationOutbox = null, federationContacts = null, federationGrants = null, federationContribute = null, federationMedia = null, handleStatic = async () => false, tokenBox = null, sessionControlTimeoutMs = 30000, alertWebhook = null, routineFirer = null, semantic = { store: null, embedder: null }, summariser = null, mailer = null, resetLimiter = null, tts = null, journalHost = null, clientIdleMs, clientIdleClock = Date.now, securityLog = securityLogFor(db), securityFeed = null, panic = null, consentCardHoldMs = 0 }) {
+export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir, mediaMaxBytes, mediaUserQuotaBytes = Infinity, transferMaxBytes, transferUserQuotaBytes, transferMaxAwaitingPerSender, transferChunkBytes, hub, pushPipeline, webPushClient, fcmClient, dbPath, pairs, links, preapproveKey, broker, spawnStartTimeoutMs = 30000, spawnWakeWaitMs = 0, waker = null, consentDailyCap = null, consentTransferDailyCap = null, consentRoutineCap = null, ownSessionChats = false, ownSessionChatsRelayed = false, ownBoxSpawns = false, ownSessionChatDailyCap = null, verifier = null, itemTranscription = null, agentCommentLimiter = makeAgentCommentLimiter(), blobTranscripts = null, mediaPreviews = null, github = null, handleWellKnown = () => false, handleFederation = async () => false, federationOutbox = null, federationContacts = null, federationGrants = null, federationContribute = null, federationMedia = null, handleStatic = async () => false, tokenBox = null, sessionControlTimeoutMs = 30000, alertWebhook = null, routineFirer = null, semantic = { store: null, embedder: null }, summariser = null, mailer = null, resetLimiter = null, tts = null, journalHost = null, clientIdleMs, clientIdleClock = Date.now, securityLog = securityLogFor(db), securityFeed = null, panic = null, consentCardHoldMs = 0 }) {
+  searchReader ??= createSearchReader({ db, dbPath })
+  // A search waits (on another process, src/search-reader.js, or on the
+  // embedder) while this one goes on taking writes, so who may read what is
+  // checked again before its answer is sent. Taken before the search, called
+  // after every wait: the caller must still be signed in, and for an agent no
+  // device may have become private or stopped being it, and no conversation
+  // moved to or from a private one. The results carry more than their own
+  // conversation's visibility (a mission's number, an item's origin), so a
+  // change means asking again, not picking through them.
+  const searchGate = (req, who) => {
+    if (who.kind !== 'agent') return () => recheckCaller(req)
+    // Which devices are private, in any account (visibility-epoch.js says why),
+    // and the count of changes, which also sees one that was undone.
+    const ids = db.prepare('SELECT DISTINCT id FROM private_devices ORDER BY id').pluck()
+    const now = () => `${visibilityEpoch(db)}:${ids.all().join()}`
+    const before = now()
+    return () => {
+      if (!db.prepare('SELECT 1 FROM devices WHERE id=? AND user_id=?').get(who.deviceId, who.userId)) {
+        throw Object.assign(new Error('unauthenticated'), { statusCode: 401, body: { error: 'unauthenticated' } })
+      }
+      if (now() !== before) {
+        throw Object.assign(new Error('visibility_changed'), { statusCode: 409, body: { error: 'visibility_changed' } })
+      }
+    }
+  }
+  // One message search, dropped from the queue if its caller hangs up (or
+  // already has). However it ends, a caller refused by `allowed` hears that.
+  const searchMessagesFor = async (res, who, allowed, kind, opts) => {
+    const gone = new AbortController()
+    const onClose = () => gone.abort()
+    if (res.destroyed) onClose()
+    res.once('close', onClose)
+    try {
+      return await searchReader[kind](who.userId, opts, { signal: gone.signal })
+    } finally {
+      res.off('close', onClose)
+      allowed()
+    }
+  }
   // Two-factor sign-in (src/two-factor-http.js). The server passes its own;
   // the defaults keep a bare handler (tests) working the same way.
   const twoFactorBox = tokenBox || PLAIN_BOX
@@ -880,6 +921,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         return json(res, r.status, r.body)
       }
       if (req.method === 'GET' && url.pathname === '/search') {
+        const allowed = searchGate(req, who)
         // User-scoped full-text search (spec: agent journal search). Open to
         // both device kinds: agents are the design's audience, clients may
         // ride it later; scoping is by the authenticated user either way.
@@ -914,7 +956,7 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
           ? url.searchParams.get('exclude_subagents') === '1'
           : (mode === 'ranked' && who.kind === 'agent' && convoId == null)
         if (mode === 'chats') {
-          const r = searchChats(db, who.userId, { query: q, limit, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
+          const r = await searchMessagesFor(res, who, allowed, 'chats', { query: q, limit, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
           if (r.badQuery) return json(res, 400, { error: 'bad_request' })
           return json(res, 200, { chats: r.chats })
         }
@@ -922,15 +964,16 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
           // A conversation's whole match list is what find-in-chat steps
           // through, so the clamp is wider when scoped to one.
           const recentLimit = convoId != null ? Math.min(rawLimit, 500) : limit
-          const r = searchRecent(db, who.userId, { query: q, limit: recentLimit, convoId, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
+          const r = await searchMessagesFor(res, who, allowed, 'recent', { query: q, limit: recentLimit, convoId, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
           if (r.badQuery) return json(res, 400, { error: 'bad_request' })
           return json(res, 200, { hits: r.hits })
         }
-        const r = searchMessages(db, who.userId, { query: q, limit, convoId, excludePrivateOwned: filtered, excludeSubagents, excludeInbound: who.kind === 'agent' })
+        const r = await searchMessagesFor(res, who, allowed, 'messages', { query: q, limit, convoId, excludePrivateOwned: filtered, excludeSubagents, excludeInbound: who.kind === 'agent' })
         if (r.badQuery) return json(res, 400, { error: 'bad_request' })
         return json(res, 200, { hits: r.hits })
       }
       if (req.method === 'GET' && url.pathname === '/search/all') {
+        const allowed = searchGate(req, who)
         // Unified tracker search (spec 2026-10-12): missions, items, memories,
         // projects — tiered, each result says why it matched. Same q/limit
         // rules and the same ordinary-agent privacy filter as /search.
@@ -963,14 +1006,16 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
           query: q, limit, kinds, excludePrivateOwned: filtered, excludeConsent, reader: readerOf(db, who),
           similar: semanticStatus === 'ready' ? { store: semantic.store, embedder: semantic.embedder } : null,
         })
-        recheckCaller(req)
+        allowed()
         if (r.badQuery) return json(res, 400, { error: 'bad_request' })
         const out = { results: r.results, semantic: semanticStatus }
         if (url.searchParams.get('chats') !== '0') {
           // Same rule as /search: an inbound source's conversation is never an
           // agent's to search (src/inbound.js).
-          const c = searchChats(db, who.userId, { query: q, limit: Math.min(limit, 10), excludeSubagents: true, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
-          if (!c.badQuery) out.chats = c.chats
+          // A chat search that fails leaves `chats` out; the tracker results stand.
+          const c = await searchMessagesFor(res, who, allowed, 'chats', { query: q, limit: Math.min(limit, 10), excludeSubagents: true, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' }).catch(() => null)
+          allowed()
+          if (c && !c.badQuery) out.chats = c.chats
         }
         return json(res, 200, out)
       }
@@ -1617,6 +1662,14 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
       if (e.message === 'outbox_full') {
         res.setHeader('Retry-After', '300')
         return json(res, 503, { error: 'outbox_full' })
+      }
+      // The caller hung up while its search was queued: nobody to answer.
+      if (e.name === 'AbortError' && res.destroyed) return
+      // Search is behind or its process died (src/search-reader.js), or the
+      // caller's own visibility changed while it waited: ask again.
+      if ((e.statusCode === 503 || e.statusCode === 409) && e.body) {
+        if (e.statusCode === 503) res.setHeader('Retry-After', '5')
+        return json(res, e.statusCode, e.body)
       }
       // Never leak e.message to the client (could echo internals like a SQL
       // error) — log it server-side instead.
