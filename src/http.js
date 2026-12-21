@@ -164,7 +164,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
     // and the count of changes, which also sees one that was undone.
     const ids = db.prepare(`SELECT id FROM devices WHERE user_id=@u AND private=1
       UNION SELECT id FROM revoked_private_devices WHERE user_id=@u ORDER BY id`).pluck()
-    const now = () => `${visibilityEpoch(db)}:${ids.all({ u: who.userId }).join()}`
+    const now = () => `${visibilityEpoch(db, who.userId)}:${ids.all({ u: who.userId }).join()}`
     const before = now()
     return () => {
       if (!db.prepare('SELECT 1 FROM devices WHERE id=? AND user_id=?').get(who.deviceId, who.userId)) {
