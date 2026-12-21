@@ -3,9 +3,10 @@
 // a private device. Counted for the whole journal,
 // not per account: a room between two people is owned by one account and run
 // by the other's device. A route that waits compares the count before and after, so
-// it also sees a change that was undone meanwhile. Temporary triggers, so they
-// live on this connection only and count this process's writes; another
-// process's (matron-admin) are not counted here.
+// it also sees a change that was undone meanwhile. The
+// triggers are temporary, so they see this connection's writes only. For
+// another process's (matron-admin) there is SQLite's data_version, which moves
+// whenever any other connection commits.
 const epochs = new WeakMap()
 
 export function visibilityEpoch(db) {
@@ -22,5 +23,5 @@ export function visibilityEpoch(db) {
           AND EXISTS(SELECT 1 FROM main.private_devices d WHERE d.id IN (old.agent_device_id, new.agent_device_id))
         BEGIN SELECT visibility_changed(); END;`)
   }
-  return e.n
+  return `${e.n}.${db.pragma('data_version', { simple: true })}`
 }

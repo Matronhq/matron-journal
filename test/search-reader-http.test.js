@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import Database from 'better-sqlite3'
 import { startTestServer } from './helpers.js'
 import { createUser, createAgent } from '../src/auth.js'
 import { fakeEmbedder } from '../src/embedder.js'
@@ -106,6 +107,31 @@ test('/search/all without chats checks the caller after the embedder too', async
   assert.equal((await ask()).status, 409)
   during = () => w.s.db.prepare('DELETE FROM devices WHERE id=?').run(w.agents.open.deviceId)
   assert.equal((await ask()).status, 401)
+})
+
+test('another process flipping a device private and back is seen', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'search-http-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const dbPath = path.join(dir, 'j.db')
+  let during = () => {}
+  const w = await world(t, { dbPath, searchReader: readerThat(() => during()) })
+  const other = new Database(dbPath)
+  t.after(() => other.close())
+  assert.equal((await w.s.http(ROUTES[0], { token: w.agents.open.token })).status, 200)
+  during = () => { for (const on of [1, 0]) other.prepare('UPDATE devices SET private=? WHERE id=?').run(on, w.agents.hidden.deviceId) }
+  for (const url of ROUTES) assert.equal((await w.s.http(url, { token: w.agents.open.token })).status, 409, url)
+})
+
+test('a caller signed out while its search failed hears 401, not try again', async (t) => {
+  let w = null
+  const out = async () => {
+    w.s.db.prepare('DELETE FROM devices WHERE id=?').run(w.agents.open.deviceId)
+    throw Object.assign(new Error('search_unavailable'), { statusCode: 503, body: { error: 'search_unavailable' } })
+  }
+  for (const url of ROUTES) {
+    w = await world(t, { searchReader: { messages: out, chats: out, recent: out, close: async () => {} } })
+    assert.equal((await w.s.http(url, { token: w.agents.open.token })).status, 401, url)
+  }
 })
 
 test('a failed search is a 503; the tracker results stand without their chats', async (t) => {

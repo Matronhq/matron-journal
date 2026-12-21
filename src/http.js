@@ -154,10 +154,9 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
   // checked again before its answer is sent. Taken before the search, called
   // after every wait: the caller must still be signed in, and for an agent no
   // device may have become private or stopped being it, and no conversation
-  // moved to or from a private one. The
-  // results carry more than their own conversation's visibility (a mission's
-  // number, an item's origin), so a change means asking again, not picking
-  // through them.
+  // moved to or from a private one. The results carry more than their own
+  // conversation's visibility (a mission's number, an item's origin), so a
+  // change means asking again, not picking through them.
   const searchGate = (req, who) => {
     if (who.kind !== 'agent') return () => recheckCaller(req)
     // Which devices are private, in any account (visibility-epoch.js says why),
@@ -174,15 +173,18 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
       }
     }
   }
-  // One message search, dropped from the queue if its caller hangs up.
-  const searchMessagesFor = async (res, who, kind, opts) => {
+  // One message search, dropped from the queue if its caller hangs up (or
+  // already has). However it ends, a caller refused by `allowed` hears that.
+  const searchMessagesFor = async (res, who, allowed, kind, opts) => {
     const gone = new AbortController()
     const onClose = () => gone.abort()
+    if (res.destroyed) onClose()
     res.once('close', onClose)
     try {
       return await searchReader[kind](who.userId, opts, { signal: gone.signal })
     } finally {
       res.off('close', onClose)
+      allowed()
     }
   }
   // Two-factor sign-in (src/two-factor-http.js). The server passes its own;
@@ -954,8 +956,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
           ? url.searchParams.get('exclude_subagents') === '1'
           : (mode === 'ranked' && who.kind === 'agent' && convoId == null)
         if (mode === 'chats') {
-          const r = await searchMessagesFor(res, who, 'chats', { query: q, limit, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
-          allowed()
+          const r = await searchMessagesFor(res, who, allowed, 'chats', { query: q, limit, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
           if (r.badQuery) return json(res, 400, { error: 'bad_request' })
           return json(res, 200, { chats: r.chats })
         }
@@ -963,13 +964,11 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
           // A conversation's whole match list is what find-in-chat steps
           // through, so the clamp is wider when scoped to one.
           const recentLimit = convoId != null ? Math.min(rawLimit, 500) : limit
-          const r = await searchMessagesFor(res, who, 'recent', { query: q, limit: recentLimit, convoId, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
-          allowed()
+          const r = await searchMessagesFor(res, who, allowed, 'recent', { query: q, limit: recentLimit, convoId, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
           if (r.badQuery) return json(res, 400, { error: 'bad_request' })
           return json(res, 200, { hits: r.hits })
         }
-        const r = await searchMessagesFor(res, who, 'messages', { query: q, limit, convoId, excludePrivateOwned: filtered, excludeSubagents, excludeInbound: who.kind === 'agent' })
-        allowed()
+        const r = await searchMessagesFor(res, who, allowed, 'messages', { query: q, limit, convoId, excludePrivateOwned: filtered, excludeSubagents, excludeInbound: who.kind === 'agent' })
         if (r.badQuery) return json(res, 400, { error: 'bad_request' })
         return json(res, 200, { hits: r.hits })
       }
@@ -1014,7 +1013,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
           // Same rule as /search: an inbound source's conversation is never an
           // agent's to search (src/inbound.js).
           // A chat search that fails leaves `chats` out; the tracker results stand.
-          const c = await searchMessagesFor(res, who, 'chats', { query: q, limit: Math.min(limit, 10), excludeSubagents: true, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' }).catch(() => null)
+          const c = await searchMessagesFor(res, who, allowed, 'chats', { query: q, limit: Math.min(limit, 10), excludeSubagents: true, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' }).catch(() => null)
           allowed()
           if (c && !c.badQuery) out.chats = c.chats
         }
