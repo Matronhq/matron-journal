@@ -12,7 +12,8 @@ import { imageSizeFromFile } from './image-size.js'
 import { buildMetrics } from './metrics.js'
 import { listAwaiting } from './participants.js'
 import { sanitizePeerText, PEER_NAME_CAP } from './peer-text.js'
-import { searchMessages, searchChats, searchRecent, indexableBody } from './search.js'
+import { indexableBody } from './search.js'
+import { createSearchReader } from './search-reader.js'
 import { searchAll } from './search-all.js'
 import { canReadConvo, canReadBlob } from './visibility.js'
 import { parseCitation, verifySaid } from './said.js'
@@ -145,7 +146,8 @@ const rejectEarly = (req, res, status, obj) => {
   return json(res, status, obj)
 }
 
-export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir, mediaMaxBytes, mediaUserQuotaBytes = Infinity, transferMaxBytes, transferUserQuotaBytes, transferMaxAwaitingPerSender, transferChunkBytes, hub, pushPipeline, webPushClient, fcmClient, dbPath, pairs, links, preapproveKey, broker, spawnStartTimeoutMs = 30000, spawnWakeWaitMs = 0, waker = null, consentDailyCap = null, consentTransferDailyCap = null, consentRoutineCap = null, ownSessionChats = false, ownSessionChatsRelayed = false, ownBoxSpawns = false, ownSessionChatDailyCap = null, verifier = null, itemTranscription = null, agentCommentLimiter = makeAgentCommentLimiter(), blobTranscripts = null, mediaPreviews = null, github = null, handleWellKnown = () => false, handleFederation = async () => false, federationOutbox = null, federationContacts = null, federationGrants = null, federationContribute = null, federationMedia = null, handleStatic = async () => false, tokenBox = null, sessionControlTimeoutMs = 30000, alertWebhook = null, routineFirer = null, semantic = { store: null, embedder: null }, summariser = null, mailer = null, resetLimiter = null, tts = null, journalHost = null, clientIdleMs, clientIdleClock = Date.now, securityLog = securityLogFor(db), securityFeed = null, panic = null, consentCardHoldMs = 0 }) {
+export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir, mediaMaxBytes, mediaUserQuotaBytes = Infinity, transferMaxBytes, transferUserQuotaBytes, transferMaxAwaitingPerSender, transferChunkBytes, hub, pushPipeline, webPushClient, fcmClient, dbPath, pairs, links, preapproveKey, broker, spawnStartTimeoutMs = 30000, spawnWakeWaitMs = 0, waker = null, consentDailyCap = null, consentTransferDailyCap = null, consentRoutineCap = null, ownSessionChats = false, ownSessionChatsRelayed = false, ownBoxSpawns = false, ownSessionChatDailyCap = null, verifier = null, itemTranscription = null, agentCommentLimiter = makeAgentCommentLimiter(), blobTranscripts = null, mediaPreviews = null, github = null, handleWellKnown = () => false, handleFederation = async () => false, federationOutbox = null, federationContacts = null, federationGrants = null, federationContribute = null, federationMedia = null, handleStatic = async () => false, tokenBox = null, sessionControlTimeoutMs = 30000, alertWebhook = null, routineFirer = null, semantic = { store: null, embedder: null }, summariser = null, mailer = null, resetLimiter = null, tts = null, journalHost = null, clientIdleMs, clientIdleClock = Date.now, securityLog = securityLogFor(db), securityFeed = null, panic = null, consentCardHoldMs = 0 }) {
+  searchReader ??= createSearchReader({ db, dbPath })
   // Two-factor sign-in (src/two-factor-http.js). The server passes its own;
   // the defaults keep a bare handler (tests) working the same way.
   const twoFactorBox = tokenBox || PLAIN_BOX
@@ -914,7 +916,8 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
           ? url.searchParams.get('exclude_subagents') === '1'
           : (mode === 'ranked' && who.kind === 'agent' && convoId == null)
         if (mode === 'chats') {
-          const r = searchChats(db, who.userId, { query: q, limit, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
+          const r = await searchReader.chats(who.userId, { query: q, limit, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
+          recheckCaller(req)
           if (r.badQuery) return json(res, 400, { error: 'bad_request' })
           return json(res, 200, { chats: r.chats })
         }
@@ -922,11 +925,13 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
           // A conversation's whole match list is what find-in-chat steps
           // through, so the clamp is wider when scoped to one.
           const recentLimit = convoId != null ? Math.min(rawLimit, 500) : limit
-          const r = searchRecent(db, who.userId, { query: q, limit: recentLimit, convoId, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
+          const r = await searchReader.recent(who.userId, { query: q, limit: recentLimit, convoId, excludeSubagents, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
+          recheckCaller(req)
           if (r.badQuery) return json(res, 400, { error: 'bad_request' })
           return json(res, 200, { hits: r.hits })
         }
-        const r = searchMessages(db, who.userId, { query: q, limit, convoId, excludePrivateOwned: filtered, excludeSubagents, excludeInbound: who.kind === 'agent' })
+        const r = await searchReader.messages(who.userId, { query: q, limit, convoId, excludePrivateOwned: filtered, excludeSubagents, excludeInbound: who.kind === 'agent' })
+        recheckCaller(req)
         if (r.badQuery) return json(res, 400, { error: 'bad_request' })
         return json(res, 200, { hits: r.hits })
       }
@@ -969,7 +974,8 @@ export function makeHttpHandler({ db, rateLimiter, loginGuard, twoFactorLimiter,
         if (url.searchParams.get('chats') !== '0') {
           // Same rule as /search: an inbound source's conversation is never an
           // agent's to search (src/inbound.js).
-          const c = searchChats(db, who.userId, { query: q, limit: Math.min(limit, 10), excludeSubagents: true, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
+          const c = await searchReader.chats(who.userId, { query: q, limit: Math.min(limit, 10), excludeSubagents: true, excludePrivateOwned: filtered, excludeInbound: who.kind === 'agent' })
+          recheckCaller(req)
           if (!c.badQuery) out.chats = c.chats
         }
         return json(res, 200, out)

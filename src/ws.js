@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
+import { timed } from './stall-log.js'
 import { authToken, touchDevice, authorizeAgentWrite } from './auth.js'
 import { getBoxDefaults, boxDefaultsByDevice, effectiveBoxDefaults, normaliseAgent } from './box-defaults.js'
 import { coordinatorBoxSaidHello, deliverReleased } from './integration-owner.js'
@@ -423,7 +424,7 @@ export function attachWs({
   // frame + 4001 close as the per-frame path. Enforcement is therefore
   // next-frame or ≤ one sweep interval (60s default), whichever comes
   // first. unref'd — never keeps the process alive on its own.
-  const sweep = setInterval(() => {
+  const sweep = setInterval(() => timed('connection sweep', () => {
     // Panic locks cleared on the host (matron-admin panic clear, a separate
     // process): the clear frame to each of the account's bridge sockets that
     // was told it was locked, once, within one sweep interval
@@ -587,7 +588,7 @@ export function attachWs({
     } catch (err) {
       console.error('sweep failed', err)
     }
-  }, revocationSweepMs)
+  }), revocationSweepMs)
   sweep.unref()
   wss.on('close', () => { clearInterval(interval); clearInterval(sweep) })
 
@@ -603,13 +604,19 @@ export function attachWs({
     ws.on('error', () => { ws.terminate() })
     let conn = null
 
-    ws.on('message', async (data) => {
+    // Named in the stall log by its op, never its content. The op is what the
+    // peer sent, so anything that doesn't look like one is not logged.
+    let lastOp = null
+    const opLabel = () => `ws ${typeof lastOp === 'string' && /^[a-z_]{1,40}$/.test(lastOp) ? lastOp : 'frame'}`
+    ws.on('message', (data) => { lastOp = null; void timed(opLabel, () => onMessage(data)) })
+    const onMessage = async (data) => {
       // Closing (a restart close frame is out, waiting for the client's): no
       // new work, the database is about to close.
       if (ws.readyState !== 1) return
       ws._lastInbound = Date.now()
       let msg = null
       try { msg = JSON.parse(data) } catch { /* handled below */ }
+      lastOp = msg?.op
       if (!msg || typeof msg !== 'object') {
         // Malformed or non-object frame (e.g. literal `null`, a bare number, or invalid
         // JSON). Pre-auth this is fatal — close the unauthenticated socket rather than
@@ -1013,7 +1020,7 @@ export function attachWs({
           ws.send(JSON.stringify({ kind: 'control', op: 'error', code: 'internal', ref: msg && msg.op, ...roomIdEcho(msg), ...requestIdEcho(msg) }))
         }
       }
-    })
+    }
 
     ws.on('close', () => {
       if (!conn) return

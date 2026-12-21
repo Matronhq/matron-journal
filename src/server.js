@@ -26,6 +26,7 @@ import { resolveMediaDir } from './media.js'
 import { makeMediaPreviews, sweepPreviewsPass } from './media-preview.js'
 import { offloadPass, expireLogsPass, expireIntegrationWritesPass, reapMediaPass, reapOrphanBlobsPass, runExpireVoiceNotes, runExpireDeviceContent, runExpireTransfers, drainSync, drainAsync } from './retention.js'
 import { startStallLog, timed, logSlowRequests } from './stall-log.js'
+import { createSearchReader } from './search-reader.js'
 import { backfillSearchIndex, backfillIsDiff } from './search.js'
 import { loadEmbedder } from './embedder.js'
 import { ensureVectorSchema, runVectorIndexer, createVectorStore } from './vector-index.js'
@@ -930,8 +931,9 @@ export function startServer({
   let semanticTimer = null
   let indexingNow = false
   let semanticInFlight = Promise.resolve()
+  const searchReader = createSearchReader({ db, dbPath: resolvedDbPath })
   const server = http.createServer(logSlowRequests(makeHttpHandler({
-    db, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir: resolvedMediaDir, mediaMaxBytes: resolvedMediaMaxBytes,
+    db, searchReader, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir: resolvedMediaDir, mediaMaxBytes: resolvedMediaMaxBytes,
     mediaUserQuotaBytes: resolvedMediaUserQuotaBytes,
     // transferChunkBytes: tests only (small chunks); production uses TRANSFER_CHUNK_BYTES.
     transferMaxBytes: resolvedTransferMaxBytes, transferUserQuotaBytes: resolvedTransferUserQuotaBytes, transferMaxAwaitingPerSender: resolvedTransferMaxAwaiting, transferChunkBytes,
@@ -993,12 +995,12 @@ export function startServer({
       // What the outbox sent or cancelled goes a week after it ended, with
       // federation on or off (its bodies hold snapshot pages and invite
       // tokens).
-      receiptPruneInterval = setInterval(() => {
+      receiptPruneInterval = setInterval(() => timed('hourly prune', () => {
         try { pruneOutbox(db) } catch (err) { console.error('federation: outbox prune failed', err) }
         if (!federation.enabled) return
         try { pruneReceipts(db) } catch (err) { console.error('federation: receipt prune failed', err) }
         try { purgeReplicaMedia(db) } catch (err) { console.error('federation: media purge failed', err) }
-      }, 3600_000)
+      }), 3600_000)
       receiptPruneInterval.unref()
       if (federation.enabled) federationOutbox.start()
       githubRefreshInterval = scheduleGithubRefresh(db, resolvedGithub, { intervalMs: githubRefreshIntervalMs, box: tokenBox })
@@ -1178,7 +1180,7 @@ export function startServer({
             hardCut.unref()
             // Previews are waited for here, once no request is left to start one
             // (an upload still arriving when shutdown began schedules its own).
-            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone, mediaPreviews.idle()]).then(() => { db.close(); r() }) })
+            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone, mediaPreviews.idle(), searchReader.close()]).then(() => { db.close(); r() }) })
           }
           const open = closeCode === undefined ? [] : [...wss.clients].filter((c) => c.readyState === 1)
           if (!open.length) { finish(); return }
