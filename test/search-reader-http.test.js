@@ -70,6 +70,25 @@ test('a device that becomes private, or stops being it, while a search is out me
   }
 })
 
+test('a private device taking a conversation over, or a flag flipped and flipped back, means asking again too', async (t) => {
+  let w = null
+  let during = null
+  w = await world(t, { searchReader: readerThat(() => during()) })
+  w.setPrivate('hidden', true)
+  const give = (n) => w.s.db.prepare("UPDATE conversations SET agent_device_id=? WHERE id='open'").run(w.agents[n].deviceId)
+  const ask = (url) => w.s.http(url, { token: w.agents.open.token })
+  for (const url of ROUTES) {
+    during = () => give('hidden')
+    assert.equal((await ask(url)).status, 409, `${url} takeover`)
+    give('open')
+    during = () => { w.setPrivate('hidden', false); w.setPrivate('hidden', true) }
+    assert.equal((await ask(url)).status, 409, `${url} flipped back`)
+    // Writes that change nobody's visibility don't.
+    during = () => { w.setPrivate('hidden', true); give('open'); w.s.db.prepare("UPDATE conversations SET title='x'").run() }
+    assert.equal((await ask(url)).status, 200, `${url} unrelated`)
+  }
+})
+
 test('/search/all without chats checks the caller after the embedder too', async (t) => {
   let w = null
   let during = () => {}

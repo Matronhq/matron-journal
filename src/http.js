@@ -14,6 +14,7 @@ import { listAwaiting } from './participants.js'
 import { sanitizePeerText, PEER_NAME_CAP } from './peer-text.js'
 import { indexableBody } from './search.js'
 import { createSearchReader } from './search-reader.js'
+import { visibilityEpoch } from './visibility-epoch.js'
 import { searchAll } from './search-all.js'
 import { canReadConvo, canReadBlob } from './visibility.js'
 import { parseCitation, verifySaid } from './said.js'
@@ -152,16 +153,18 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
   // embedder) while this one goes on taking writes, so who may read what is
   // checked again before its answer is sent. Taken before the search, called
   // after every wait: the caller must still be signed in, and for an agent no
-  // device of the account may have become private or stopped being it. The
+  // device may have become private or stopped being it, and no conversation
+  // moved to or from a private one. The
   // results carry more than their own conversation's visibility (a mission's
   // number, an item's origin), so a change means asking again, not picking
   // through them.
   const searchGate = (req, who) => {
     if (who.kind !== 'agent') return () => recheckCaller(req)
-    // The private_devices view (db.js), for this account only.
+    // Which devices are private (the private_devices view, for this account),
+    // and the count of changes, which also sees one that was undone.
     const ids = db.prepare(`SELECT id FROM devices WHERE user_id=@u AND private=1
       UNION SELECT id FROM revoked_private_devices WHERE user_id=@u ORDER BY id`).pluck()
-    const now = () => ids.all({ u: who.userId }).join()
+    const now = () => `${visibilityEpoch(db)}:${ids.all({ u: who.userId }).join()}`
     const before = now()
     return () => {
       if (!db.prepare('SELECT 1 FROM devices WHERE id=? AND user_id=?').get(who.deviceId, who.userId)) {

@@ -133,8 +133,9 @@ the machine-checkable version of this page.
   Searches wait their turn in a queue: when it is full, or the search
   could not be run, the answer is 503 `{error:'search_busy'}` or
   `{error:'search_unavailable'}` with `Retry-After`. An agent gets 409
-  `{error:'visibility_changed'}` when a device of the account became
-  private, or stopped being it, while the search ran, and can ask again.
+  `{error:'visibility_changed'}` when a device became private or stopped being
+  it, or a conversation moved to or from a private device, while the search
+  ran, and can ask again.
   `convo_id`, when given, narrows to one conversation; an id belonging to
   another user (or a nonexistent one) yields the same empty result set
   the user-scoping already guarantees for a genuinely-unmatched query —
