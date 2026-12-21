@@ -83,6 +83,7 @@ test('create: 201 with chunk_bytes and chunks = ceil(size / chunk_bytes); row st
   // The approval item's id: the card exists once the create has answered.
   assert.match(r.json.item_id, /^it_/)
   assert.equal(r.json.item_id, row.item_id)
+  assert.equal(r.json.card, 'filed')
   assert.equal(row.phase, 'open')
   assert.equal(row.consent, 'awaiting_user')
   assert.equal(row.upload, 'uploading')
@@ -96,6 +97,7 @@ test('create: item_id is null when the approval card could not be filed, and the
   const r = await create(s, a.token)
   assert.equal(r.status, 201)
   assert.equal(r.json.item_id, null)
+  assert.equal(r.json.card, 'failed')
   assert.equal(getTransfer(s.db, r.json.transfer_id).phase, 'open')
 })
 
