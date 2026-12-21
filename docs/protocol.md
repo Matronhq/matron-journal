@@ -132,9 +132,9 @@ the machine-checkable version of this page.
   non-integer/NaN/<1, same convention as `/convo/:id/messages`).
   Searches wait their turn in a queue: when it is full, or the search
   could not be run, the answer is 503 `{error:'search_busy'}` or
-  `{error:'search_unavailable'}` with `Retry-After`. An agent that stops
-  being private while its search waits gets 409
-  `{error:'visibility_changed'}` and can ask again.
+  `{error:'search_unavailable'}` with `Retry-After`. An agent gets 409
+  `{error:'visibility_changed'}` when a device of the account became
+  private, or stopped being it, while the search ran, and can ask again.
   `convo_id`, when given, narrows to one conversation; an id belonging to
   another user (or a nonexistent one) yields the same empty result set
   the user-scoping already guarantees for a genuinely-unmatched query —
@@ -298,6 +298,8 @@ the machine-checkable version of this page.
   model files so the model loads from disk only, never over the network;
   left unset, the model is downloaded once on first boot and cached in
   `<db dir>/models` (the directory holding `MATRON_DB`).
+
+  The same 409 `{error:'visibility_changed'}` as `GET /search`.
 
   Same privacy statement as `GET /search`: scoped to the caller's own
   user, open to both device kinds; an ordinary (non-private) agent caller

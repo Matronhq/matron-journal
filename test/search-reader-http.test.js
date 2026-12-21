@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { startTestServer } from './helpers.js'
 import { createUser, createAgent } from '../src/auth.js'
+import { fakeEmbedder } from '../src/embedder.js'
 import { append, upsertConversation } from '../src/journal.js'
 
 async function world(t, opts = {}) {
@@ -54,23 +55,33 @@ test('an agent revoked while its search was out gets 401, not the results', asyn
   }
 })
 
-test('an agent no longer private when its search comes back gets 409, not private results', async (t) => {
+test('a device that becomes private, or stops being it, while a search is out means asking again', async (t) => {
   let w = null
-  w = await world(t, { searchReader: readerThat(() => w.setPrivate('hidden', false)) })
+  let to = null
+  w = await world(t, { searchReader: readerThat(() => w.setPrivate('hidden', to)) })
   for (const url of ROUTES) {
-    w.setPrivate('hidden', true)
-    const r = await w.s.http(url, { token: w.agents.hidden.token })
-    assert.deepEqual([r.status, r.json], [409, { error: 'visibility_changed' }], url)
+    // Either way round, for the device itself and for an ordinary agent.
+    for (const [n, on] of [['hidden', false], ['hidden', true], ['open', true], ['open', false]]) {
+      w.setPrivate('hidden', !on)
+      to = on
+      const r = await w.s.http(url, { token: w.agents[n].token })
+      assert.deepEqual([r.status, r.json], [409, { error: 'visibility_changed' }], `${url} ${n} ${on}`)
+    }
   }
 })
 
-test('a conversation whose device became private meanwhile is left out for an ordinary agent', async (t) => {
+test('/search/all without chats checks the caller after the embedder too', async (t) => {
   let w = null
-  w = await world(t, { searchReader: readerThat(() => w.setPrivate('hidden', true)) })
-  for (const url of ROUTES) {
-    w.setPrivate('hidden', false)
-    assert.deepEqual(convos(await w.s.http(url, { token: w.agents.open.token })), ['open'], url)
-  }
+  let during = () => {}
+  const base = fakeEmbedder()
+  w = await world(t, { embedder: { ...base, embedQuery: async (q) => { during(); return base.embedQuery(q) } } })
+  const ask = () => w.s.http('/search/all?q=find+the+tulips&chats=0', { token: w.agents.open.token })
+  for (let i = 0; i < 100 && (await ask()).json.semantic !== 'ready'; i++) await new Promise((r) => setTimeout(r, 20))
+  assert.equal((await ask()).json.semantic, 'ready')
+  during = () => w.setPrivate('hidden', true)
+  assert.equal((await ask()).status, 409)
+  during = () => w.s.db.prepare('DELETE FROM devices WHERE id=?').run(w.agents.open.deviceId)
+  assert.equal((await ask()).status, 401)
 })
 
 test('a failed search is a 503; the tracker results stand without their chats', async (t) => {
