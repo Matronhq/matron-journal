@@ -604,8 +604,10 @@ export function attachWs({
     // tearing the socket down by the time this fires).
     ws.on('error', () => { ws.terminate() })
     let conn = null
-    // The device this socket's hello announced approval kinds for.
-    let announcedKindsFor = null
+    // Every device a hello on this socket announced approval kinds for:
+    // more than one only if two hellos raced before the first finished.
+    // All are forgotten when the socket closes.
+    const announcedKindsFor = new Set()
 
     // Named in the stall log by its op, never its content. The op is what the
     // peer sent, so anything that doesn't look like one is not logged.
@@ -707,7 +709,7 @@ export function attachWs({
           // remembered from an earlier connection. Absent or unusable: none.
           if (who.kind === 'agent') {
             announceApprovalKinds(db, who.deviceId, ws, parseApprovalKinds(msg.approval_kinds))
-            announcedKindsFor = who.deviceId
+            announcedKindsFor.add(who.deviceId)
           }
           // Optional client sync scope (src/sync-scope.js). Same reject shape
           // as a bad cursor. Agents' delivery is already scoped by
@@ -1034,7 +1036,7 @@ export function attachWs({
     }
 
     ws.on('close', () => {
-      if (announcedKindsFor != null) forgetApprovalKinds(db, announcedKindsFor, ws)
+      for (const deviceId of announcedKindsFor) forgetApprovalKinds(db, deviceId, ws)
       if (!conn) return
       // Mark first, then unregister: if this fires mid-replay (before
       // registration), unregister is a no-op and the flag is what stops the
