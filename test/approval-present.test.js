@@ -265,23 +265,22 @@ test('GET /approval-keys: a box gets enclave keys with the fields it always had;
   assert.deepEqual((await w.s.http('/approval-keys', { token: w.box.token })).json, forBox)
 
   const forApp = (await w.s.http('/approval-keys', { token: w.phone.token })).json
-  assert.deepEqual(forApp.kinds, ['enclave'], 'no passkey can be enrolled yet')
+  assert.deepEqual(forApp.kinds, ['enclave'], 'no web origin is configured')
   assert.deepEqual(forApp.keys.map((k) => [k.key_id, k.kind]), [[w.key.keyId, 'enclave'], [w.browser.key.keyId, 'passkey']])
   const pk = forApp.keys[1]
-  assert.deepEqual([pk.rp_id, pk.origin, pk.synced, pk.suspended_at], ['chat.example', 'https://chat.example', false, null])
+  assert.deepEqual([pk.rp_id, pk.origin, pk.synced, pk.backed_up, pk.suspended_at], ['chat.example', 'https://chat.example', false, false, null])
   assert.equal('rp_id' in forApp.keys[0], false)
 })
 
-test('a passkey never turns the account\'s guards on, and signs nothing yet', async (t) => {
+test('a passkey never turns the account\'s guards on, and its plain signature is no approval', async (t) => {
   const w = await world(t)
   const { s, alice } = w
   asPasskey(s, w.browser.key.keyId)
+  // Its own signature over the statement's bytes is not a passkey approval at all.
   const approval = await signAccount(s, { token: w.browser.token, key: w.browser.key, subject: { op: 'test' } })
   const who = { userId: alice.id, deviceId: w.browser.deviceId, kind: 'client' }
   const r = requireApproval({ db: s.db, journalHost: 'journal.example' }, who, { approval }, { type: 'account', subject: { op: 'test' } })
-  assert.deepEqual(r, { ok: false, status: 403, body: { error: 'key_kind_not_allowed' } })
-  await wait(20)
-  assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM approval_failures').get().n, 0, 'a policy refusal is not recorded')
+  assert.deepEqual(r, { ok: false, status: 400, body: { error: 'approval_invalid', reason: 'bad_statement' } })
   // With the enclave key gone, the passkey alone does not count as a key.
   s.db.prepare('UPDATE approval_keys SET revoked_at=1 WHERE key_id=?').run(w.key.keyId)
   assert.equal(hasActiveKey(s.db, alice.id), false)

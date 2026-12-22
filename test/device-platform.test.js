@@ -88,7 +88,7 @@ test('a browser session cannot ask for an enclave key; the request names the ask
   assert.equal(asked.status, 200)
   const listed = (await s.http('/approval-keys', { token: w.token })).json.requests
   assert.equal(listed.length, 1)
-  assert.deepEqual(listed[0].device, { name: 'laptop', platform: 'macos', signed_in_at: s.db.prepare('SELECT created_at FROM devices WHERE id=?').get(laptop.deviceId).created_at })
+  assert.deepEqual(listed[0].device, { id: laptop.deviceId, name: 'laptop', platform: 'macos', signed_in_at: s.db.prepare('SELECT created_at FROM devices WHERE id=?').get(laptop.deviceId).created_at })
   // A device that did not say (an app that predates the field) may still ask.
   const old = signIn(s, alice.id, 'old app')
   const other = generateApprovalKey()

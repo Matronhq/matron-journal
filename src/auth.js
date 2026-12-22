@@ -222,8 +222,31 @@ export function revokedIntegrationFor(db, token) {
 // approvals delete device rows too, but there the key stays enrolled,
 // detached (db.js devices_approval_detach), for the app to re-attach after
 // signing in (signOutOwnedDevice).
-const revokeDeviceKeys = (db, deviceId) =>
-  db.prepare('UPDATE approval_keys SET revoked_at=? WHERE device_id=? AND revoked_at IS NULL').run(Date.now(), deviceId)
+//
+// Passkeys exist because an enclave key vouched for them: when the keys
+// revoked here leave the account with no live enclave key, its live
+// passkeys are revoked too, on whatever device they are (the same rule as
+// src/approval-passkeys.js revokeOrphanedPasskeys, kept here because this
+// module cannot import that one).
+const revokeDeviceKeys = (db, deviceId) => {
+  const now = Date.now()
+  const owner = db.prepare('SELECT user_id FROM devices WHERE id=?').get(deviceId)?.user_id
+  const had = db.prepare("SELECT 1 FROM approval_keys WHERE device_id=? AND revoked_at IS NULL AND kind='enclave'").get(deviceId)
+  db.prepare('UPDATE approval_keys SET revoked_at=? WHERE device_id=? AND revoked_at IS NULL').run(now, deviceId)
+  if (had && owner != null && !db.prepare("SELECT 1 FROM approval_keys WHERE user_id=? AND revoked_at IS NULL AND kind='enclave'").get(owner)) {
+    db.prepare("UPDATE approval_keys SET revoked_at=?, device_id=NULL WHERE user_id=? AND revoked_at IS NULL AND kind='passkey'").run(now, owner)
+  }
+}
+
+// The live keys a revoke of the device would revoke, for the notices: the
+// ones attached to it and, when those include the account's last live
+// enclave key, every live passkey of the account. Read before the revoke.
+export function keysRevokedWithDevice(db, userId, deviceId) {
+  const own = db.prepare('SELECT * FROM approval_keys WHERE user_id=? AND device_id=? AND revoked_at IS NULL ORDER BY id').all(userId, deviceId)
+  if (!own.some((k) => k.kind === 'enclave')) return own
+  if (db.prepare("SELECT 1 FROM approval_keys WHERE user_id=? AND revoked_at IS NULL AND kind='enclave' AND (device_id IS NULL OR device_id<>?)").get(userId, deviceId)) return own
+  return [...own, ...db.prepare("SELECT * FROM approval_keys WHERE user_id=? AND revoked_at IS NULL AND kind='passkey' AND (device_id IS NULL OR device_id<>?) ORDER BY id").all(userId, deviceId)]
+}
 
 // Every path that deletes a device row by id (revoke, sign-out) first hands
 // the device's open items to the box that runs their conversation now

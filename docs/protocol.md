@@ -5413,18 +5413,32 @@ are unaffected, and the host's commands always work.
 Every key has a `kind`. An **`enclave`** key is the kind described so far:
 held in an app's secure hardware, the root of trust for the account. A
 **`passkey`** is a browser's WebAuthn credential (ES256), a lower kind that
-can exist only because an enclave key approved it. This version of the
-journal enrols no passkey (`kinds`, below, says so); it carries the rules
-that must hold before one can exist.
+can exist only because an enclave key approved it. Its job is small:
+signing the step-up taps the journal itself checks, from the browser. It
+cannot approve a key, a consent ask or an account change, and no box
+verifies one. A passkey tap also proves less than an app's: the browser
+confirms that a person was present and verified, not what they were shown.
+
+Passkeys are off until the operator names the web origins they may be made
+for: `MATRON_WEB_ORIGINS`, exact origins (`https://chat.example`, or
+`http://localhost:5173` for development) separated by commas or spaces. An
+entry that is not exactly an origin is ignored with a warning. With none,
+no passkey can be enrolled and `kinds` lists only `enclave`.
 
 - **Only an enclave key turns the guards on.** "The account has a key"
   means a live enclave key, everywhere in this section. A passkey never
   counts, so an account cannot end up guarded by passkeys alone.
-- **A passkey signs nothing yet.** A statement that names a passkey as its
-  `key_id` is refused `403 {error:'key_kind_not_allowed'}`, after the
-  `revoked_key` check and before `wrong_device`. It is a policy refusal:
-  not recorded, never counted towards a sign-out, and the nonce is not
-  spent.
+- **What a passkey may sign** is a short list; everything else is refused
+  `403 {error:'key_kind_not_allowed'}`, a policy refusal that is not
+  recorded, never counted towards a sign-out, and leaves the nonce unspent:
+
+  | Statement | A passkey may sign it |
+  |---|---|
+  | `item_tap` on a step-up item or follow-up question | yes, unless the item's box is protected or reports locked mode (`detail: 'box_lacks_passkey_support'`: that box's own gate would have to verify it), or the subject's `op` is `view_secret` (only the box verifies that tap) |
+  | `account`, `{op:'attach_key', key_id:<itself>}` | yes, as proof it is present (*Passkeys: attach*) |
+  | `account`, `{op:'revoke_key', key_id}` | only when `key_id` is a passkey, itself included |
+  | every other `account` statement (`enrol_key`, `confirm_key`, device links, password, two-factor, the protected flag, …) | no |
+  | `consent` | no |
 - **`approval_key_id` is only ever an enclave key's** (*Locked boxes*).
 - **`GET /approval-keys` depends on who asks.** A client gets every key;
   each has `kind`, and a passkey also has `rp_id` and `origin` (the
@@ -5432,11 +5446,18 @@ that must hold before one can exist.
   or has been, backed up to a cloud account) and `suspended_at` (ms, or
   `null`). Each request has `device: {name, platform, signed_in_at}`, the
   asking device as the journal knows it, so the person approving can tell
-  their own new sign-in from one they do not recognise. The answer has
-  `kinds`, the kinds this journal can enrol (`["enclave"]`): an app offers
-  to make a passkey only when `"passkey"` is listed. Anyone else (an agent,
-  an integration, any kind of device added later) gets enclave keys only,
-  with exactly the eight fields above, requests without `device`, and no
+  their own new sign-in from one they do not recognise. `synced` says the
+  credential can be backed up to a cloud account, `backed_up` that the
+  journal has seen it say it is. The account's last live enclave key has
+  `revokes_passkeys`, the `key_id`s of the passkeys that would be removed
+  with it. Each request has `kind`, `device: {id, name, platform,
+  signed_in_at}` and `subject`, the exact subject to sign to approve it; a
+  passkey request also has `rp_id`, `origin` and `synced`. The answer has
+  `attach_requests` (*Passkeys: attach*) and `kinds`, the kinds this
+  journal can enrol: an app offers to make a passkey only when `"passkey"`
+  is listed. Anyone else (an agent, an integration, any kind of device
+  added later) gets enclave keys and enclave requests only, with exactly
+  the fields they had before kinds, and neither `attach_requests` nor
   `kinds`. A box that builds a verifier from this list is therefore never
   handed a key whose signatures it cannot check; a box learns passkeys only
   from keys pinned on the box itself.
@@ -5464,6 +5485,110 @@ while a box could check it reads as unsigned once that box reconnects
 without the field. The owner's clients always get the approval as stored,
 and an enclave key's approval is never withheld from anyone who could read
 it before.
+
+**Passkeys: enrolment.** The browser makes an ES256 credential
+(`pubKeyCredParams: [{alg: -7}]`, user verification required, attestation
+`none`) whose relying-party id is the exact host of the page, converts its
+public key to the usual 65-byte point, and posts
+`POST /approval-keys/requests {public_key, name, kind:'passkey',
+credential_id, rp_id, origin, synced}`: `credential_id` unpadded base64url
+(at most 1023 bytes), `origin` the page's origin, `synced` the
+credential's backup-eligible flag when it was made. In order:
+`409 approval_keys_disabled`; `400 bad_public_key`; `400 bad_request` (the
+name, a `kind` that is neither); `409 {error:'passkeys_disabled'}` when no
+web origin is configured; `400 bad_request` (a field missing or malformed;
+`detail: 'rp_id'` when `rp_id` is not exactly the origin's host, so a
+parent domain is refused); `403 {error:'origin_not_allowed'}` for an
+origin that is not configured; `409 {error:'native_key_required'}` when
+the account has no live enclave key; `409 key_exists` for a key or a
+credential id ever enrolled on any account. The request is then listed for
+the account's apps like any other. An enclave key approves it on
+`POST /approval-keys/requests/:id/approve` by signing the request's
+`subject`:
+
+```json
+{"op":"enrol_key","key_id":"<64 hex>","kind":"passkey","rp_id":"chat.example",
+ "origin":"https://chat.example","credential_id_sha256":"<64 hex>","name":"Work laptop"}
+```
+
+An app that predates passkeys signs `{op, key_id}` and is answered
+`mismatch`, which is not counted: it must be updated to approve one. The
+passkey is enrolled attached to the device that asked, `enrolled_via:
+'device'`. `POST /approval-keys` (password and code) never makes a passkey.
+
+**Passkeys: the approval.** A passkey's `approval` has a third member:
+`{"statement", "signature", "webauthn": {"authenticator_data",
+"client_data_json"}}`, both unpadded base64url. Which shape is right goes
+by the kind of the key the statement names: an enclave key's approval with
+a `webauthn` member, a passkey's without a well-formed one, and any other
+member on either, are `bad_statement`. A tap's stored `approval` keeps all
+three. The checks of *Checking an approval* run in their order, with these
+differences for a passkey:
+
+- after `revoked_key`: a suspended passkey is `403 {error:'key_suspended'}`,
+  not recorded or counted;
+- in place of the signature check: the assertion (below). A failure is
+  `approval_invalid` with `reason: 'webauthn'` and a `detail` (`rp_id`,
+  `flags`, `backup_eligible`, `client_data`, `type`, `origin`,
+  `cross_origin`, `challenge`), or `reason: 'signature'`. Both count
+  towards a sign-out, like a bad signature;
+- then the policy table above (`key_kind_not_allowed`);
+- then the signature counter: stored 0 and asserted 0 passes and stores
+  nothing; a higher counter is stored once the nonce is spent; a stored
+  non-zero counter that is not exceeded suspends the passkey
+  (*Passkeys: suspension*) and the request is `403 key_suspended`;
+- last, as always, the nonce.
+
+An assertion whose backup-state flag is set, on a passkey not yet known to
+be backed up, passes; the key is recorded as `backed_up` and the notice
+`Passkey now backed up: <name> <first 8 of key_id>` is filed, once.
+
+**Passkeys: suspension.** A passkey whose counter did not go up may have
+been copied. It is suspended at once (the suspension is kept even though
+the request it came with is refused and rolled back): `suspended_at` is
+set, the asserted counter is kept aside, the notice `Passkey suspended:
+<name> <first 8 of key_id>` is filed and pushed, and every statement it
+signs is `key_suspended` from then on. Only an enclave key ends it:
+`POST /approval-keys/:key_id/confirm {approval}`, an `account` statement
+`{op:'confirm_key', key_id}`, clears the suspension and takes the asserted
+counter as the stored one (`404` for a key that is not a live passkey of
+the account, `409 conflict` when it is not suspended, `403
+approval_required` with no approval: the password and a code do not lift
+it); or the passkey is revoked.
+
+**Passkeys: attach.** A passkey's signature proves the authenticator is
+present and nothing about what the person saw, so it does not move a
+passkey by itself. After a new sign-in the browser posts the passkey's own
+`attach_key` statement to `POST /approval-keys/attach` as an enclave key
+would. When the passkey is already on the calling device the answer is
+`200 {key}`. Otherwise the journal answers `202 {key, attach_request:
+{id}}` (`ar_` and 24 hex digits), files the notice `Approve passkey on
+<device>: <name> <first 8 of key_id>`, and lists the request for the
+account's apps in `attach_requests`: `{id, key_id, name, origin,
+created_at, device: {id, name, platform, signed_in_at}, subject}`, live
+for ten minutes, one per passkey and device. An enclave key approves it on
+`POST /approval-keys/attach-requests/:id/approve {approval}` by signing
+that `subject`, `{op:'attach_key', key_id, device:"<device id>"}`; the
+passkey then moves to that device (`404` once the request, the passkey or
+the device is gone). Until then the passkey signs nothing from the new
+sign-in (`wrong_device`, which counts: a web client attaches before it
+signs anything else). There is no exception for a browser that held the
+passkey before.
+
+**Passkeys: revoking.** Either path of `POST /approval-keys/:key_id/revoke`
+removes a passkey. Signed, an enclave key removes any key; a passkey
+removes itself and other passkeys, never an enclave key. Passkeys exist
+because an enclave key vouched for them: when a revoke (signed, by
+password, with the device the key was on, or from the host) removes the
+account's last live enclave key, every live passkey is revoked in the same
+write. The answer then has `revoked_passkeys` (their `key_id`s), and the
+notice names them. A revoked passkey's key and credential id can never be
+enrolled again.
+
+**Passkeys and the panic lock.** Only a device holding an enclave key is
+frozen by a panic lock (*Panic lock*). A browser whose only key is a
+passkey is signed out with the other clients; its passkey stays enrolled,
+attached to no device.
 
 **Passkey assertions.** A passkey does not sign the statement's bytes. The
 browser is given the 32-byte SHA-256 of the canonical statement string as
@@ -6353,7 +6478,9 @@ back.
 | `coordinator_carry_on` | A Coordinator `session_control` `carry_on` the journal handed to the target box's live socket (after any wake). Not one refused, before or after the wake, nor one whose box never came up. | `convo:<target session>` | `coordinator` |
 | `approval_key_enrolled` | A key enrolled by the password and a TOTP code, or approved by an enrolled key (the approving device named). | `key:<8>` | `user` |
 | `approval_key_revoked` | `POST /approval-keys/:key_id/revoke` (signed or by password); each key revoked with its device by `POST /devices/:id/revoke` or `matron-admin device revoke`; `matron-admin approval-key revoke`. | `key:<8>` | `user`, `admin_cli` |
-| `approval_key_attached` | `POST /approval-keys/attach`. | `key:<8>` | `user` |
+| `approval_key_attached` | `POST /approval-keys/attach`, or a passkey's approved attach request. | `key:<8>` | `user` |
+| `approval_key_suspended` | A passkey's signature counter did not go up. | `key:<8>` | `journal` |
+| `approval_key_confirmed` | `POST /approval-keys/:key_id/confirm`. | `key:<8>` | `user` |
 | `approval_invalid` | Every `approval_invalid` answer to an account with an active key, where its failure is recorded (*Lockdown after invalid approvals*). | the reason | null |
 | `device_signed_out_bad_signatures` | The lockdown's sign-out of a device for invalid approvals. | `device:<id>` | `journal` |
 | `enrolment_locked` | The password-and-code path locks (*The enrolment lock*). | `1h`, `6h`, `24h` | `journal` |
