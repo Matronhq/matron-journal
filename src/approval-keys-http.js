@@ -33,8 +33,9 @@ import { json, readBody, recheckCaller } from './http-body.js'
 import { keyIdOf, parseStatement } from './approvals.js'
 import {
   ALG, KEY_REQUEST_TTL_MS, DEVICE_FAILURE_WINDOW_MS, ENROL_LOCK_MS, checkApproval, activeKeyFor, issueNonce,
-  onSignedOutForFailures, enrolmentLockedUntil, recordEnrolmentFailure,
+  onSignedOutForFailures, enrolmentLockedUntil, recordEnrolmentFailure, KIND_ENCLAVE, KIND_PASSKEY,
 } from './approval-keys.js'
+import { devicePlatform } from './db.js'
 import { confirmIdentity } from './two-factor-http.js'
 import { makeKeyedQueue } from './auth.js'
 import { isTwoFactorEnabled, classifyCode } from './two-factor.js'
@@ -52,6 +53,18 @@ const keyView = (r) => ({
   key_id: r.key_id, public_key: r.public_key, alg: r.alg, name: r.name, device_id: r.device_id,
   enrolled_via: r.enrolled_via, created_at: r.created_at, revoked_at: r.revoked_at,
 })
+
+// A key as the account's own apps see it: keyView and what kind of key it
+// is. For a passkey, also the site it was made for and whether it is (or
+// has been) backed up to a cloud account, and whether it is suspended.
+const clientKeyView = (r) => ({
+  ...keyView(r), kind: r.kind,
+  ...(r.kind === KIND_PASSKEY && { rp_id: r.rp_id, origin: r.origin, synced: !!r.synced, suspended_at: r.suspended_at ?? null }),
+})
+
+// The kinds of key this journal can enrol. An app offers to make a passkey
+// only when `passkey` is listed.
+const ENROLLABLE_KINDS = Object.freeze([KIND_ENCLAVE])
 
 const keyRow = (db, keyId) => db.prepare('SELECT * FROM approval_keys WHERE key_id=?').get(keyId)
 
@@ -245,13 +258,28 @@ export async function handleApprovalKeysRoute(ctx, req, res, url, who) {
   const enabled = !!journalHost
 
   if (path === '/approval-keys' && req.method === 'GET') {
-    const keys = db.prepare('SELECT * FROM approval_keys WHERE user_id=? ORDER BY id').all(who.userId).map(keyView)
-    const requests = db.prepare('SELECT id, public_key, name, created_at FROM approval_key_requests WHERE user_id=? AND created_at > ? ORDER BY created_at, id')
+    const rows = db.prepare('SELECT * FROM approval_keys WHERE user_id=? ORDER BY id').all(who.userId)
+    // The answer depends on who asks. One of the account's own apps gets
+    // every key. Anything else (a box, an integration, a kind of device
+    // added later) gets enclave keys only, with exactly the fields it has
+    // always had: a box that builds a verifier from this list must never be
+    // handed a key whose signatures it cannot check.
+    const client = who.kind === 'client'
+    const keys = client ? rows.map(clientKeyView) : rows.filter((r) => r.kind === KIND_ENCLAVE).map(keyView)
+    // A request names the device that made it as the journal knows it (its
+    // name, where it signed in from and when), so the person approving can
+    // tell their own new sign-in from one they do not recognise.
+    const requests = db.prepare(`SELECT r.id, r.public_key, r.name, r.created_at, d.name AS device_name, d.platform, d.created_at AS signed_in_at
+      FROM approval_key_requests r LEFT JOIN devices d ON d.id = r.device_id AND d.user_id = r.user_id
+      WHERE r.user_id=? AND r.created_at > ? ORDER BY r.created_at, r.id`)
       .all(who.userId, Date.now() - KEY_REQUEST_TTL_MS)
-      .map((r) => ({ id: r.id, key_id: keyIdOf(r.public_key), name: r.name, created_at: r.created_at }))
+      .map((r) => ({
+        id: r.id, key_id: keyIdOf(r.public_key), name: r.name, created_at: r.created_at,
+        ...(client && { device: { name: r.device_name ?? null, platform: r.platform ?? null, signed_in_at: r.signed_in_at ?? null } }),
+      }))
     // `journal`: the host every statement must name (null while approval
     // keys are off), so an app need not derive it from the URL it uses.
-    json(res, 200, { enabled, journal: journalHost || null, keys, requests })
+    json(res, 200, { enabled, journal: journalHost || null, keys, requests, ...(client && { kinds: ENROLLABLE_KINDS }) })
     return true
   }
 
@@ -306,6 +334,9 @@ export async function handleApprovalKeysRoute(ctx, req, res, url, who) {
     if (!pk) return true
     const keyName = readName(res, name)
     if (!keyName) return true
+    // A key made in a browser is not in secure hardware, so a browser
+    // session cannot ask for an enclave key, whatever it says about the key.
+    if (devicePlatform(db, who.deviceId) === 'web') { json(res, 403, { error: 'full_tier_from_browser' }); return true }
     // The same answer whichever account has the key.
     if (keyRow(db, pk.keyId)) return keyExists(res)
     const now = Date.now()

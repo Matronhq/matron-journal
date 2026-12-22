@@ -54,8 +54,24 @@ export function boundedSubject(fields) {
   return out
 }
 
+// Key kinds (approval_keys.kind). An 'enclave' key lives in an app's secure
+// hardware and is the root of trust; a 'passkey' is a browser's WebAuthn
+// credential, a lower kind that an enclave key vouched for.
+export const KIND_ENCLAVE = 'enclave'
+export const KIND_PASSKEY = 'passkey'
+
+// Whether the account's guards are on: it has a live enclave key. A passkey
+// never counts, so an account cannot be left with passkeys as its only keys
+// and its guards still on.
 export function hasActiveKey(db, userId) {
-  return !!db.prepare('SELECT 1 FROM approval_keys WHERE user_id=? AND revoked_at IS NULL').get(userId)
+  return !!db.prepare("SELECT 1 FROM approval_keys WHERE user_id=? AND revoked_at IS NULL AND kind='enclave'").get(userId)
+}
+
+// The kind of the key `keyId` names, whoever's it is and revoked or not, or
+// null when no such key was ever enrolled here.
+export function keyKindOf(db, keyId) {
+  if (typeof keyId !== 'string') return null
+  return db.prepare('SELECT kind FROM approval_keys WHERE key_id=?').get(keyId)?.kind ?? null
 }
 
 // The row of one of the user's keys that is not revoked, or null.
@@ -91,11 +107,14 @@ function sweepLockdownCounters(db, now) {
 
 // The approval key a user's event is stamped with when the journal delivers
 // it to an agent (approval_key_id): the live key attached to the client
-// device that sent it, the newest if somehow more than one, or null.
+// device that sent it, the newest if somehow more than one, or null. Only
+// ever an enclave key: a box binds an unlock window to this stamp, and a
+// passkey must never be able to open one, so a browser's messages carry no
+// key id even while a passkey is attached to it.
 export function approvalKeyIdOfDevice(db, userId, deviceId) {
   if (deviceId == null) return null
   return db.prepare(`SELECT k.key_id FROM approval_keys k JOIN devices d ON d.id = k.device_id AND d.user_id = k.user_id AND d.kind = 'client'
-    WHERE k.user_id=? AND k.device_id=? AND k.revoked_at IS NULL ORDER BY k.created_at DESC, k.id DESC LIMIT 1`).get(userId, deviceId)?.key_id ?? null
+    WHERE k.user_id=? AND k.device_id=? AND k.revoked_at IS NULL AND k.kind = 'enclave' ORDER BY k.created_at DESC, k.id DESC LIMIT 1`).get(userId, deviceId)?.key_id ?? null
 }
 
 // ---- Lockdown: invalid approvals per device ---------------------------------
@@ -237,6 +256,7 @@ function signedInTime(db, who, st, now) {
 }
 
 const required = { ok: false, status: 403, body: { error: 'approval_required' } }
+const kindNotAllowed = { ok: false, status: 403, body: { error: 'key_kind_not_allowed' } }
 const invalid = (reason) => ({ ok: false, status: 400, body: { error: 'approval_invalid', reason } })
 
 // The checks alone, for a route where a signature is always needed (the key
@@ -276,6 +296,10 @@ function check(ctx, who, approval, expect, { anyDevice = false } = {}) {
   const key = db.prepare('SELECT * FROM approval_keys WHERE user_id=? AND key_id=?').get(who.userId, st.key_id)
   if (!key) return invalid('unknown_key')
   if (key.revoked_at != null) return invalid('revoked_key')
+  // A passkey signs nothing yet: its assertion is not a signature over the
+  // statement, and no route accepts one. Refused as policy, which never
+  // counts towards a sign-out.
+  if (key.kind !== KIND_ENCLAVE) return kindNotAllowed
   if (!anyDevice && key.device_id !== who.deviceId) return invalid('wrong_device')
   if (!matchesExpect(st, expect)) return invalid('mismatch')
   if (!signedInTime(db, who, st, now)) return invalid('mismatch')

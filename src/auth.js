@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import argon2 from 'argon2'
+import { parsePlatform } from './db.js'
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
 const newToken = () => crypto.randomBytes(32).toString('hex')
@@ -80,17 +81,19 @@ export function applyPasswordChange(db, userId, { oldHash, newHash }, { deviceId
   })()
 }
 
-function issueDevice(db, userId, kind, name, tagChar = null) {
+// `platform`: where a client says it signed in from (db.js parsePlatform),
+// stored with the row and never changed afterwards.
+function issueDevice(db, userId, kind, name, tagChar = null, platform = null) {
   const token = newToken()
   const r = db.prepare(
     // The id is allocated above every revoked private device's tombstone as
     // well as the AUTOINCREMENT high-water mark. Explicit ids must respect
     // the sequence too, including ordinary devices deleted since migration.
-    `INSERT INTO devices(id, user_id, kind, name, tag_char, token_hash, created_at)
+    `INSERT INTO devices(id, user_id, kind, name, tag_char, token_hash, created_at, platform)
      VALUES(1 + MAX((SELECT COALESCE(MAX(id), 0) FROM devices), (SELECT COALESCE(MAX(id), 0) FROM revoked_private_devices),
          (SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'devices')),
-       ?,?,?,?,?,?)`
-  ).run(userId, kind, name, tagChar, sha256(token), Date.now())
+       ?,?,?,?,?,?,?)`
+  ).run(userId, kind, name, tagChar, sha256(token), Date.now(), kind === 'client' ? parsePlatform(platform) : null)
   return { token, deviceId: r.lastInsertRowid }
 }
 
@@ -131,10 +134,10 @@ export async function verifyUserPassword(db, userId, password) {
   return argon2.verify(user.password_hash, password)
 }
 
-export async function login(db, { username, password, deviceName }) {
+export async function login(db, { username, password, deviceName, platform = null }) {
   const u = await checkPassword(db, { username, password })
   if (!u) return null
-  const d = issueDevice(db, u.userId, 'client', deviceName || 'unnamed')
+  const d = issueDevice(db, u.userId, 'client', deviceName || 'unnamed', null, platform)
   return { ...d, userId: u.userId }
 }
 
@@ -145,8 +148,8 @@ export function createAgent(db, userId, name, tagChar = null) {
 // The /link/* claimant mint: same issuance path /login uses (kind='client'),
 // called at the first poll after approval — mirror of createAgent's role in
 // the pairing flow.
-export function createClientDevice(db, userId, name) {
-  return issueDevice(db, userId, 'client', name)
+export function createClientDevice(db, userId, name, platform = null) {
+  return issueDevice(db, userId, 'client', name, null, platform)
 }
 
 // Client (app) tokens idle out: unused for this long, the token stops
