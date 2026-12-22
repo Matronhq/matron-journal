@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { makeWsClient } from './helpers.js'
 import { startWithKey, signIn, enrolKeyByPassword, signTap, signAccount } from './approval-helpers.js'
-import { createAgent } from '../src/auth.js'
+import { createAgent, createUser } from '../src/auth.js'
 import { upsertConversation } from '../src/journal.js'
 import { hasActiveKey, approvalKeyIdOfDevice, requireApproval } from '../src/approval-keys.js'
 import {
@@ -90,7 +90,7 @@ test('presentStoredApproval: the concrete target', async (t) => {
   assert.equal(hidden.id, stored.id)
   assert.equal(hidden.action, 'Yes')
   const hiddenMarker = presentStoredApproval(s.db, marker, agent)
-  assert.deepEqual(hiddenMarker, { id: stored.id, action: 'Yes' })
+  assert.deepEqual(hiddenMarker, { id: stored.id, action: 'Yes', journal_verified: 'passkey' })
   assert.equal(frameNeedsApprovalShaping(s.db, { type: 'item', payload: { comment: marker } }), true)
 
   // One of the owner's apps always gets it unchanged.
@@ -128,6 +128,103 @@ test('presentStoredApproval: the concrete target', async (t) => {
   assert.equal(presentStoredApproval(s.db, null, agent), null)
 })
 
+test('journal_verified: the journal vouches for a live passkey\'s tap to an ordinary box of the same account, and to nobody else', async (t) => {
+  const w = await world(t)
+  const { s } = w
+  const item = await w.ask()
+  const stored = await w.tap(item, w.browser)
+  asPasskey(s, w.browser.key.keyId)
+  const keyId = w.browser.key.keyId
+  const marker = { id: stored.id, action: 'Yes', signed: true, key_id: keyId }
+  const agent = { kind: 'agent', deviceId: w.box.deviceId }
+  const mark = (comment, reader = agent) => presentStoredApproval(s.db, comment, reader).journal_verified
+
+  // The mark, on the read and on the marker, with nothing an older bridge
+  // would read as a signature.
+  const read = presentStoredApproval(s.db, stored, agent)
+  assert.equal(read.journal_verified, 'passkey')
+  assert.equal(read.approval, null)
+  assert.deepEqual(presentStoredApproval(s.db, marker, agent), { id: stored.id, action: 'Yes', journal_verified: 'passkey' })
+
+  // Never for anything but a real agent device.
+  for (const reader of [{ kind: 'federation' }, { kind: 'org_peer', deviceId: w.box.deviceId }, { kind: 'something_new', deviceId: w.box.deviceId }, { kind: 'agent' }, { kind: 'agent', deviceId: w.box.deviceId + 100 }, { kind: 'agent', deviceId: w.browser.deviceId }, null, {}]) {
+    assert.equal(mark(stored, reader), undefined, String(JSON.stringify(reader)))
+    assert.equal(mark(marker, reader), undefined, String(JSON.stringify(reader)))
+  }
+  // A client is given the comment as stored: no mark there either.
+  assert.equal(presentStoredApproval(s.db, stored, { kind: 'client' }), stored)
+
+  // Never for another account's box.
+  const bob = await createUser(s.db, 'bob', 'pw-bob-123456')
+  const bobBox = createAgent(s.db, bob.id, 'box-b')
+  assert.equal(mark(stored, { kind: 'agent', deviceId: bobBox.deviceId }), undefined)
+
+  // A box that announced the kind gets the approval itself and no mark.
+  const conn = {}
+  announceApprovalKinds(s.db, w.box.deviceId, conn, ['enclave', 'passkey'])
+  assert.equal(presentStoredApproval(s.db, stored, agent), stored)
+  assert.equal(mark(marker), undefined)
+  forgetApprovalKinds(s.db, w.box.deviceId, conn)
+
+  // A protected box, or one in locked mode, acts on what it checks itself.
+  s.db.prepare('UPDATE devices SET protected=1 WHERE id=?').run(w.box.deviceId)
+  assert.equal(mark(stored), undefined)
+  assert.equal(mark(marker), undefined)
+  s.db.prepare('UPDATE devices SET protected=0, locked=? WHERE id=?').run(JSON.stringify({ on: true, until: null, lockdown_until: null }), w.box.deviceId)
+  assert.equal(mark(stored), undefined)
+  s.db.prepare('UPDATE devices SET locked=NULL WHERE id=?').run(w.box.deviceId)
+  assert.equal(mark(stored), 'passkey')
+
+  // Only while the passkey is live and not suspended, judged when read.
+  s.db.prepare('UPDATE approval_keys SET suspended_at=? WHERE key_id=?').run(Date.now(), keyId)
+  assert.equal(mark(stored), undefined)
+  assert.equal(mark(marker), undefined)
+  s.db.prepare('UPDATE approval_keys SET suspended_at=NULL, revoked_at=? WHERE key_id=?').run(Date.now(), keyId)
+  assert.equal(mark(stored), undefined)
+  s.db.prepare('UPDATE approval_keys SET revoked_at=NULL WHERE key_id=?').run(keyId)
+  assert.equal(mark(stored), 'passkey')
+
+  // An enclave key's tap is signed, not vouched for; an unsigned comment is neither.
+  const phoneTap = await w.tap(await w.ask(), w.phone)
+  assert.equal(mark(phoneTap), undefined)
+  assert.equal(mark({ id: 'c', body: 'hello', approval: null }), undefined)
+  // A key the journal cannot name is not vouched for.
+  assert.equal(mark({ id: 'c', signed: true, key_id: 'f'.repeat(64) }), undefined)
+})
+
+test('journal_verified is the journal\'s word alone: nobody can write it, and one that arrives is dropped', async (t) => {
+  const w = await world(t)
+  const { s } = w
+  const agent = { kind: 'agent', deviceId: w.box.deviceId }
+  // Whatever a comment or marker carries under the name is dropped for
+  // every reader that is not one of the owner's apps.
+  for (const reader of [agent, { kind: 'federation' }, { kind: 'something_new' }]) {
+    assert.deepEqual(presentStoredApproval(s.db, { id: 'c', body: 'x', journal_verified: 'passkey' }, reader), { id: 'c', body: 'x' })
+    assert.deepEqual(presentStoredApproval(s.db, { id: 'c', signed: true, key_id: w.key.keyId, journal_verified: 'passkey' }, reader), { id: 'c', signed: true, key_id: w.key.keyId })
+  }
+
+  // A comment posted with the field, by the box or by an app, is stored
+  // and read back without it; so is an unsigned tap.
+  const item = (await s.http('/items', { method: 'POST', token: w.box.token, body: { convo_id: 'c1', kind: 'question', title: 'Plain?', body: 'b', actions: ['Yes', 'No'] } })).json.item
+  const boxWs = await w.connect(w.box.token)
+  const posts = [
+    await s.http(`/items/${item.id}/comments`, { method: 'POST', token: w.box.token, body: { body: 'from the box', journal_verified: 'passkey' } }),
+    await s.http(`/items/${item.id}/comments`, { method: 'POST', token: w.browser.token, body: { body: 'from the browser', journal_verified: 'passkey' } }),
+    await s.http(`/items/${item.id}/comments`, { method: 'POST', token: w.browser.token, body: { action: 'Yes', journal_verified: 'passkey' } }),
+  ]
+  for (const r of posts) {
+    assert.equal(r.status, 201, JSON.stringify(r.json))
+    assert.equal('journal_verified' in r.json.comment, false)
+  }
+  for (const token of [w.box.token, w.phone.token]) {
+    for (const c of (await w.read(token, item)).comments) assert.equal('journal_verified' in c, false)
+  }
+  const tapId = posts[2].json.comment.id
+  await boxWs.waitFor((f) => f.kind === 'journal' && f.type === 'item' && f.payload.comment?.id === tapId)
+  for (const f of boxWs.journal().filter((x) => x.type === 'item' && x.payload.comment)) assert.equal('journal_verified' in f.payload.comment, false)
+  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM item_comments WHERE item_id=? AND (COALESCE(meta,'') LIKE '%journal_verified%' OR COALESCE(approval,'') LIKE '%journal_verified%')").get(item.id).n, 0)
+})
+
 test('item reads: a box that has not announced passkeys reads a passkey tap as unsigned; the apps read it as stored', async (t) => {
   const w = await world(t)
   const item = await w.ask()
@@ -137,6 +234,8 @@ test('item reads: a box that has not announced passkeys reads a passkey tap as u
   const boxWs = await w.connect(w.box.token)
   const find = (r) => r.comments.find((c) => c.id === stored.id)
   assert.equal(find(await w.read(w.box.token, item)).approval, null)
+  assert.equal(find(await w.read(w.box.token, item)).journal_verified, 'passkey')
+  assert.equal('journal_verified' in find(await w.read(w.phone.token, item)), false)
   assert.equal(find(await w.read(w.box.token, item)).action, 'Yes', 'the tap itself is still there')
   assert.deepEqual(find(await w.read(w.phone.token, item)).approval, stored.approval)
   assert.deepEqual(find(await w.read(w.browser.token, item)).approval, stored.approval)
@@ -193,6 +292,11 @@ test('live markers: signed and key_id reach an announcing box and the apps, neve
   assert.equal('signed' in c(oldWs), false)
   assert.equal('key_id' in c(oldWs), false)
   assert.equal(c(oldWs).action, 'No', 'the tap is delivered, as an unsigned one')
+  // The journal vouches for it to the box that cannot check it, and to
+  // nobody who was given the signature.
+  assert.equal(c(oldWs).journal_verified, 'passkey')
+  assert.equal('journal_verified' in c(newWs), false)
+  assert.equal('journal_verified' in c(phoneWs), false)
 })
 
 test('replay and history: a stored passkey marker is shaped for the box that reads it, at the time it reads', async (t) => {

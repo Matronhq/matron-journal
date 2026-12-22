@@ -5492,6 +5492,22 @@ without the field. The owner's clients always get the approval as stored,
 and an enclave key's approval is never withheld from anyone who could read
 it before.
 
+**`journal_verified`.** A box that is not shown a passkey's approval would
+otherwise never learn that the tap was signed at all. So when the journal
+withholds one from an agent device, it adds `journal_verified: "passkey"`
+to that comment and to its marker's comment, if all of these hold as the
+comment is presented: the key is a passkey that is neither revoked nor
+suspended now; the reader is an agent device of the key's own account; and
+that device is neither protected nor in locked mode (such a box acts only
+on a signature it checks itself). It means "the journal checked this tap's
+passkey signature when it stored it": the journal's word, not a signature.
+A bridge words it as that, never as a signed tap, and a bridge with pinned
+keys ignores it. It is never `signed`, so software that predates it reads
+an unsigned tap, as before. Only the journal sets it: the field is not
+stored, a write that carries it has it ignored, and it is never given to a
+client, an integration, or any reader that is not an
+agent device.
+
 **Passkeys: enrolment.** The browser makes an ES256 credential
 (`pubKeyCredParams: [{alg: -7}]`, user verification required, attestation
 `none`) whose relying-party id is the exact host of the page, converts its
