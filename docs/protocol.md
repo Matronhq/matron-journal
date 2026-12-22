@@ -5289,7 +5289,10 @@ calling device's key with the password and a two-factor code: the first
 key on an account, and the way back when no enrolled device is left (it
 works while the account has keys too). Two-factor must be on and `code`
 must be a TOTP code. In order: `409 approval_keys_disabled`; `400
-bad_public_key`; `400 bad_request` (name); `429 enrolment_locked` (below);
+bad_public_key`; `400 bad_request` (name);
+`403 {error:'full_tier_from_browser'}` for a device whose `platform` is
+`web` (both routes that enrol an enclave key refuse a browser session, this
+one before the password is looked at); `429 enrolment_locked` (below);
 `409 {error:'two_factor_required'}` when two-factor is off;
 `400 {error:'totp_required'}` for a recovery code (refused before it could
 be spent, and before the password is checked); then the password and code
@@ -5303,9 +5306,10 @@ the password was being checked. The key is attached to the calling device,
 **Second and later devices.** The new device, signed in, posts its key to
 `POST /approval-keys/requests {public_key, name}` and gets `{id}`
 (`kr_` and 24 hex digits). A device whose `platform` is `web` is refused,
-`403 {error:'full_tier_from_browser'}`, after the key and name checks: a
-key made in a browser is not in secure hardware, so a browser session
-cannot ask for an enclave key (*Key kinds*). The request is live for ten minutes and is
+`403 {error:'full_tier_from_browser'}`, after the key and name checks, as
+on `POST /approval-keys`: a key made in a browser is not in secure
+hardware, so a device that says it is a browser never holds an enclave key
+(*Key kinds*). The request is live for ten minutes and is
 listed in `GET /approval-keys` with the new key's `key_id`. On a device
 that already has a key, the user compares that fingerprint with the one the
 new device shows and signs `{op:'enrol_key', key_id}` for it;
@@ -5461,8 +5465,9 @@ no passkey can be enrolled and `kinds` lists only `enclave`.
   key whose signatures it cannot check; a box learns passkeys only from
   keys pinned on the box itself.
 - **Platform.** The journal knows each client device's `platform` from its
-  sign-in (`POST /login`), and a `web` device cannot ask for an enclave key
-  (*Keys and enrolment*).
+  sign-in (`POST /login`). A `web` device can neither enrol an enclave key
+  with the password and a code nor ask an enrolled device to approve one
+  (*Keys and enrolment*): both answer `403 full_tier_from_browser`.
 
 **Stored approvals and agents.** A signed tap is stored with its approval
 (*Step-up items and comments*), and its `item` marker says `signed: true`

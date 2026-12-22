@@ -312,6 +312,11 @@ export function confirmPasswordAndTotp(ctx, res, who, { password, code }) {
 // await on the password path.
 export const callerSignedIn = (db, who) => !!db.prepare('SELECT 1 FROM devices WHERE id=? AND user_id=?').get(who.deviceId, who.userId)
 
+// A key made in a browser is not in secure hardware. Both routes that
+// enrol an enclave key refuse a device whose platform is `web`.
+const browserSession = (db, who) => devicePlatform(db, who.deviceId) === 'web'
+const fullTierFromBrowser = (res) => { json(res, 403, { error: 'full_tier_from_browser' }); return true }
+
 const keyExists = (res) => { json(res, 409, { error: 'key_exists' }); return true }
 const disabled = (res) => { json(res, 409, { error: 'approval_keys_disabled' }); return true }
 const notFound = (res) => { json(res, 404, { error: 'not_found' }); return true }
@@ -394,6 +399,10 @@ export async function handleApprovalKeysRoute(ctx, req, res, url, who) {
     if (!pk) return true
     const keyName = readName(res, name)
     if (!keyName) return true
+    // A device that says it is a browser never holds an enclave key: this
+    // route enrols only that kind, so it refuses one, before the password
+    // is looked at (nothing is guessed, nothing counted).
+    if (browserSession(db, who)) return fullTierFromBrowser(res)
     if (!(await confirmPasswordAndTotp(ctx, res, who, { password, code }))) return true
     // Signed out, or the account locked, while the password was checked.
     recheckCaller(req)
@@ -434,7 +443,7 @@ export async function handleApprovalKeysRoute(ctx, req, res, url, who) {
     if (kind !== KIND_ENCLAVE && kind !== KIND_PASSKEY) { json(res, 400, { error: 'bad_request' }); return true }
     // A key made in a browser is not in secure hardware, so a browser
     // session cannot ask for an enclave key, whatever it says about the key.
-    if (kind === KIND_ENCLAVE && devicePlatform(db, who.deviceId) === 'web') { json(res, 403, { error: 'full_tier_from_browser' }); return true }
+    if (kind === KIND_ENCLAVE && browserSession(db, who)) return fullTierFromBrowser(res)
     let passkey = null
     if (kind === KIND_PASSKEY) {
       const r = readPasskeyRequest(body, ctx.webOrigins ?? [])

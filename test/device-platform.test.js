@@ -83,6 +83,15 @@ test('a browser session cannot ask for an enclave key; the request names the ask
   const again = await s.http('/approval-keys/requests', { method: 'POST', token: browser.token, body: { public_key: key.publicKey, name: 'browser', platform: 'ios', kind: 'enclave' } })
   assert.equal(again.status, 403)
 
+  // Nor enrol one with the password and a code: refused before either is
+  // looked at, so a wrong password is neither told nor counted.
+  for (const body of [{ password: TEST_PASSWORD, code: totpCode(s, alice.id, w.secret) }, { password: 'wrong', code: '000000' }]) {
+    const direct = await s.http('/approval-keys', { method: 'POST', token: browser.token, body: { public_key: key.publicKey, name: 'browser', ...body } })
+    assert.deepEqual([direct.status, direct.json], [403, { error: 'full_tier_from_browser' }])
+  }
+  assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM approval_enrol_failures').get().n, 0)
+  assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM approval_keys WHERE key_id=?').get(key.keyId).n, 0)
+
   // An app's request is listed with the device as the journal knows it.
   const laptop = createClientDevice(s.db, alice.id, 'laptop', 'macos')
   const asked = await s.http('/approval-keys/requests', { method: 'POST', token: laptop.token, body: { public_key: key.publicKey, name: 'my laptop' } })
