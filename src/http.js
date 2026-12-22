@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { checkPassword, makeRateLimiter, makeKeyedQueue, authToken, clientIdleExpired, preparePasswordChange, applyPasswordChange, revokeOwnedDevice, signOutOwnedDevice, renameOwnedDevice, setOwnedDeviceTag, createAgent, createClientDevice, authorizeAgentWrite } from './auth.js'
 import { snapshot, messagesBefore, messagesAround, messagesAroundIndexed, toEventShape, isClientOnlyEvent, MESSAGE_TYPES_SQL, byLastMessageThenId } from './journal.js'
-import { insertBlob, getBlob, getKeptPreview, setApnsRegistration, setWebPushSubscription, clearWebPushSubscription, setFcmRegistration, clearFcmRegistration, listDevices, userBlobBytes, isPrivateDevice, deviceStatuses, setDeviceProtected, deviceLocked } from './db.js'
+import { insertBlob, getBlob, getKeptPreview, setApnsRegistration, setWebPushSubscription, clearWebPushSubscription, setFcmRegistration, clearFcmRegistration, listDevices, userBlobBytes, isPrivateDevice, deviceStatuses, setDeviceProtected, deviceLocked, parsePlatform } from './db.js'
 import { receiveBlob } from './media.js'
 import { PREVIEW_CONTENT_TYPE, previewPath } from './media-preview.js'
 import { readBlobTranscript, isTranscribableType, transcriptWaitS } from './blob-transcripts.js'
@@ -229,7 +229,9 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
         // Fall back to remoteAddress for direct/local connections (e.g. tests).
         const ip = req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown'
         if (!rateLimiter.allow(ip)) return rejectEarly(req, res, 429, { error: 'rate_limited' })
-        const { username, password, device_name } = await readBody(req)
+        // `platform`: where the client says it is signing in from (db.js
+        // parsePlatform). Optional; anything unknown is stored as none.
+        const { username, password, device_name, platform } = await readBody(req)
         // Structural validation BEFORE the login guard and user lookup: a
         // missing/non-string/empty username or password can never be valid
         // credentials, so rejecting here leaks nothing about which users
@@ -278,7 +280,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
         const enrolled = isTwoFactorEnabled(db, u.userId)
         if (enrolled || twoFactorRequiredNow(db, twoFactorBox, u.userId)) {
           const purpose = enrolled ? 'verify' : 'enrol'
-          const t = signInTickets.issue({ userId: u.userId, username, deviceName, purpose })
+          const t = signInTickets.issue({ userId: u.userId, username, deviceName, purpose, platform: parsePlatform(platform) })
           if (!t) return json(res, 429, { error: 'rate_limited' })
           return json(res, 401, {
             error: enrolled ? 'two_factor_required' : 'two_factor_enrolment_required',
@@ -286,7 +288,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
           })
         }
         loginGuard.ok(username)
-        const d = createClientDevice(db, u.userId, deviceName)
+        const d = createClientDevice(db, u.userId, deviceName, platform)
         securityLog.record(u.userId, 'client_signin', { deviceId: d.deviceId, target: deviceTarget(d.deviceId), decidedBy: 'user' })
         return json(res, 200, { token: d.token, device_id: d.deviceId, user_id: u.userId })
       }
@@ -337,7 +339,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
         // unauthenticated surface sits under one throttle.
         const ip = req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown'
         if (!rateLimiter.allow(ip)) return rejectEarly(req, res, 429, { error: 'rate_limited' })
-        const { link_code, device_name } = await readBody(req)
+        const { link_code, device_name, platform } = await readBody(req)
         const name = typeof device_name === 'string' ? device_name.trim() : ''
         if (typeof link_code !== 'string' || !link_code || !name || name.length > 64) {
           return json(res, 400, { error: 'bad_request' })
@@ -346,7 +348,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
         // one): 423, and the code is left as it was.
         const linkLock = lockOf(links.ownerOf(link_code))
         if (linkLock) return refuseLocked(res, linkLock)
-        const c = links.claim(link_code, { deviceName: name, requesterIp: ip })
+        const c = links.claim(link_code, { deviceName: name, requesterIp: ip, platform: parsePlatform(platform) })
         // conflict (already claimed) is distinguishable from 404: telling
         // the second claimant the code was used leaks nothing useful and
         // produces the right UI message. Unknown/expired stay merged.
@@ -380,7 +382,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
         if (p.approvedBy != null && !db.prepare("SELECT 1 FROM devices WHERE id=? AND user_id=? AND kind='client'").get(p.approvedBy, p.userId)) {
           return json(res, 404, { error: 'not_found' })
         }
-        const d = createClientDevice(db, p.userId, p.deviceName)
+        const d = createClientDevice(db, p.userId, p.deviceName, p.platform)
         // Who approved it: the starter device's tap, or whoever minted a
         // pre-approved code (no device: the host, or a web admin's own).
         securityLog.record(p.userId, 'device_linked', { deviceId: p.approvedBy ?? null, target: deviceTarget(d.deviceId), decidedBy: p.decidedBy ?? null })

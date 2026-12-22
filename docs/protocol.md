@@ -6,7 +6,15 @@ the machine-checkable version of this page.
 
 ## HTTP endpoints
 
-- `POST /login {username, password, device_name}` -> `{token, device_id, user_id}`.
+- `POST /login {username, password, device_name, platform?}` -> `{token, device_id, user_id}`.
+  `platform` says where the client is signing in from: one of `web`, `ios`,
+  `macos`, `android`, `windows`, `linux`. It is optional, and anything else
+  is stored as none. The journal keeps it with the device, shows it in
+  `GET /devices` (`platform`, `null` for none and for every agent) and never
+  changes it afterwards: with two-factor it is the one sent with the
+  password, whatever the code step says. It is the device's own word, enough
+  to tell a browser session from an app and nothing more; see *Approval
+  keys (step-up)* → *Key kinds*.
   Brute-force protection: 5 attempts/min per IP (429 `rate_limited`), plus per-username
   lockout after 5 consecutive failures — 30s doubling per failure up to 1h, cleared by
   a successful login (429 `locked_out` with `retry_after` seconds + `Retry-After` header).
@@ -620,7 +628,7 @@ the machine-checkable version of this page.
   and log lines are those above.
 - `GET /devices` (Bearer, client devices only — agents get 403
   `{error:'forbidden'}`) -> `{devices: [{device_id, kind, name, created_at,
-  cursor, lag, last_seen_at, protected, locked, idle_expired, is_self,
+  cursor, lag, last_seen_at, protected, locked, platform, idle_expired, is_self,
   connected, wakeable?, status?, defaults?}]}`. The
   caller's own user's devices only; `is_self` marks the requesting device.
   `protected` (boolean), `locked` (`{on, until, lockdown_until}` as the
@@ -706,7 +714,8 @@ the machine-checkable version of this page.
   Starts a device-link session for QR sign-in (TTL 120s). One active session
   per starter device: a new start replaces the previous one. Store cap 64
   pending -> 429 `{error:'rate_limited'}`.
-- `POST /link/claim {link_code, device_name}` (unauthenticated; shares
+- `POST /link/claim {link_code, device_name, platform?}` (`platform` as on
+  `POST /login`, kept for the device the link creates; unauthenticated; shares
   /login's per-IP rate limit) -> `{status:'claimed', claim_token, expires_in}`.
   First claim wins: already-claimed is 409 `{error:'conflict'}`; unknown and
   expired merge into 404. `device_name` is trimmed, non-empty, max 64 chars.
@@ -1058,6 +1067,12 @@ Rows from before the stamp carry neither, and don't count.
   a malformed value is ignored. Clients' `features` are ignored, and it is not
   echoed in `hello_ok`.
   For `integration_framing`, see `docs/integration-identities.md`.
+  An agent's `hello` may carry `approval_kinds`: an array naming the kinds
+  of approval key whose signatures the bridge can check (`"enclave"`,
+  `"passkey"`; unknown names are dropped). Unlike `features` it is never
+  stored: it holds for that socket alone and ends when the socket closes.
+  Absent or malformed means the bridge announced none. See *Approval keys
+  (step-up)* → *Key kinds*.
   An agent's `hello` may carry `locked: {on, until?, lockdown_until?}` (its
   box's locked mode; absent or `null` clears it), and every journal frame an agent receives from a
   user carries `approval_key_id`, replayed ones as `null`: see *Approval
@@ -5247,6 +5262,12 @@ client token, any method other than the ones listed is `404`. `journal` is
 the host statements must name (*Enabled*), `null` while approval keys are
 off.
 
+`GET /approval-keys` answers a client with every key, each with its
+`kind`, a `device` on each request and `kinds`; it answers an agent with
+`enclave` keys only and none of those additions (*Key kinds*). An
+integration token cannot read it at all (`403 integration_route_forbidden`,
+see `docs/integration-identities.md`).
+
 A key: `{key_id, public_key, alg, name, device_id, enrolled_via,
 created_at, revoked_at}`. `device_id` is the client device that may sign
 with it, `null` while it is attached to none; `enrolled_via` is
@@ -5268,7 +5289,10 @@ calling device's key with the password and a two-factor code: the first
 key on an account, and the way back when no enrolled device is left (it
 works while the account has keys too). Two-factor must be on and `code`
 must be a TOTP code. In order: `409 approval_keys_disabled`; `400
-bad_public_key`; `400 bad_request` (name); `429 enrolment_locked` (below);
+bad_public_key`; `400 bad_request` (name);
+`403 {error:'full_tier_from_browser'}` for a device whose `platform` is
+`web` (both routes that enrol an enclave key refuse a browser session, this
+one before the password is looked at); `429 enrolment_locked` (below);
 `409 {error:'two_factor_required'}` when two-factor is off;
 `400 {error:'totp_required'}` for a recovery code (refused before it could
 be spent, and before the password is checked); then the password and code
@@ -5281,7 +5305,11 @@ the password was being checked. The key is attached to the calling device,
 
 **Second and later devices.** The new device, signed in, posts its key to
 `POST /approval-keys/requests {public_key, name}` and gets `{id}`
-(`kr_` and 24 hex digits). The request is live for ten minutes and is
+(`kr_` and 24 hex digits). A device whose `platform` is `web` is refused,
+`403 {error:'full_tier_from_browser'}`, after the key and name checks, as
+on `POST /approval-keys`: a key made in a browser is not in secure
+hardware, so a device that says it is a browser never holds an enclave key
+(*Key kinds*). The request is live for ten minutes and is
 listed in `GET /approval-keys` with the new key's `key_id`. On a device
 that already has a key, the user compares that fingerprint with the one the
 new device shows and signs `{op:'enrol_key', key_id}` for it;
@@ -5385,6 +5413,101 @@ codes and so re-arm the lock, keeping the password-and-code path shut;
 adding a key approved from a device that has one, and every signed revoke,
 are unaffected, and the host's commands always work.
 
+### Key kinds
+
+Every key has a `kind`. An **`enclave`** key is the kind described so far:
+held in an app's secure hardware, the root of trust for the account. A
+**`passkey`** is a browser's WebAuthn credential (ES256), a lower kind that
+can exist only because an enclave key approved it. This version of the
+journal enrols no passkey (`kinds`, below, says so); it carries the rules
+that must hold before one can exist.
+
+- **Only an enclave key turns the guards on.** "The account has a key"
+  means a live enclave key, everywhere in this section. A passkey never
+  counts, so an account cannot end up guarded by passkeys alone.
+- **A passkey signs nothing yet.** A statement that names a passkey as its
+  `key_id` is refused `403 {error:'key_kind_not_allowed'}`, after the
+  `revoked_key` check and before `wrong_device`. It is a policy refusal:
+  not recorded, never counted towards a sign-out, and the nonce is not
+  spent.
+- **`approval_key_id` is only ever an enclave key's** (*Locked boxes*).
+- **`GET /approval-keys` depends on who asks.** A client gets every key;
+  each has `kind`, and a passkey also has `rp_id` and `origin` (the
+  relying-party id and exact web origin it was made for), `synced` (the
+  credential can be backed up to a cloud account), `backed_up` (the journal
+  has seen it say it is) and `suspended_at` (ms, or `null`). Each request has `device: {name, platform, signed_in_at}`, the
+  asking device as the journal knows it, so the person approving can tell
+  their own new sign-in from one they do not recognise. The answer has
+  `kinds`, the kinds this journal can enrol (`["enclave"]`): an app offers
+  to make a passkey only when `"passkey"` is listed. Anyone else (an agent,
+  or any kind of device added later) gets enclave keys only,
+  with exactly the eight fields above, requests without `device`, and no
+  `kinds`. A box that builds a verifier from this list is therefore never
+  handed a key whose signatures it cannot check; a box learns passkeys only
+  from keys pinned on the box itself.
+- **Platform.** The journal knows each client device's `platform` from its
+  sign-in (`POST /login`). A `web` device can neither enrol an enclave key
+  with the password and a code nor ask an enrolled device to approve one
+  (*Keys and enrolment*): both answer `403 full_tier_from_browser`.
+
+**Stored approvals and agents.** A signed tap is stored with its approval
+(*Step-up items and comments*), and its `item` marker says `signed: true`
+and names the `key_id` (*Marker event*). A box checks that signature
+itself and counts one it cannot verify as forged (*Lockdown after invalid
+approvals*); a verifier that predates passkeys cannot verify a passkey's,
+which is over other bytes. So an approval signed by anything but an enclave
+key is shown to an agent device only while that device has a live socket
+whose `hello` announced the key's kind in `approval_kinds`, and every one
+of its live sockets did. To every other agent device, and to any reader
+that is neither one of the owner's clients nor an agent, the comment is
+presented with `approval: null` and its marker with no `signed` and no
+`key_id`: the tap reads as unsigned, which a locked box refuses without
+counting, never as forged. This holds on every path: item reads (by id or
+number, and write replies), search, live markers, markers replayed on
+`hello` and history over HTTP. It is decided when the comment is
+presented, from what the device announces at that moment: a tap stored
+while a box could check it reads as unsigned once that box reconnects
+without the field. The owner's clients always get the approval as stored,
+and an enclave key's approval is never withheld from anyone who could read
+it before.
+
+**Passkey assertions.** A passkey does not sign the statement's bytes. The
+browser is given the 32-byte SHA-256 of the canonical statement string as
+the WebAuthn challenge, and the authenticator signs `authenticator_data ‖
+SHA-256(client_data_json)`; the signature has the same DER encoding. A
+verifier checks, in this order, each against what was stored for the key
+when it was enrolled:
+
+1. `authenticator_data` is at least 37 bytes and its first 32 are
+   SHA-256 of the key's `rp_id`;
+2. the UP and UV flags are both set;
+3. the BE flag equals the stored value (backup eligibility is fixed for a
+   credential's life), and BS is not set without BE. BS may change: a
+   passkey that is backed up later still verifies, and is then recorded as
+   synced;
+4. `client_data_json` is a JSON object with `type` `"webauthn.get"` and
+   `origin` equal to the key's stored origin;
+5. `crossOrigin` is absent or exactly `false` (browsers write `false`
+   into every assertion the page makes itself; `true`, `null` or any other
+   value is refused), and there is no `topOrigin` member;
+6. `challenge` is the unpadded base64url of SHA-256 of the statement string;
+7. the signature verifies under the key.
+
+Every one of these is structural: an honest browser cannot fail it. The
+signature counter is read last and is a hint, never the replay defence
+(the nonce is): a stored 0 with an asserted 0 means the authenticator
+keeps no counter, as synced passkeys do; a stored non-zero counter that
+does not go up means the credential may have been copied.
+`test/fixtures/approval-vectors.json` has a `passkey` section made with the
+same throwaway key: an assertion for each statement a passkey is meant to
+sign, one for each failure above, the counter cases, a passkey backed up
+after enrolment, and `old_verifier`, an assertion as software that predates
+passkeys reads it: a box's approval gate, which takes only exactly
+`{statement, signature}`, refuses it as `bad_statement`, and the reference
+verifier (`tools/approval-verify.mjs`), which ignores the extra member,
+as `signature`. Both count as forged, which is why the rule above exists.
+`tools/passkey-vectors.mjs` writes the section.
+
 ### Checking an approval
 
 Every guarded route takes the approval as `approval` in its JSON body (the
@@ -5399,7 +5522,8 @@ first failure being the answer:
 | `… reason:'mismatch'` | `journal` is not this journal's host (or the journal has no public URL), or `user` is not the account's name | no |
 | `… reason:'unknown_key'` | `key_id` is not one of this account's keys | yes |
 | `… reason:'revoked_key'` | the key has been revoked | no |
-| `… reason:'wrong_device'` | the key is not attached to the calling device (not checked on *attach*) | yes |
+| `403 {error:'key_kind_not_allowed'}` | the key is a passkey (*Key kinds*) | never recorded |
+| `400 … reason:'wrong_device'` | the key is not attached to the calling device (not checked on *attach*) | yes |
 | `… reason:'mismatch'` | `type`, `subject` (the same keys and values, no more, no fewer) or, for a tap, `item`, `action` or `prompt_digest` differ from what this request needs | no |
 | `… reason:'mismatch'` | `signed_at` is more than 60 seconds before the nonce was issued, or more than 60 seconds ahead of the journal's clock (a device whose clock is wrong; a box would refuse it as stale) | no |
 | `… reason:'signature'` | the signature does not verify under the key | yes |
@@ -5866,7 +5990,9 @@ whose `sender` is `user:<name>` carries a top-level
 `approval_key_id`: the `key_id` of the live key attached to the client
 device that sent it, as the journal's own tables say (the newest, if a
 device somehow has two), or `null` when that device has none or the
-journal cannot say which device sent it. That covers a client's `send`
+journal cannot say which device sent it. Only an `enclave` key's id is ever
+stamped: a browser's frames carry `null` even while a passkey is attached
+to it (*Key kinds*), so no box can bind an unlock window to a passkey. That covers a client's `send`
 (text, file and image, so voice notes too), `prompt_reply` and
 `read_marker`, and the `item` markers and fallback text of the user's item
 writes (filing, taps, comments, close, reopen, a voice reply's

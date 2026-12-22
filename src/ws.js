@@ -21,6 +21,7 @@ import { isProtectedDevice, consentSubject } from './consent-subject.js'
 import { hasActiveKey, requireApproval, approvalKeyIdOfDevice, refuse, ApprovalRefused } from './approval-keys.js'
 import { securityLogFor, boxTarget, convoTarget } from './security-log.js'
 import { agentJournalFrame } from './hub.js'
+import { announceApprovalKinds, forgetApprovalKinds, parseApprovalKinds } from './approval-present.js'
 import { readerOf, shapeEvent, liveShaper } from './integration-text.js'
 import { isIntegrationSystem } from './integrations.js'
 import { answerSpawnAsk, answerChatAsk } from './consent-answer.js'
@@ -603,6 +604,10 @@ export function attachWs({
     // tearing the socket down by the time this fires).
     ws.on('error', () => { ws.terminate() })
     let conn = null
+    // Every device a hello on this socket announced approval kinds for:
+    // more than one only if two hellos raced before the first finished.
+    // All are forgotten when the socket closes.
+    const announcedKindsFor = new Set()
 
     // Named in the stall log by its op, never its content. The op is what the
     // peer sent, so anything that doesn't look like one is not logged.
@@ -698,6 +703,14 @@ export function attachWs({
           // parseFeatures): stored as the device's current list, replaced on
           // every hello and cleared when absent or unusable. Clients ignore it.
           if (who.kind === 'agent') setDeviceFeatures(db, who.deviceId, parseFeatures(msg.features))
+          // The kinds of approval key this bridge can verify
+          // (`approval_kinds`, src/approval-present.js): held for this
+          // socket only and dropped when it closes, so it is never
+          // remembered from an earlier connection. Absent or unusable: none.
+          if (who.kind === 'agent') {
+            announceApprovalKinds(db, who.deviceId, ws, parseApprovalKinds(msg.approval_kinds))
+            announcedKindsFor.add(who.deviceId)
+          }
           // Optional client sync scope (src/sync-scope.js). Same reject shape
           // as a bad cursor. Agents' delivery is already scoped by
           // membership, so they ignore it.
@@ -1023,6 +1036,7 @@ export function attachWs({
     }
 
     ws.on('close', () => {
+      for (const deviceId of announcedKindsFor) forgetApprovalKinds(db, deviceId, ws)
       if (!conn) return
       // Mark first, then unregister: if this fires mid-replay (before
       // registration), unregister is a no-op and the flag is what stops the
