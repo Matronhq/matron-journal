@@ -5439,7 +5439,7 @@ no passkey can be enrolled and `kinds` lists only `enclave`.
 
   | Statement | A passkey may sign it |
   |---|---|
-  | `item_tap` on a step-up item or follow-up question | yes, unless the item's box is protected or reports locked mode (`detail: 'box_lacks_passkey_support'`: that box's own gate would have to verify it), or the subject's `op` is `view_secret` (only the box verifies that tap) |
+  | `item_tap` on a step-up item or follow-up question | yes, unless the item's box is protected or reports locked mode and has no live connection announcing `approval_kinds` with `passkey` (`detail: 'box_lacks_passkey_support'`: that box's own gate has to verify it, see *Passkeys: on a box*), or the subject's `op` is `view_secret` (only the box verifies that tap) |
   | `account`, `{op:'attach_key', key_id:<itself>}` | yes, as proof it is present (*Passkeys: attach*) |
   | `account`, `{op:'revoke_key', key_id}` | only when `key_id` is a passkey, itself included |
   | every other `account` statement (`enrol_key`, `confirm_key`, device links, password, two-factor, the protected flag, …) | no |
@@ -5641,8 +5641,9 @@ sign, one for each failure above, the counter cases, a passkey backed up
 after enrolment, and `old_verifier`, an assertion as software that predates
 passkeys reads it: a box's approval gate, which takes only exactly
 `{statement, signature}`, refuses it as `bad_statement`, and the reference
-verifier (`tools/approval-verify.mjs`), which ignores the extra member,
-as `signature`. Both count as forged, which is why the rule above exists.
+verifier (`tools/approval-verify.mjs`) called without `passkeys: true`,
+which ignores the extra member, as `signature` when the key sits in
+`keys`. Both count as forged, which is why the rule above exists.
 `tools/passkey-vectors.mjs` writes the section.
 
 ### Checking an approval
@@ -6245,6 +6246,46 @@ the journal accepts can already be up to six minutes past its `signed_at`
 when it is forwarded. A box with a shorter window refuses such a tap as
 `stale`.
 
+**Passkeys: on a box.** A box checks a passkey's tap only when its operator
+pinned that passkey, in an array of its own beside `keys`:
+
+```json
+{ "keys": [ {"key_id":"…","public_key":"…","name":"phone"} ],
+  "passkeys": [ {"key_id":"…","public_key":"…","name":"laptop",
+                 "rp_id":"chat.example","origin":"https://chat.example",
+                 "allow":["item_tap"], "allow_synced": false} ] }
+```
+
+A passkey never goes in `keys`: a verifier that predates passkeys reads
+only `keys`, and would check the signature over the wrong bytes. `rp_id`
+and `origin` come from the operator, never from the journal. `allow` lists
+what the passkey may sign on this box; only `item_tap` is honoured, and
+never a `view_secret` tap. `allow_synced` defaults to false.
+
+A bridge that checks passkeys says so in its `hello` (`approval_kinds`
+with `"passkey"`), and only then does the journal accept a passkey's tap on
+an item of that box when it is protected or locked, and hand the box the
+stored approval with its `webauthn` member (*Key kinds*). The journal
+cannot know what a box pinned: a passkey it has not pinned is the box's
+`unknown_key`.
+
+For a pinned passkey the box runs checks 1 and 2 above, then, in place of
+check 3, the assertion checks of *Passkey assertions* with the pinned
+`rp_id` and `origin` (a failure is `webauthn`, with a `detail`), then the
+signature over `authenticator_data ‖ SHA-256(client_data_json)`
+(`signature`). A box stores neither a counter nor the credential's
+backup-eligible flag, so in place of those two comparisons it applies its
+pin: a statement that is not an `item_tap`, or is not in `allow`, or is a
+`view_secret`, is `key_kind_not_allowed`; an assertion whose
+backup-eligible or backed-up flag is set, when the pin does not say
+`allow_synced: true`, is `synced_not_allowed`. Checks 4 to 6 follow
+unchanged. `webauthn` joins `signature` and `bad_statement` as reasons
+only a forged or broken request produces, which a box counts towards its
+lockdown; the two `_not_allowed` reasons are policy an honest user can run
+into and are never counted. The reference tool does all of this when
+called with `passkeys: true` (`--passkeys`), and ignores the `passkeys`
+array otherwise.
+
 **Notes for a bridge.**
 
 - **Its own name.** `box` in a subject is the box's stored device name, the
@@ -6270,8 +6311,12 @@ one dependency-free file (Node 20 or later, only `node:crypto` and
 `node:fs`, its own JCS serialiser). It keeps no state; the nonce ledger is
 the caller's.
 
-- API: `verifyApproval(approval, {keys, expect, now?, maxAgeMs?})` →
-  `{ok:true, statement}` or `{ok:false, reason}`. `keys` is the pinned
+- API: `verifyApproval(approval, {keys, expect, now?, maxAgeMs?,
+  passkeys?})` → `{ok:true, statement, kind}` (`kind` is `enclave` or
+  `passkey`; a passkey's result also has `signCount` and `backedUp`) or
+  `{ok:false, reason}` (with a `detail` when the reason is `webauthn`).
+  `passkeys: true` also checks approvals by the passkeys the file pins
+  (*Passkeys: on a box*); without it they are `unknown_key`. `keys` is the pinned
   file's content, `{"keys":[{"key_id", "public_key", "name"}]}`; an entry
   whose `public_key` does not hash to its `key_id` is ignored. `expect` is
   `{journal, user, type, subject, item_num?, action?, reply_to?,
@@ -6294,9 +6339,11 @@ the caller's.
 - Reasons, first failure wins: `bad_statement`, `unknown_key`,
   `signature`, `mismatch` (journal, user, type, subject, or a tap's item
   number, label, `reply_to`, and `prompt_digest` and item id when given),
-  `stale`.
+  `stale`. For a pinned passkey, `webauthn`, `signature`,
+  `key_kind_not_allowed` and `synced_not_allowed` take the place of
+  `signature`, in that order.
 - CLI: `node tools/approval-verify.mjs --keys FILE --expect JSON
-  [--max-age-ms N] < approval.json`, `--expect` the same object as JSON
+  [--max-age-ms N] [--passkeys] < approval.json`, `--expect` the same object as JSON
   and `--max-age-ms` at least 1. Exit 0 with the statement string, as
   signed, on stdout; exit 1 with the reason on stderr; exit 2 with a usage
   line for bad arguments (a tap's `--expect` without `reply_to` included)

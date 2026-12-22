@@ -32,7 +32,8 @@ import { presentWithdrawn } from './withdrawn-comments.js'
 import { handleMemoryProposalTap, declineOnClose, proposerOwnsMirror, proposerMayDiscuss, MEMORY_CONSENT } from './memory-proposals-http.js'
 import { handleHandoverRoute, approvalQuestionOf, handleApprovalTap, withdrawOnClose } from './item-handover-http.js'
 import { getReplicaItem, getReplicaMission } from './federation-replica.js'
-import { requireApproval, hasActiveKey, refuse, ApprovalRefused } from './approval-keys.js'
+import { requireApproval, hasActiveKey, refuse, ApprovalRefused, KIND_PASSKEY } from './approval-keys.js'
+import { deviceUnderstandsKind } from './approval-present.js'
 import { promptDigest } from './approvals.js'
 import { readerOf, shapeItem, shapeItems, shapeComment, shapeComments, mayWriteItem } from './integration-text.js'
 import { userActed, actedOutcome, holdMarker, deliverReleased, isHeldComment } from './integration-owner.js'
@@ -764,13 +765,16 @@ export async function handleItemsRoute(ctx, req, res, url, who) {
 // signs the step-up taps the journal itself checks, and nothing a box
 // checks: not the tap that shows a shared secret (the box alone verifies
 // that one, and the secret then sits in the page), and not a tap on an
-// item of a protected or locked box, whose own gate would have to verify a
-// signature it cannot.
+// item of a protected or locked box, whose own gate has to verify the
+// signature, unless that box's bridge announces right now that it verifies
+// passkeys (`approval_kinds`, approval-present.js). The journal cannot know
+// which passkeys the box has pinned: one it has not pinned is the box's own
+// `unknown_key`, which a box never counts as forged.
 function passkeyMayTap(db, row, subject) {
   if (subject?.op === 'view_secret') return false
   const box = db.prepare(`SELECT d.id, d.protected, d.locked FROM devices d WHERE d.user_id=? AND d.kind='agent' AND d.id = COALESCE(
     (SELECT c.agent_device_id FROM conversations c WHERE c.id=? AND c.owner_user_id=?), ?)`).get(row.user_id, row.origin_convo_id, row.user_id, row.origin_device_id)
-  if (box && (box.protected === 1 || box.locked != null)) return 'box_lacks_passkey_support'
+  if (box && (box.protected === 1 || box.locked != null) && !deviceUnderstandsKind(db, box.id, KIND_PASSKEY)) return 'box_lacks_passkey_support'
   return true
 }
 
