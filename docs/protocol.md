@@ -5441,26 +5441,25 @@ no passkey can be enrolled and `kinds` lists only `enclave`.
   | every other `account` statement (`enrol_key`, `confirm_key`, device links, password, two-factor, the protected flag, …) | no |
   | `consent` | no |
 - **`approval_key_id` is only ever an enclave key's** (*Locked boxes*).
-- **`GET /approval-keys` depends on who asks.** A client gets every key;
-  each has `kind`, and a passkey also has `rp_id` and `origin` (the
-  relying-party id and exact web origin it was made for), `synced` (it is,
-  or has been, backed up to a cloud account) and `suspended_at` (ms, or
-  `null`). Each request has `device: {name, platform, signed_in_at}`, the
-  asking device as the journal knows it, so the person approving can tell
-  their own new sign-in from one they do not recognise. `synced` says the
-  credential can be backed up to a cloud account, `backed_up` that the
-  journal has seen it say it is. The account's last live enclave key has
-  `revokes_passkeys`, the `key_id`s of the passkeys that would be removed
-  with it. Each request has `kind`, `device: {id, name, platform,
-  signed_in_at}` and `subject`, the exact subject to sign to approve it; a
-  passkey request also has `rp_id`, `origin` and `synced`. The answer has
-  `attach_requests` (*Passkeys: attach*) and `kinds`, the kinds this
-  journal can enrol: an app offers to make a passkey only when `"passkey"`
-  is listed. Anyone else (an agent, or any kind of device added later) gets enclave keys and enclave requests only, with exactly
-  the fields they had before kinds, and neither `attach_requests` nor
-  `kinds`. A box that builds a verifier from this list is therefore never
-  handed a key whose signatures it cannot check; a box learns passkeys only
-  from keys pinned on the box itself.
+- **`GET /approval-keys` depends on who asks.** A client gets every key.
+  Each has `kind`; a passkey also has `rp_id` and `origin` (the
+  relying-party id and exact web origin it was made for), `synced` (the
+  credential can be backed up to a cloud account), `backed_up` (the journal
+  has seen it say it is) and `suspended_at` (ms, or `null`). The account's
+  last live enclave key has `revokes_passkeys`, the `key_id`s of the
+  passkeys that would be removed with it. Each request has `kind`,
+  `device: {id, name, platform, signed_in_at}` (the asking device as the
+  journal knows it, so the person approving can tell their own new sign-in
+  from one they do not recognise) and `subject`, the exact subject to sign
+  to approve it; a passkey request also has `rp_id`, `origin` and `synced`.
+  The answer has `attach_requests` (*Passkeys: attach*) and `kinds`, the
+  kinds this journal can enrol: an app offers to make a passkey only when
+  `"passkey"` is listed. Anyone else (an agent, or any kind of device added
+  later) gets enclave keys and enclave requests only, with exactly the
+  fields they had before kinds, and neither `attach_requests` nor `kinds`.
+  A box that builds a verifier from this list is therefore never handed a
+  key whose signatures it cannot check; a box learns passkeys only from
+  keys pinned on the box itself.
 - **Platform.** The journal knows each client device's `platform` from its
   sign-in (`POST /login`), and a `web` device cannot ask for an enclave key
   (*Keys and enrolment*).
