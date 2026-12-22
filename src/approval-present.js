@@ -149,6 +149,9 @@ function journalVouches(db, signer, kind, reader) {
 export function frameNeedsApprovalShaping(db, frame) {
   const comment = frame?.type === 'item' ? frame.payload?.comment : null
   if (!comment || typeof comment !== 'object') return false
+  // A marker carrying the journal's own word is always shaped, so the
+  // presenter drops it: no marker is built with one, and none may pass.
+  if ('journal_verified' in comment) return true
   const signer = signerOf(comment)
   return signer !== null && (signer === undefined || keyKindOf(db, signer) !== KIND_ENCLAVE)
 }
