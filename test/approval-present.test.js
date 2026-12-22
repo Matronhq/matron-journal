@@ -340,3 +340,19 @@ test('every path that hands a comment or an item marker to an agent goes through
   assert.match(items, /if \(body\.comment\) body = \{ \.\.\.body, comment: shapeComment\(reader, body\.comment\) \}/)
   assert.match(items, /if \(Array\.isArray\(body\.comments\)\) body = \{ \.\.\.body, comments: shapeComments\(reader, body\.comments\) \}/)
 })
+
+test('two hellos racing on one socket leave nothing behind when it closes', async (t) => {
+  const w = await world(t)
+  const other = createAgent(w.s.db, w.alice.id, 'box-b')
+  const WebSocket = (await import('ws')).default
+  const ws = new WebSocket(w.s.base.replace('http', 'ws') + '/ws')
+  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej) })
+  // Both sent before the first can finish: each may announce for its device.
+  ws.send(JSON.stringify({ op: 'hello', token: w.box.token, cursor: null, approval_kinds: ['passkey'] }))
+  ws.send(JSON.stringify({ op: 'hello', token: other.token, cursor: null, approval_kinds: ['passkey'] }))
+  await wait(150)
+  ws.close()
+  await wait(100)
+  assert.equal(deviceUnderstandsKind(w.s.db, w.box.deviceId, 'passkey'), false)
+  assert.equal(deviceUnderstandsKind(w.s.db, other.deviceId, 'passkey'), false)
+})
