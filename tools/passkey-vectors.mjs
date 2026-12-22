@@ -65,6 +65,8 @@ fx.passkey = {
     wrong_rp_id: bad('rpIdHash is of another relying party.', 'rp_id', assertion(tap, { rpId: 'evil.example' })),
     wrong_origin: bad('The assertion was made on another origin.', 'origin', assertion(tap, { clientData: { origin: 'https://evil.example' } })),
     cross_origin_true: bad('crossOrigin true: made inside another site\'s frame.', 'cross_origin', assertion(tap, { clientData: { crossOrigin: true } })),
+    cross_origin_null: bad('crossOrigin present and not false: null.', 'cross_origin', assertion(tap, { clientData: { crossOrigin: null } })),
+    cross_origin_string: bad('crossOrigin present and not false: the string "false".', 'cross_origin', assertion(tap, { clientData: { crossOrigin: 'false' } })),
     top_origin_present: bad('topOrigin present, whatever its value.', 'cross_origin', assertion(tap, { clientData: { topOrigin: ORIGIN } })),
     backup_eligible_changed: bad('BE set on a key enrolled as not backup eligible.', 'backup_eligible', assertion(tap, { flags: UP | UV | BE })),
     backup_eligible_cleared: bad('BE clear on a key enrolled as backup eligible.', 'backup_eligible', assertion(tap, { flags: UP | UV }), { key: 'syncable' }),

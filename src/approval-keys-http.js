@@ -260,7 +260,7 @@ export async function handleApprovalKeysRoute(ctx, req, res, url, who) {
   if (path === '/approval-keys' && req.method === 'GET') {
     const rows = db.prepare('SELECT * FROM approval_keys WHERE user_id=? ORDER BY id').all(who.userId)
     // The answer depends on who asks. One of the account's own apps gets
-    // every key. Anything else (a box, an integration, a kind of device
+    // every key. Anything else (a box, or a kind of device
     // added later) gets enclave keys only, with exactly the fields it has
     // always had: a box that builds a verifier from this list must never be
     // handed a key whose signatures it cannot check.

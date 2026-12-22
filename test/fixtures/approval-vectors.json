@@ -67,7 +67,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEQCIHI5aG9CgBecrOR14ljVi29tqqBMTRiusVVCCuz-2TE7AiBxtgvJ4k2DsB3rjFMWsN5cNBbjRyjr5xNQnfjSEVcA2w",
+        "signature": "MEQCIBPVcjTV7CU_O-bf6gb7ly6Mz48QpYRO3dT0SxGyFcotAiAdThAw7ifhFQ_VsWcqPtMSUn4lbKhf2D_AuV4AKw4Mxg",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -84,7 +84,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Yes\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":\"cm_def456\"},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"3b4138bc5f9e4d49f9eb9ca5640a6dd12589651e605f13d7086e42a8509819ef\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEQCID4UOaBrb4pX-pXwN0ffQSNJTzLZT-IwTrRivPHFCXFqAiA48yzLlwKnt8v_AbB9d9qg50uSsF6eeSGK9wm7Yx7ahg",
+        "signature": "MEUCIHZBVDx32uUmv_nwYst60X_m6mz1th8gdySe4pedoC1_AiEAi-JCDGYKtCdpSXhoJEf92EoR0sbSvqI-N1Q_mM_cENY",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiYVhzdjZQZzcwbXlCVUI2OHdMYUxCb041MGFwazZfSXlRcXJLM3dTcDNscyIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -101,7 +101,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"signed_at\":1790000000000,\"subject\":{\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"op\":\"attach_key\"},\"type\":\"account\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQCkjiJpNSKYMSolfyUiI-cgErGELiMW-f1r8T3jKRecOAIgI_2ZqWQfPwufbnfQfISqB51ztSpcUMW2DeznuJs95x4",
+        "signature": "MEQCIDke7TE7CpmveOjx72Wo9jIZqueVP0MO9kEI_Nl8_xoWAiB-27uxRmR5cGEuvTDF4tp92WDJPX3RXSnJ-WEile_tig",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiSGJPWW5ONzh4VzZsSHJzTGpOTDYxa2NKN0hZWXQ5RVpXVWg5bjNIcUI1cyIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -118,7 +118,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"signed_at\":1790000000000,\"subject\":{\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"op\":\"revoke_key\"},\"type\":\"account\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIHLyxLW_zvtVyOvTF6S5f_tCoVEAL8b9tzSdg2F7_u2uAiEAwqOj8sa8dzUW79wwcAiyyhDamsqMNTRxc5bYcV_ZBz4",
+        "signature": "MEUCIQCHYtBAv-LCXiGAF0DUebuYZ_kwTgtyKicMnglqvf3N4wIgaVnmZFlQI_n1oiIGiBZl33cvu-DU6bUFLX3sQ5pLzeo",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQlRNa3Qtd2R5X1JUZmZQUjRHVmxtT0N3cmF4ZllqODYxQmJsU25ienVRUSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -135,7 +135,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQCoiL12Kf71Cv_0QziFN-lhkQW4sLexmou_J_pHdLRKGgIgXW_CX-8paejN76yappA0wVTegGusd_SgYd66frhfMVM",
+        "signature": "MEUCIQDhjigarJuuPH3oxslEBELUX_FyVx9gVLE5TDNUDDqAEwIgUqKCIuAuqZyUS2KuCUAZSpJxm2467MyiYM47AKQ-bxY",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -152,7 +152,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQColZvT3ToOeFeUOMbSPwBPHUnn7Vxsi9UOWxw8gWIw2wIgOXeAdIOm51nQ3vnfcrdYzIaF7B9JHTYEiAOkasukw8c",
+        "signature": "MEYCIQDSWJwXyrWm5604oOHYbAcaD7K8nintvXeHKMe3do7ZpQIhAP7SqPzsZhYHJY1hnvQYrvP6K_IMbECJTf_8rW5Fouhw",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIn0"
@@ -169,7 +169,7 @@
         "key": "device_bound",
         "stored_sign_count": 41,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQDze-MmUu9W1SJ46Lz1-NQcEWHsewJ944pVrLB9k042oQIgaivFZzCJ7SiWqcV2V3M2gByNQQ2oK_uwvxbWsEOEpr0",
+        "signature": "MEUCIDK4Ea-_0mQp_YO8Iy5-Fjr7WLW5ilbajn-2C61608HyAiEAvMDz31RAhnELtoLHkoaiY3xWldmEc8fCP1Hq7PKNKic",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAKg",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -186,7 +186,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEYCIQDzSboFxIyS8Og0AeiP3irXpp6uK1g5mhzDnrzIrViFUgIhAIPgcVB5iaV2m4UND404j3wV-2KoDR69kkO87_YetYcQ",
+        "signature": "MEUCIQDnGxVqFwdieDZmW6R13HttlCJqCFNmGr3cDg51P8-PrQIgNGi9tx7Mi8zfdWyT4YmCUOTQ0GmZDqa3ZkWAXj9grBs",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -203,7 +203,7 @@
         "key": "device_bound",
         "stored_sign_count": 9,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEQCIBtalOEv6EmlpRA5mTYT4_pcv9Czm5w-smMl4wQBVdbGAiBpW5Hwnv5_o2x5VqZMMY03q1_gQBapM7a65sasgGqFFg",
+        "signature": "MEUCIG-A4NokX0yzwnbb7rTuKjGFyTIhB7egHnHn-LWIO_vlAiEAhTMosty__duVtFXjD3nBHhOoWw9iu4PTXAQroRNoT6E",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAABQ",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -220,7 +220,7 @@
         "key": "device_bound",
         "stored_sign_count": 9,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEQCIHtVUvwASNujYS-abLh37O-ZykfewMUSYqn9jo36ET49AiA1XnPegJqmLg017PnPkHsz_d5onFkLYbGjI0u7ls-LHQ",
+        "signature": "MEYCIQCzljdw93Xs4ilgTGTtwtbXQMpRvyjFXBFRhexpX-sSCwIhAPNFo0U6L8ddMk8GdIynKI7smFEoMOgaaL4NI8iDdhph",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAACQ",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -237,7 +237,7 @@
         "key": "syncable",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQCj6nqnRWM02YrBjjksn77Z-jheOvFolCyZ7ujBS130mQIgBNwagrxr9zMQ4Cf19B3qKeXYY22uYMdtIu_fKh0gkX0",
+        "signature": "MEUCIQCJohZCH0K-e5ksvR0QtB_7iEvr6O4hJQuEbp9vwrHx0wIgfe9XAoM4tWNL4CHLYSXRTfBBd7SPwuuqHLMzSI824Yo",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgdAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -254,7 +254,7 @@
         "key": "syncable",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEYCIQDBDdmTDYNW3In-WOg1nihaU-SwebRD0M3NUp-iZFluAQIhALLfa0NtpCq7D3QFoTrYnymqesRVeeCRn9tcOFaIMbsZ",
+        "signature": "MEUCIA2Cdv59dkzEYR7Tv_kyBv0ksvCNJmmsGR83lO5BFv9rAiEA1AhkmfSiDCiTJJetfjzNK33eISifwbwATe4UvUpbciM",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgNAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -271,7 +271,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIHKCB4E4n3RuPPTGzFhiYbTqUS_iRAFYXqizA_NAI2WWAiEAnvJjOI-gPBZdCF4GZrRZgop-UE4n4zUn18rilPe_H5g",
+        "signature": "MEYCIQCuMgtFRsS4aUrI_NhU8FdMk5zzNo1BQqeyeQe-NQJ3xAIhANIAwYEarulY-eIaXZQ9CIKb_dIIY71za3h7zIkHOIlo",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiYVhzdjZQZzcwbXlCVUI2OHdMYUxCb041MGFwazZfSXlRcXJLM3dTcDNscyIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -286,7 +286,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQCCt_qrwiFHsPVTFx5kxBPWVEv1ZhAXtTfMBofe4M_ogwIgN4UOtEcpJLmnwL-Y40mWzmrenPD2JL7ELz_IWwIHqJk",
+        "signature": "MEUCIQCxUyjGybsX7rK23Gc2ocQHijQYUZFT-75AejOQAXgZQwIgV_KOtAeUicv5nk_6zDbLMS-lzEMxQQnRyIKlovXJhbs",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgEAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -301,7 +301,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQCqGYpdEqQazVR8Zmzdz0EiPymNVN4Q9M9JwbMUBFGF-AIgRZvbWnEyAJRYUgr7IeNuKVdRXJZmawRFmA2bDCEGXo0",
+        "signature": "MEUCIFj11TCaJIiDCoGZTmc93yx6YlkDPcIHLsL-bIvelyw_AiEA_aHJ-uemk8Cnd6Yj1UqJ5ZFy26j7xjI3Ur4pQVSsZu0",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgBAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -316,7 +316,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEQCIFt7T3K5JRXvuUnysXokqf4I4LDGtLuR6QBZVQfVaYsAAiAzjMDFIDd7kIi2DpF72elG3l9J6XH95f_EbZ9YQQXKBA",
+        "signature": "MEUCIQDvQDhaG9tY8VLlTpy1wABLRnhJfa1pIhaDcbZ7uj3hfgIgMX6wF6RwV3OhP6Yx4OGuMuFbq6JzmHibP_wnMq9IYFg",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -331,7 +331,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIAlaipJuVgdz1tFEYFhVKJuMPFLYlPoTffAPLJQCJNe0AiEA5913q_tONB1qRd2ZFdpmdCDFfKes0Xx1FeHur9eyp4U",
+        "signature": "MEQCIGWiGdBxkTjrivU7RcdQ1vLh_ivMtXFm-KT1WknoC3Q5AiBUWymGhywagGgkC2Nw5_vC55mVUZpqCRSQqeimYVVeiw",
         "webauthn": {
           "authenticator_data": "nBgN4M1pnueIl8R8_bPn7h11kG4xt3RqR0fepTaQmDcFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -346,7 +346,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIConb8_I7PUQFbpobHtizHyyT55EWjYdgQV9pge-FCS7AiEAmIsW_EOdlsNt_WWV2M-4Es_6wCF_p_wk09BfcmvIE7o",
+        "signature": "MEUCIQDI14yi3rPQTapwpsgfOczrQJXrsS_KQVzsBBSv-jTHmgIgZB_XB2Dq3E9bh2heviAh06xxqlVT8_1f-Ys66_oYJvA",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vZXZpbC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -361,10 +361,40 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIFBpspJqHe3Yb4a8M11XogjY-tFC2m6ylhLvcahke6jdAiEA8e48-jCut0zWRacInAs1L_eUdkSR7OtK4QREGPGMpNI",
+        "signature": "MEUCIQDWzUSVuuMYw4HotKx6cldlzUqGvM3f-PLvJSr3cHnh6AIgWt16_IAeQN2zGcc6Z_X6HLiRdMclxEzrFxN63NoGjxQ",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOnRydWV9"
+        },
+        "expect": {
+          "ok": false,
+          "detail": "cross_origin"
+        }
+      },
+      "cross_origin_null": {
+        "note": "crossOrigin present and not false: null.",
+        "key": "device_bound",
+        "stored_sign_count": 0,
+        "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
+        "signature": "MEQCIAf5VQAcCC-W78LrBdZkYKSPV3-HpT7yZyOUkn_RBDhJAiAW8JytxtnmDKsLS58sFQGMyKzf2wVU1fn6SdCaOfsrNg",
+        "webauthn": {
+          "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
+          "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOm51bGx9"
+        },
+        "expect": {
+          "ok": false,
+          "detail": "cross_origin"
+        }
+      },
+      "cross_origin_string": {
+        "note": "crossOrigin present and not false: the string \"false\".",
+        "key": "device_bound",
+        "stored_sign_count": 0,
+        "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
+        "signature": "MEYCIQCYuNdSYbeG-rXig11Npw88IjKdnHTDY1WEDjxwlMT6CQIhAMVjL-NQmb00-7nEvsHccjB-LQ1kST2Pw0N2LtLUK9gM",
+        "webauthn": {
+          "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
+          "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOiJmYWxzZSJ9"
         },
         "expect": {
           "ok": false,
@@ -376,7 +406,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQDphQItPdtAOvWGXqbAkU0y3kBSVoYIuDmPT52rsZD4_QIgXi6RMXpWLbU_E1r9fLYkL7OimlQ5erX-GSS1dhHJb2I",
+        "signature": "MEQCIHnqsxVW6HItTZB8pI1pFPNziZ-RFsSKuioVom-ahBTdAiBnU8oZhsoe9RURwQq-72uBEfRUoIe5uhHDlQd_d-x_ag",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlLCJ0b3BPcmlnaW4iOiJodHRwczovL2NoYXQuZXhhbXBsZSJ9"
@@ -391,7 +421,7 @@
         "key": "device_bound",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEQCIHzMDue3lUHxevVylvsHlnCbDpkNFAw3uny30JOwODX3AiAmhexOeANdFSoHmDLGCcRPlGc4rlrikTl_flH49a31HA",
+        "signature": "MEYCIQD-pTq41Wr_1Q_sKlZQ8vl2V5BWQ7O6i2t3J5RTeb3zzQIhAKieJBI5GPxkb5ukWrG0HeqLY0ulS4l3h3H187d3_ell",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgNAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -406,7 +436,7 @@
         "key": "syncable",
         "stored_sign_count": 0,
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQDeaAdZsjrWlCpRp4RqmxD5h224XMn2-sIslIY1sAZx-gIgDlQKL2Y6UbPvzoWKL4cSv-XfIdvb3TI0pJl-q-G8sB8",
+        "signature": "MEQCIDwWcbNRF-4HSQWWYHBVqwP7OREIYUpmWLTbjPa0Q-SPAiBcYnOFj_i30O6NWP7Lbc0xQsakTKo4oo6XhRk3ZOtUrg",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
@@ -436,7 +466,7 @@
       "note": "NEVER FORWARDED. What software that predates passkeys does with a passkey approval. A box's approval gate takes only exactly {statement, signature} and refuses this approval, with its webauthn member, as bad_statement. The reference verifier (tools/approval-verify.mjs) ignores the extra member and checks the signature over the statement's bytes, which fails: signature. Both read as forged and count towards a box's lockdown, so a journal never sends a passkey approval to a box that has not announced that it understands them.",
       "approval": {
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
-        "signature": "MEUCIQDYuWjEMg7HUB19of2ewqQ5nIk2KzexHGHzn8D1uuZ5ggIgVnh0JSNGXbX0061GsNUl5yTVdMnu1b4Ov2binKe_Z1c",
+        "signature": "MEUCIQDnt-Zgd4cMwQrZsHjm5CCht1ii44bR5_kfFyV_iUhdzQIgYj25ZNRLYe8EfrOQa8hG43khf73TBb0aPNSCHWIgGaQ",
         "webauthn": {
           "authenticator_data": "jS6zLZBwGFz565ZvUlxuxlc6Q7mKsRBBnbnSjzOzTjgFAAAAAA",
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
