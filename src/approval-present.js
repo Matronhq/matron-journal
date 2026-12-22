@@ -16,6 +16,9 @@
 // `key_id`: an unsigned tap, which a locked box refuses without counting,
 // never a forged one.
 //
+// A box that may act on the journal's word (not protected, not locked) is
+// told that much instead: `journal_verified: "passkey"` (journalVouches).
+//
 // The decision is made when the comment is presented, from what the device
 // announces at that moment, not from what was true when the tap was stored:
 // a bridge rolled back to an older version reads the same tap as unsigned.
@@ -27,7 +30,7 @@
 // integration-text.js shapeComment (item reads, write replies, search) and
 // shapeEvent (replay, history, live delivery), which test/approval-
 // present.test.js walks.
-import { keyKindOf, KIND_ENCLAVE } from './approval-keys.js'
+import { keyKindOf, KIND_ENCLAVE, KIND_PASSKEY } from './approval-keys.js'
 
 // The kinds an agent may announce. `enclave` is what every bridge that
 // checks signatures understands, announced or not.
@@ -106,13 +109,38 @@ function signerOf(comment) {
 export function presentStoredApproval(db, comment, reader) {
   if (comment == null || typeof comment !== 'object') return comment
   if (reader?.kind === 'client') return comment
+  // `journal_verified` is this function's word alone: whatever a comment
+  // arrives carrying under that name is dropped before anything is decided.
+  if ('journal_verified' in comment) {
+    const { journal_verified: _dropped, ...kept } = comment
+    comment = kept
+  }
   const signer = signerOf(comment)
   if (signer === null) return comment
   const kind = signer === undefined ? null : keyKindOf(db, signer)
   if (kind === KIND_ENCLAVE) return comment
   if (kind != null && reader?.kind === 'agent' && deviceUnderstandsKind(db, reader.deviceId, kind)) return comment
   const { signed: _signed, key_id: _keyId, ...rest } = comment
-  return 'approval' in comment ? { ...rest, approval: null } : rest
+  const out = 'approval' in comment ? { ...rest, approval: null } : rest
+  return journalVouches(db, signer, kind, reader) ? { ...out, journal_verified: KIND_PASSKEY } : out
+}
+
+// Whether the stripped tap is marked `journal_verified: "passkey"` for this
+// reader: the journal checked the passkey's signature when it stored the
+// tap, and says so to a box that cannot check it and does not have to.
+//
+// Only for a passkey that is live and not suspended right now (a passkey
+// revoked or suspended after the tap vouches for nothing), and only for an
+// agent device of the key's own account that is neither protected nor in
+// locked mode: those boxes act on signatures they check themselves, never
+// on the journal's word. The mark is not `signed`: software that predates
+// it reads an unsigned tap, as before.
+function journalVouches(db, signer, kind, reader) {
+  if (kind !== KIND_PASSKEY || reader?.kind !== 'agent' || !Number.isInteger(reader.deviceId)) return false
+  const key = db.prepare('SELECT user_id FROM approval_keys WHERE key_id=? AND kind=? AND revoked_at IS NULL AND suspended_at IS NULL').get(signer, KIND_PASSKEY)
+  if (!key) return false
+  const box = db.prepare("SELECT protected, locked FROM devices WHERE id=? AND user_id=? AND kind='agent'").get(reader.deviceId, key.user_id)
+  return !!box && box.protected !== 1 && box.locked == null
 }
 
 // Whether a journal frame is an item marker whose comment presentStored-
