@@ -72,10 +72,10 @@ fx.passkey = {
       { ...assertion(tap), signature: fx.statements.item_tap.signature }),
   },
   old_verifier: {
-    note: 'NEVER FORWARDED. A verifier that predates passkeys checks an approval as exactly {statement, signature} over the statement bytes: this one fails its shape check (bad_statement), and with the webauthn member removed fails its signature check (signature). Both read as forged and count towards a box\'s lockdown, so a journal never sends a passkey approval to a box that has not announced that it understands them.',
+    note: 'NEVER FORWARDED. What software that predates passkeys does with a passkey approval. A box\'s approval gate takes only exactly {statement, signature} and refuses this approval, with its webauthn member, as bad_statement. The reference verifier (tools/approval-verify.mjs) ignores the extra member and checks the signature over the statement\'s bytes, which fails: signature. Both read as forged and count towards a box\'s lockdown, so a journal never sends a passkey approval to a box that has not announced that it understands them.',
     approval: assertion(tap),
-    expect_with_webauthn: 'bad_statement',
-    expect_without_webauthn: 'signature',
+    expect_gate: 'bad_statement',
+    expect_verifier: 'signature',
   },
 }
 

@@ -5494,9 +5494,11 @@ does not go up means the credential may have been copied.
 `test/fixtures/approval-vectors.json` has a `passkey` section made with the
 same throwaway key: an assertion for each statement a passkey is meant to
 sign, one for each failure above, the counter cases, a passkey backed up
-after enrolment, and `old_verifier`, an assertion a verifier that predates
-passkeys must refuse as `bad_statement` (with its `webauthn` member) and
-`signature` (without it), which is why the rule above exists.
+after enrolment, and `old_verifier`, an assertion as software that predates
+passkeys reads it: a box's approval gate, which takes only exactly
+`{statement, signature}`, refuses it as `bad_statement`, and the reference
+verifier (`tools/approval-verify.mjs`), which ignores the extra member,
+as `signature`. Both count as forged, which is why the rule above exists.
 `tools/passkey-vectors.mjs` writes the section.
 
 ### Checking an approval

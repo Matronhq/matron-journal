@@ -433,7 +433,7 @@
       }
     },
     "old_verifier": {
-      "note": "NEVER FORWARDED. A verifier that predates passkeys checks an approval as exactly {statement, signature} over the statement bytes: this one fails its shape check (bad_statement), and with the webauthn member removed fails its signature check (signature). Both read as forged and count towards a box's lockdown, so a journal never sends a passkey approval to a box that has not announced that it understands them.",
+      "note": "NEVER FORWARDED. What software that predates passkeys does with a passkey approval. A box's approval gate takes only exactly {statement, signature} and refuses this approval, with its webauthn member, as bad_statement. The reference verifier (tools/approval-verify.mjs) ignores the extra member and checks the signature over the statement's bytes, which fails: signature. Both read as forged and count towards a box's lockdown, so a journal never sends a passkey approval to a box that has not announced that it understands them.",
       "approval": {
         "statement": "{\"action\":\"Approve\",\"item\":{\"id\":\"it_abc123\",\"num\":7,\"reply_to\":null},\"journal\":\"journal.example\",\"key_id\":\"7734f909e9f544078132cf4d9007db7ffc0b4a36a266f3e0488477995ee3552f\",\"nonce\":\"q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8k\",\"prompt_digest\":\"ed21b0d465a1c26c16a5800898c5e792473adf2eb04fd99cdbe015cd80200702\",\"signed_at\":1790000000000,\"subject\":{\"box\":\"box-a\"},\"type\":\"item_tap\",\"user\":\"alice\",\"v\":1}",
         "signature": "MEUCIQDYuWjEMg7HUB19of2ewqQ5nIk2KzexHGHzn8D1uuZ5ggIgVnh0JSNGXbX0061GsNUl5yTVdMnu1b4Ov2binKe_Z1c",
@@ -442,8 +442,8 @@
           "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiVE1aM1dLeThIcTBIbWhxaEJjSDRMcWp5c0tFR1I1YkoyVlR0TjJURHdaQSIsIm9yaWdpbiI6Imh0dHBzOi8vY2hhdC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
         }
       },
-      "expect_with_webauthn": "bad_statement",
-      "expect_without_webauthn": "signature"
+      "expect_gate": "bad_statement",
+      "expect_verifier": "signature"
     }
   }
 }

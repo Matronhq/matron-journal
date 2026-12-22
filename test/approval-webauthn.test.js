@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { verifyAssertion, signCountVerdict, validWebauthnShape, challengeOf } from '../src/approval-webauthn.js'
 import { parseStatement, verifySignature } from '../src/approvals.js'
+import { verifyApproval } from '../tools/approval-verify.mjs'
 
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/approval-vectors.json', import.meta.url), 'utf8'))
 const pk = fx.passkey
@@ -43,8 +44,18 @@ test('a passkey signature never verifies as a signature over the statement', () 
     assert.equal(verifySignature(pk.keys[v.key].public_key, v.statement, v.signature), false, name)
   }
   const old = pk.old_verifier
-  assert.equal(old.expect_with_webauthn, 'bad_statement')
-  assert.equal(old.expect_without_webauthn, 'signature')
+  // A box's gate refuses anything but exactly {statement, signature}; the
+  // gate lives in the bridge, whose own test runs this vector through it.
+  assert.equal(old.expect_gate, 'bad_statement')
+  assert.deepEqual(Object.keys(old.approval).sort(), ['signature', 'statement', 'webauthn'])
+  // The reference verifier ignores the extra member and fails the signature.
+  const expectTap = { journal: 'journal.example', user: 'alice', type: 'item_tap', subject: { box: 'box-a' }, item_num: 7, action: 'Approve', reply_to: null }
+  const keys = { keys: [{ key_id: fx.key_id, public_key: fx.public_key, name: 'test' }] }
+  const at = { now: JSON.parse(old.approval.statement).signed_at + 1000, maxAgeMs: 60000 }
+  assert.deepEqual(verifyApproval(old.approval, { keys, expect: expectTap, ...at }), { ok: false, reason: old.expect_verifier })
+  assert.equal(old.expect_verifier, 'signature')
+  // The verifier is sound on the same statement signed as an app signs it.
+  assert.equal(verifyApproval(fx.statements.item_tap, { keys, expect: expectTap, ...at }).ok, true)
   assert.equal(verifySignature(fx.public_key, old.approval.statement, old.approval.signature), false)
   assert.equal(verifyAssertion(storedKey('device_bound'), old.approval.statement, old.approval.signature, old.approval.webauthn).ok, true)
 })
