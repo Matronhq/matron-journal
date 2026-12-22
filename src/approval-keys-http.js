@@ -68,9 +68,12 @@ const keyView = (r) => ({
 // `synced`: the credential can be backed up to a cloud account (so it is
 // probably a synced passkey); `backed_up`: the journal has seen it say that
 // it is.
+// A passkey's credential id is not a secret (every site that holds a passkey
+// hands its ids to any browser that asks), and a browser that did not make
+// the passkey needs it to ask the authenticator for an assertion.
 const clientKeyView = (r) => ({
   ...keyView(r), kind: r.kind,
-  ...(r.kind === KIND_PASSKEY && { rp_id: r.rp_id, origin: r.origin, synced: !!r.backup_eligible, backed_up: !!r.backed_up, suspended_at: r.suspended_at ?? null }),
+  ...(r.kind === KIND_PASSKEY && { credential_id: r.credential_id, rp_id: r.rp_id, origin: r.origin, synced: !!r.backup_eligible, backed_up: !!r.backed_up, suspended_at: r.suspended_at ?? null }),
 })
 
 // The kinds of key this journal can enrol. An app offers to make a passkey

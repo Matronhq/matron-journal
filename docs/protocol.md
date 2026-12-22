@@ -5446,7 +5446,9 @@ no passkey can be enrolled and `kinds` lists only `enclave`.
   | `consent` | no |
 - **`approval_key_id` is only ever an enclave key's** (*Locked boxes*).
 - **`GET /approval-keys` depends on who asks.** A client gets every key.
-  Each has `kind`; a passkey also has `rp_id` and `origin` (the
+  Each has `kind`; a passkey also has `credential_id` (not a secret: a browser that did not
+  make the passkey, such as one a synced passkey reached later, needs it to
+  ask for an assertion), `rp_id` and `origin` (the
   relying-party id and exact web origin it was made for), `synced` (the
   credential can be backed up to a cloud account), `backed_up` (the journal
   has seen it say it is) and `suspended_at` (ms, or `null`). The account's

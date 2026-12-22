@@ -120,7 +120,7 @@ test('only an enclave key approves a passkey, over the full subject; the passkey
   assert.equal(done.status, 200, JSON.stringify(done.json))
   assert.deepEqual({ ...done.json.key, created_at: 0 }, {
     key_id: key.keyId, public_key: key.publicKey, alg: 'ES256', name: 'laptop browser', device_id: w.browser.deviceId, enrolled_via: 'device', created_at: 0, revoked_at: null,
-    kind: 'passkey', rp_id: TEST_RP_ID, origin: TEST_WEB_ORIGIN, synced: true, backed_up: false, suspended_at: null,
+    kind: 'passkey', credential_id: 'AQIDBA', rp_id: TEST_RP_ID, origin: TEST_WEB_ORIGIN, synced: true, backed_up: false, suspended_at: null,
   })
   const row = keyRow(s, key.keyId)
   assert.deepEqual([row.kind, row.credential_id, row.backup_eligible, row.backed_up, row.sign_count, row.enrolled_by], ['passkey', 'AQIDBA', 1, 0, 0, w.key.keyId])
