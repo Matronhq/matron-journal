@@ -13,6 +13,7 @@ import {
 import { createAgent, createClientDevice } from '../src/auth.js'
 import { upsertConversation } from '../src/journal.js'
 import { hasActiveKey } from '../src/approval-keys.js'
+import { announceApprovalKinds, forgetApprovalKinds } from '../src/approval-present.js'
 import { parseWebOrigins, exactOrigin, validCredentialId } from '../src/approval-passkeys.js'
 import { lockAccount } from '../src/panic-lock.js'
 
@@ -176,6 +177,52 @@ test('a passkey signs a step-up tap the journal checks; the box reads it as an u
   // A step-up tap with no approval is still refused.
   const bare = await s.http(`/items/${(await w.ask()).id}/comments`, { method: 'POST', token: w.browser.token, body: { action: 'Yes' } })
   assert.deepEqual([bare.status, bare.json], [403, { error: 'approval_required' }])
+})
+
+test('a protected or locked box that announces it checks passkeys gets the tap, signature and all, for as long as it announces', async (t) => {
+  const w = await withPasskey(t)
+  const { s } = w
+  const subject = { op: 'protect_device', device: String(w.box.deviceId), on: 'true' }
+  const protect = await signAccount(s, { token: w.phone.token, key: w.phone.key, subject })
+  assert.equal((await s.http(`/devices/${w.box.deviceId}/protected`, { method: 'POST', token: w.phone.token, body: { on: true, approval: protect } })).status, 200)
+  const passkeyTap = async (item) => w.tap(item, await assertTap(s, { token: w.browser.token, key: w.passkey, item, action: 'Yes' }))
+
+  const before = await w.ask()
+  refusedKind(await passkeyTap(before), 'box_lacks_passkey_support')
+
+  // A connection that announces enclave keys only changes nothing.
+  const older = {}
+  announceApprovalKinds(s.db, w.box.deviceId, older, ['enclave'])
+  refusedKind(await passkeyTap(before), 'box_lacks_passkey_support')
+  forgetApprovalKinds(s.db, w.box.deviceId, older)
+
+  const conn = {}
+  announceApprovalKinds(s.db, w.box.deviceId, conn, ['enclave', 'passkey'])
+  const tapped = await passkeyTap(before)
+  assert.equal(tapped.status, 201, JSON.stringify(tapped.json))
+  // The box reads the stored tap with everything its own check needs.
+  const read = await s.http(`/items/${before.id}`, { token: w.box.token })
+  const stored = read.json.comments.find((c) => c.id === tapped.json.comment.id)
+  assert.deepEqual(Object.keys(stored.approval).sort(), ['signature', 'statement', 'webauthn'])
+  assert.equal(JSON.parse(stored.approval.statement).key_id, w.passkey.keyId)
+
+  // A box in locked mode, protected or not, is the same.
+  s.db.prepare('UPDATE devices SET protected=0, locked=? WHERE id=?').run(JSON.stringify({ on: true, until: null, lockdown_until: null }), w.box.deviceId)
+  assert.equal((await passkeyTap(await w.ask())).status, 201)
+
+  // A secret view stays out whatever the box announces.
+  const secret = await w.ask({ subject: { op: 'view_secret', box: 'box-a', secret: 's1' } })
+  refusedKind(await passkeyTap(secret))
+
+  // The capability ends with the connection: the next tap is refused, and
+  // the stored one reads as unsigned.
+  forgetApprovalKinds(s.db, w.box.deviceId, conn)
+  refusedKind(await passkeyTap(await w.ask()), 'box_lacks_passkey_support')
+  const again = await s.http(`/items/${before.id}`, { token: w.box.token })
+  assert.equal(again.json.comments.find((c) => c.id === tapped.json.comment.id).approval, null)
+
+  await wait()
+  assert.deepEqual(failures(s), [], 'none of these is recorded or counted')
 })
 
 test('what a passkey may not sign: a protected or locked box\'s item, a secret view, consent, account actions', async (t) => {
