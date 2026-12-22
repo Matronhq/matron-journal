@@ -5263,9 +5263,10 @@ the host statements must name (*Enabled*), `null` while approval keys are
 off.
 
 `GET /approval-keys` answers a client with every key, each with its
-`kind`, a `device` on each request and `kinds`; it answers an agent or an
-integration with `enclave` keys only and none of those additions (*Key
-kinds*).
+`kind`, a `device` on each request and `kinds`; it answers an agent with
+`enclave` keys only and none of those additions (*Key kinds*). An
+integration token cannot read it at all (`403 integration_route_forbidden`,
+see `docs/integration-identities.md`).
 
 A key: `{key_id, public_key, alg, name, device_id, enrolled_via,
 created_at, revoked_at}`. `device_id` is the client device that may sign
@@ -5455,8 +5456,7 @@ no passkey can be enrolled and `kinds` lists only `enclave`.
   passkey request also has `rp_id`, `origin` and `synced`. The answer has
   `attach_requests` (*Passkeys: attach*) and `kinds`, the kinds this
   journal can enrol: an app offers to make a passkey only when `"passkey"`
-  is listed. Anyone else (an agent, an integration, any kind of device
-  added later) gets enclave keys and enclave requests only, with exactly
+  is listed. Anyone else (an agent, or any kind of device added later) gets enclave keys and enclave requests only, with exactly
   the fields they had before kinds, and neither `attach_requests` nor
   `kinds`. A box that builds a verifier from this list is therefore never
   handed a key whose signatures it cannot check; a box learns passkeys only
@@ -5606,8 +5606,9 @@ when it was enrolled:
    synced;
 4. `client_data_json` is a JSON object with `type` `"webauthn.get"` and
    `origin` equal to the key's stored origin;
-5. `crossOrigin` is absent or `false` (browsers write `false` into every
-   assertion the page makes itself), and there is no `topOrigin` member;
+5. `crossOrigin` is absent or exactly `false` (browsers write `false`
+   into every assertion the page makes itself; `true`, `null` or any other
+   value is refused), and there is no `topOrigin` member;
 6. `challenge` is the unpadded base64url of SHA-256 of the statement string;
 7. the signature verifies under the key.
 

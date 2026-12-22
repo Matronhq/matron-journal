@@ -88,9 +88,10 @@ export function verifyAssertion(key, statement, signature, webauthn) {
   if (clientData.type !== 'webauthn.get') return refuse('type')
   if (clientData.origin !== key.origin) return refuse('origin')
   // Browsers write `"crossOrigin": false` into every assertion made by the
-  // page itself, so only `true` is refused; a `topOrigin` is only ever
-  // present for an assertion made inside another site's frame.
-  if (clientData.crossOrigin === true || Object.hasOwn(clientData, 'topOrigin')) return refuse('cross_origin')
+  // page itself, so absent and `false` pass and anything else is refused;
+  // a `topOrigin` is only ever present for an assertion made inside
+  // another site's frame.
+  if ((Object.hasOwn(clientData, 'crossOrigin') && clientData.crossOrigin !== false) || Object.hasOwn(clientData, 'topOrigin')) return refuse('cross_origin')
   if (clientData.challenge !== challengeOf(statement)) return refuse('challenge')
 
   let verified = false

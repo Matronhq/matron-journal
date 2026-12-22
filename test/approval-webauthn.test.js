@@ -32,6 +32,7 @@ test('every passkey vector gets the answer it names', () => {
 test('the vectors cover what must exist before a passkey can sign', () => {
   const details = new Set(Object.values(pk.assertions).filter((v) => !v.expect.ok).map((v) => v.expect.detail))
   for (const d of ['challenge', 'flags', 'type', 'rp_id', 'origin', 'cross_origin', 'backup_eligible', 'signature']) assert.ok(details.has(d), d)
+  for (const name of ['cross_origin_true', 'cross_origin_null', 'cross_origin_string', 'top_origin_present']) assert.equal(pk.assertions[name].expect.detail, 'cross_origin', name)
   const counters = new Set(Object.values(pk.assertions).filter((v) => v.expect.ok).map((v) => v.expect.counter))
   assert.deepEqual([...counters].sort(), ['advanced', 'none', 'regressed'])
   for (const name of ['item_tap', 'item_tap_reply', 'attach_key', 'revoke_key', 'cross_origin_false', 'backed_up_later', 'counter_none']) assert.equal(pk.assertions[name].expect.ok, true, name)
