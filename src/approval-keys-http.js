@@ -185,14 +185,15 @@ function announceAttach(ctx, who, key) {
 
 // A passkey proved itself on a new sign-in and waits for an enclave key to
 // let it move there: pushed, so the phone or Mac can show the approval.
-function announceAttachAsk(ctx, who, key) {
+function announceAttachAsk(ctx, who, key, requestId) {
   const row = ctx.db.prepare('SELECT name, created_at FROM devices WHERE id=?').get(who.deviceId)
   fileNotice(ctx, {
     userId: who.userId,
     title: `Approve passkey on ${row?.name ?? 'a new sign-in'}: ${key.name} ${key.key_id.slice(0, 8)}`,
     body: `The passkey ${passkeyLabel(key)} asks to be used from **${plainText(row?.name ?? 'a device')}**, which signed in${row?.created_at ? ` at ${shortTime(row.created_at)}` : ''}. `
       + 'Approve it on a phone or Mac that has an approval key, within ten minutes. If you did not just sign in on that browser, do not approve it: sign that device out and change your password.',
-    idemKey: `approval-key:attach-ask:${key.key_id}:${who.deviceId}`,
+    // One per request: a later ask from the same browser is told again.
+    idemKey: `approval-key:attach-ask:${requestId}`,
     push: true,
   })
 }
@@ -538,12 +539,15 @@ export async function handleApprovalKeysRoute(ctx, req, res, url, who) {
         db.prepare('INSERT INTO approval_attach_requests(id, user_id, key_id, device_id, created_at) VALUES(?,?,?,?,?)').run(id, who.userId, r.keyId, who.deviceId, now)
         return { ok: true, pending: id, row: key }
       }
+      // A passkey already on this device: nothing moved, nothing to announce.
+      if (r.kind === KIND_PASSKEY) return { ok: true, unchanged: true, row: key }
       db.prepare('UPDATE approval_keys SET device_id=? WHERE key_id=? AND revoked_at IS NULL').run(who.deviceId, r.keyId)
       return { ok: true, row: keyRow(db, r.keyId) }
     })()
     if (!out.ok) return send(res, out)
+    if (out.unchanged) { json(res, 200, { key: clientKeyView(out.row) }); return true }
     if (out.pending) {
-      announceAttachAsk(ctx, who, out.row)
+      announceAttachAsk(ctx, who, out.row, out.pending)
       json(res, 202, { key: clientKeyView(out.row), attach_request: { id: out.pending } })
       return true
     }

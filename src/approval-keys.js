@@ -225,6 +225,13 @@ export function consumeNonce(db, who, nonce, now = Date.now()) {
     .run(now, nonce, who.userId, who.deviceId, now - NONCE_TTL_MS).changes > 0
 }
 
+// Whether consumeNonce would succeed now, without spending it.
+function nonceSpendable(db, who, nonce, now = Date.now()) {
+  if (typeof nonce !== 'string') return false
+  return !!db.prepare('SELECT 1 FROM approval_nonces WHERE nonce=? AND user_id=? AND device_id=? AND used_at IS NULL AND created_at > ?')
+    .get(nonce, who.userId, who.deviceId, now - NONCE_TTL_MS)
+}
+
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 // Same keys, same string values. Subjects are flat objects of strings
@@ -352,7 +359,7 @@ function check(ctx, who, approval, expect, { anyDevice = false, passkey = false 
   if (!signedInTime(db, who, st, now)) return invalid('mismatch')
   let after = null
   if (isPasskey) {
-    const p = passkeySteps(ctx, key, approval, passkey)
+    const p = passkeySteps(ctx, who, st, key, approval, passkey)
     if (!p.ok) return p
     after = p.after
   } else if (!verifySignature(key.public_key, approval.statement, approval.signature)) return invalid('signature')
@@ -369,13 +376,19 @@ function check(ctx, who, approval, expect, { anyDevice = false, passkey = false 
 // like a bad signature); then policy (may a passkey sign this at all?);
 // then the signature counter. → {ok: true, after} where `after` stores the
 // new counter and backup state once the nonce is spent, or a refusal.
-function passkeySteps(ctx, key, approval, allowed) {
+//
+// The counter is judged only for a nonce that can still be spent. The same
+// assertion sent twice (a retry after a lost answer) carries the counter
+// the first one stored, and must read as a spent nonce, not as a copied
+// authenticator.
+function passkeySteps(ctx, who, st, key, approval, allowed) {
   let publicKey
   try { publicKey = publicKeyOf(key.public_key) } catch { return invalid('signature') }
   const a = verifyAssertion({ publicKey, rpId: key.rp_id, origin: key.origin, backupEligible: !!key.backup_eligible },
     approval.statement, approval.signature, approval.webauthn)
   if (!a.ok) return a.detail === 'shape' ? invalid('bad_statement') : a.detail === 'signature' ? invalid('signature') : invalid('webauthn', a.detail)
   if (allowed !== true) return kindNotAllowed(typeof allowed === 'string' ? allowed : null)
+  if (!nonceSpendable(ctx.db, who, st.nonce, ctx.now ?? Date.now())) return invalid('nonce')
   const stored = key.sign_count ?? 0
   const verdict = signCountVerdict(stored, a.signCount)
   if (verdict === 'regressed') {

@@ -5537,6 +5537,10 @@ differences for a passkey:
   `cross_origin`, `challenge`), or `reason: 'signature'`. Both count
   towards a sign-out, like a bad signature;
 - then the policy table above (`key_kind_not_allowed`);
+- then the nonce is looked at without being spent: one that is unknown,
+  expired, another device's or already spent is `nonce` here, before the
+  counter, so the same assertion sent twice (a retry after a lost answer)
+  is never taken for a copied authenticator;
 - then the signature counter: stored 0 and asserted 0 passes and stores
   nothing; a higher counter is stored once the nonce is spent; a stored
   non-zero counter that is not exceeded suspends the passkey
@@ -5565,9 +5569,9 @@ present and nothing about what the person saw, so it does not move a
 passkey by itself. After a new sign-in the browser posts the passkey's own
 `attach_key` statement to `POST /approval-keys/attach` as an enclave key
 would. When the passkey is already on the calling device the answer is
-`200 {key}`. Otherwise the journal answers `202 {key, attach_request:
+`200 {key}`, and nothing is filed. Otherwise the journal answers `202 {key, attach_request:
 {id}}` (`ar_` and 24 hex digits), files the notice `Approve passkey on
-<device>: <name> <first 8 of key_id>`, and lists the request for the
+<device>: <name> <first 8 of key_id>` (one for each request), and lists the request for the
 account's apps in `attach_requests`: `{id, key_id, name, origin,
 created_at, device: {id, name, platform, signed_in_at}, subject}`, live
 for ten minutes, one per passkey and device. An enclave key approves it on

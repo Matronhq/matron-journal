@@ -146,9 +146,20 @@ test('a passkey signs a step-up tap the journal checks; the box reads it as an u
   assert.equal(r.status, 201, JSON.stringify(r.json))
   assert.deepEqual(r.json.comment.approval, approval, 'stored and returned to the app exactly as sent, webauthn included')
   assert.equal(keyRow(s, w.passkey.keyId).sign_count, 7)
-  // Replay: the nonce is spent.
-  const again = await w.tap(await w.ask(), approval)
-  assert.equal(again.status, 400)
+  // The same assertion again (a retry after a lost answer) is a spent
+  // nonce: it carries the counter just stored, and must not read as a
+  // copied authenticator.
+  const retry = await s.http(`/items/${(await w.ask()).id}/comments`, { method: 'POST', token: w.browser.token, body: { action: 'Yes', approval: { ...approval, statement: approval.statement } } })
+  assert.notEqual(retry.status, 201)
+  const { item: _i, ...st } = JSON.parse(approval.statement)
+  const acct = await assertApproval(s, { token: w.browser.token, key: w.passkey, type: 'account', subject: { op: 'attach_key', key_id: w.passkey.keyId }, webauthn: { signCount: 8 } })
+  assert.equal((await s.http('/approval-keys/attach', { method: 'POST', token: w.browser.token, body: { approval: acct } })).status, 200)
+  const twice = await s.http('/approval-keys/attach', { method: 'POST', token: w.browser.token, body: { approval: acct } })
+  assert.deepEqual([twice.status, twice.json], [400, { error: 'approval_invalid', reason: 'nonce' }])
+  await wait()
+  assert.equal(keyRow(s, w.passkey.keyId).suspended_at, null, 'a retry never suspends')
+  assert.equal(keyRow(s, w.passkey.keyId).sign_count, 8)
+  assert.equal(st.type, 'item_tap')
   // The box: the tap is there, with nothing to verify or to count as forged.
   const marker = await boxWs.waitFor((f) => f.kind === 'journal' && f.type === 'item' && f.payload.comment?.id === r.json.comment.id)
   assert.equal(marker.payload.comment.action, 'Yes')
@@ -363,9 +374,19 @@ test('after a new sign-in a passkey moves only when an enclave key approves, nam
   // Already on this device: an attach is a no-op, with no request.
   const noop = await s.http('/approval-keys/attach', { method: 'POST', token: again.token, body: { approval: await assertApproval(s, { token: again.token, key: w.passkey, type: 'account', subject: own, webauthn: { signCount: 7 } }) } })
   assert.equal(noop.status, 200)
+  assert.equal(notices(s, alice.id).filter((n) => n.startsWith('Approval key attached: laptop browser')).length, 0, 'no enclave-style attach notice for a passkey')
+  // A later ask from the same browser is announced again.
+  s.db.prepare('UPDATE approval_keys SET device_id=? WHERE key_id=?').run(w.browser.deviceId, w.passkey.keyId)
+  const askTitle = `Approve passkey on browser again: laptop browser ${w.passkey.keyId.slice(0, 8)}`
+  const before = notices(s, alice.id).filter((n) => n === askTitle).length
+  const second = await s.http('/approval-keys/attach', { method: 'POST', token: again.token, body: { approval: await assertApproval(s, { token: again.token, key: w.passkey, type: 'account', subject: own, webauthn: { signCount: 20 } }) } })
+  assert.equal(second.status, 202)
+  assert.equal(notices(s, alice.id).filter((n) => n === askTitle).length, before + 1)
+  s.db.prepare('UPDATE approval_keys SET device_id=? WHERE key_id=?').run(again.deviceId, w.passkey.keyId)
+  s.db.prepare('DELETE FROM approval_attach_requests').run()
   // A request dies with the sign-in that made it.
   const third = createClientDevice(s.db, alice.id, 'third', 'web')
-  await s.http('/approval-keys/attach', { method: 'POST', token: third.token, body: { approval: await assertApproval(s, { token: third.token, key: w.passkey, type: 'account', subject: own, webauthn: { signCount: 8 } }) } })
+  await s.http('/approval-keys/attach', { method: 'POST', token: third.token, body: { approval: await assertApproval(s, { token: third.token, key: w.passkey, type: 'account', subject: own, webauthn: { signCount: 30 } }) } })
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM approval_attach_requests').get().n, 1)
   s.db.prepare('DELETE FROM devices WHERE id=?').run(third.deviceId)
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM approval_attach_requests').get().n, 0)
