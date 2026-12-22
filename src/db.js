@@ -3386,6 +3386,36 @@ export function addApprovalLockdown(db) {
     ['suspended_at', 'suspended_at INTEGER'],
     ['pending_sign_count', 'pending_sign_count INTEGER'],
   ]) if (!keyCols.has(name)) db.exec(`ALTER TABLE approval_keys ADD COLUMN ${ddl}`)
+  // One credential, one key, for ever: a credential id is never enrolled
+  // twice, on any account, revoked keys included (as with key ids).
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_keys_credential ON approval_keys(credential_id) WHERE credential_id IS NOT NULL')
+  // A request for a passkey carries what the key record will: its kind,
+  // credential id, relying-party id, origin and whether it can be backed up.
+  const reqCols = new Set(db.prepare('PRAGMA table_info(approval_key_requests)').all().map((c) => c.name))
+  for (const [name, ddl] of [
+    ['kind', "kind TEXT NOT NULL DEFAULT 'enclave'"],
+    ['credential_id', 'credential_id TEXT'],
+    ['rp_id', 'rp_id TEXT'],
+    ['origin', 'origin TEXT'],
+    ['backup_eligible', 'backup_eligible INTEGER'],
+  ]) if (!reqCols.has(name)) db.exec(`ALTER TABLE approval_key_requests ADD COLUMN ${ddl}`)
+  // A passkey asking to move to the device that just proved it holds it
+  // (POST /approval-keys/attach): waits ten minutes for an enclave key's
+  // signed approval. Gone with the device that asked.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS approval_attach_requests(
+      id         TEXT PRIMARY KEY,
+      user_id    INTEGER NOT NULL,
+      key_id     TEXT NOT NULL,
+      device_id  INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_approval_attach_requests_user ON approval_attach_requests(user_id, created_at);
+    CREATE TRIGGER IF NOT EXISTS devices_attach_requests_detach AFTER DELETE ON devices
+    BEGIN
+      DELETE FROM approval_attach_requests WHERE device_id = OLD.id;
+    END;
+  `)
 }
 
 // A client's platform as it declares it at sign-in: one of PLATFORMS, or

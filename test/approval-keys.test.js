@@ -27,7 +27,7 @@ function makeStubApnsClient() {
 test('without a public URL approval keys are off: listed as disabled, enrolment refused', async (t) => {
   const { s, alice, token } = await startApprovalServer(t, { publicUrl: null })
   const { secret } = await enableTwoFactor(s, token)
-  assert.deepEqual(await keysOf(s, token), { enabled: false, journal: null, keys: [], requests: [], kinds: ['enclave'] })
+  assert.deepEqual(await keysOf(s, token), { enabled: false, journal: null, keys: [], requests: [], attach_requests: [], kinds: ['enclave'] })
   const key = generateApprovalKey()
   const boot = await s.http('/approval-keys', {
     method: 'POST', token, body: { public_key: key.publicKey, name: 'phone', password: TEST_PASSWORD, code: totpCode(s, alice.id, secret) },
@@ -197,7 +197,7 @@ test('a second key enrols by request, approved with a statement signed by the fi
   assert.equal(typeof asked.json.id, 'string')
   const pending = (await keysOf(s, token)).requests
   assert.equal(pending.length, 1)
-  assert.deepEqual({ ...pending[0], created_at: typeof pending[0].created_at }, { id: asked.json.id, key_id: second.keyId, name: 'laptop', created_at: 'number', device: { name: 'laptop', platform: null, signed_in_at: s.db.prepare('SELECT created_at FROM devices WHERE id=?').get(laptop.deviceId).created_at } })
+  assert.deepEqual({ ...pending[0], created_at: typeof pending[0].created_at }, { id: asked.json.id, key_id: second.keyId, name: 'laptop', created_at: 'number', kind: 'enclave', subject: { op: 'enrol_key', key_id: second.keyId }, device: { id: laptop.deviceId, name: 'laptop', platform: null, signed_in_at: s.db.prepare('SELECT created_at FROM devices WHERE id=?').get(laptop.deviceId).created_at } })
 
   const unsigned = await s.http(`/approval-keys/requests/${asked.json.id}/approve`, { method: 'POST', token, body: {} })
   assert.deepEqual([unsigned.status, unsigned.json], [403, { error: 'approval_required' }])

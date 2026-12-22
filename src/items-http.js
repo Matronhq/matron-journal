@@ -759,6 +759,21 @@ export async function handleItemsRoute(ctx, req, res, url, who) {
 // else {}. A refusal throws ApprovalRefused, so nothing is written; its
 // `refusal` is the answer to send. The journal's handover question
 // (handleApprovalTap) is answered through the same check.
+// Whether a browser passkey may sign a tap on this item (the `passkey`
+// option of approval-keys.js checkApproval): true, or why not. A passkey
+// signs the step-up taps the journal itself checks, and nothing a box
+// checks: not the tap that shows a shared secret (the box alone verifies
+// that one, and the secret then sits in the page), and not a tap on an
+// item of a protected or locked box, whose own gate would have to verify a
+// signature it cannot.
+function passkeyMayTap(db, row, subject) {
+  if (subject?.op === 'view_secret') return false
+  const box = db.prepare(`SELECT d.id, d.protected, d.locked FROM devices d WHERE d.user_id=? AND d.kind='agent' AND d.id = COALESCE(
+    (SELECT c.agent_device_id FROM conversations c WHERE c.id=? AND c.owner_user_id=?), ?)`).get(row.user_id, row.origin_convo_id, row.user_id, row.origin_device_id)
+  if (box && (box.protected === 1 || box.locked != null)) return 'box_lacks_passkey_support'
+  return true
+}
+
 const storedSubject = (s) => { try { return s == null ? {} : (JSON.parse(s) ?? {}) } catch { return {} } }
 function tapApprover(ctx, who, approval, action, selected = null) {
   return ({ row, asked }) => {
@@ -773,7 +788,7 @@ function tapApprover(ctx, who, approval, action, selected = null) {
     const prompt_digest = asked ? promptDigest({ body: asked.body ?? '' }) : promptDigest({ title: row.title, body: row.body ?? '' })
     const r = requireApproval({ db: ctx.db, journalHost: ctx.journalHost }, who, { approval }, {
       type: 'item_tap', item: { id: row.id, num: row.num, reply_to: asked ? asked.id : null }, action, prompt_digest, subject,
-    })
+    }, { passkey: passkeyMayTap(ctx.db, row, subject) })
     if (!r.ok) refuse(r.status, r.body)
     return r.approval
   }
