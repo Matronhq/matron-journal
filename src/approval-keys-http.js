@@ -59,7 +59,7 @@ const keyView = (r) => ({
 // has been) backed up to a cloud account, and whether it is suspended.
 const clientKeyView = (r) => ({
   ...keyView(r), kind: r.kind,
-  ...(r.kind === KIND_PASSKEY && { rp_id: r.rp_id, origin: r.origin, synced: !!r.synced, suspended_at: r.suspended_at ?? null }),
+  ...(r.kind === KIND_PASSKEY && { rp_id: r.rp_id, origin: r.origin, synced: !!r.backup_eligible, backed_up: !!r.backed_up, suspended_at: r.suspended_at ?? null }),
 })
 
 // The kinds of key this journal can enrol. An app offers to make a passkey

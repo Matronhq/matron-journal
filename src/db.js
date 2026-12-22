@@ -3371,7 +3371,7 @@ export function addApprovalLockdown(db) {
   // lower kind that exists only because an enclave key vouched for it. The
   // rest describe a passkey and are NULL on an enclave key: the credential
   // id, the relying-party id and exact web origin it was made for,
-  // backup_eligible (fixed for a credential's life) and synced (it is, or
+  // backup_eligible (fixed for a credential's life) and backed_up (it is, or
   // has been, backed up), the last signature counter, and suspended_at with
   // the counter that was asserted when the counter went backwards.
   const keyCols = new Set(db.prepare('PRAGMA table_info(approval_keys)').all().map((c) => c.name))
@@ -3381,7 +3381,7 @@ export function addApprovalLockdown(db) {
     ['rp_id', 'rp_id TEXT'],
     ['origin', 'origin TEXT'],
     ['backup_eligible', 'backup_eligible INTEGER'],
-    ['synced', 'synced INTEGER'],
+    ['backed_up', 'backed_up INTEGER'],
     ['sign_count', 'sign_count INTEGER'],
     ['suspended_at', 'suspended_at INTEGER'],
     ['pending_sign_count', 'pending_sign_count INTEGER'],

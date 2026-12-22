@@ -5433,9 +5433,9 @@ that must hold before one can exist.
 - **`approval_key_id` is only ever an enclave key's** (*Locked boxes*).
 - **`GET /approval-keys` depends on who asks.** A client gets every key;
   each has `kind`, and a passkey also has `rp_id` and `origin` (the
-  relying-party id and exact web origin it was made for), `synced` (it is,
-  or has been, backed up to a cloud account) and `suspended_at` (ms, or
-  `null`). Each request has `device: {name, platform, signed_in_at}`, the
+  relying-party id and exact web origin it was made for), `synced` (the
+  credential can be backed up to a cloud account), `backed_up` (the journal
+  has seen it say it is) and `suspended_at` (ms, or `null`). Each request has `device: {name, platform, signed_in_at}`, the
   asking device as the journal knows it, so the person approving can tell
   their own new sign-in from one they do not recognise. The answer has
   `kinds`, the kinds this journal can enrol (`["enclave"]`): an app offers

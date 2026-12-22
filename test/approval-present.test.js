@@ -15,7 +15,7 @@ import {
   presentStoredApproval, parseApprovalKinds, announceApprovalKinds, forgetApprovalKinds, deviceUnderstandsKind, frameNeedsApprovalShaping,
 } from '../src/approval-present.js'
 
-const asPasskey = (s, keyId) => s.db.prepare("UPDATE approval_keys SET kind='passkey', rp_id='chat.example', origin='https://chat.example', backup_eligible=0, synced=0, sign_count=0 WHERE key_id=?").run(keyId)
+const asPasskey = (s, keyId) => s.db.prepare("UPDATE approval_keys SET kind='passkey', rp_id='chat.example', origin='https://chat.example', backup_eligible=0, backed_up=0, sign_count=0 WHERE key_id=?").run(keyId)
 
 // alice with an enclave key on her phone and a second key on a browser
 // device, a box with one conversation, and a step-up question from the box.
@@ -268,7 +268,7 @@ test('GET /approval-keys: a box gets enclave keys with the fields it always had;
   assert.deepEqual(forApp.kinds, ['enclave'], 'no passkey can be enrolled yet')
   assert.deepEqual(forApp.keys.map((k) => [k.key_id, k.kind]), [[w.key.keyId, 'enclave'], [w.browser.key.keyId, 'passkey']])
   const pk = forApp.keys[1]
-  assert.deepEqual([pk.rp_id, pk.origin, pk.synced, pk.suspended_at], ['chat.example', 'https://chat.example', false, null])
+  assert.deepEqual([pk.rp_id, pk.origin, pk.synced, pk.backed_up, pk.suspended_at], ['chat.example', 'https://chat.example', false, false, null])
   assert.equal('rp_id' in forApp.keys[0], false)
 })
 
