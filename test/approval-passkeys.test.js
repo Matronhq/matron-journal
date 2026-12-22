@@ -78,6 +78,11 @@ test('a passkey request: an allowed origin, its exact host as rp id, a credentia
   for (const bad of [{ credential_id: 'not base64url!' }, { credential_id: undefined }, { synced: 'no' }, { synced: undefined }, { origin: 'https://chat.example/' }, { rp_id: 5 }, { kind: 'laser' }]) {
     assert.equal((await post({ ...good, ...bad })).status, 400, JSON.stringify(bad))
   }
+  // Only a device that said it is a browser may ask for a passkey: not an app, not one that said nothing.
+  for (const platform of ['macos', null]) {
+    const app = createClientDevice(s.db, w.alice.id, 'app', platform)
+    assert.deepEqual((await post(good, app.token)).json, { error: 'passkey_needs_browser' })
+  }
   // A browser still cannot ask for an enclave key.
   assert.deepEqual((await post({ public_key: key.publicKey, name: 'x' })).json, { error: 'full_tier_from_browser' })
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM approval_key_requests').get().n, 0)
@@ -89,7 +94,7 @@ test('a passkey request: an allowed origin, its exact host as rp id, a credentia
   assert.deepEqual({ ...listed[0], created_at: 0, device: { ...listed[0].device, signed_in_at: 0 } }, {
     id: asked.json.id, key_id: key.keyId, name: 'laptop browser', created_at: 0, kind: 'passkey', rp_id: TEST_RP_ID, origin: TEST_WEB_ORIGIN, synced: false,
     device: { id: w.browser.deviceId, name: 'browser', platform: 'web', signed_in_at: 0 },
-    subject: { op: 'enrol_key', key_id: key.keyId, kind: 'passkey', rp_id: TEST_RP_ID, origin: TEST_WEB_ORIGIN, credential_id_sha256: crypto.createHash('sha256').update('AQIDBA').digest('hex'), name: 'laptop browser' },
+    subject: { op: 'enrol_key', key_id: key.keyId, kind: 'passkey', rp_id: TEST_RP_ID, origin: TEST_WEB_ORIGIN, credential_id_sha256: crypto.createHash('sha256').update('AQIDBA').digest('hex'), name: 'laptop browser', synced: 'false' },
   })
   // A box is not told about a passkey request.
   assert.deepEqual((await s.http('/approval-keys', { token: w.box.token })).json.requests, [])
@@ -118,7 +123,7 @@ test('only an enclave key approves a passkey, over the full subject; the passkey
     kind: 'passkey', rp_id: TEST_RP_ID, origin: TEST_WEB_ORIGIN, synced: true, backed_up: false, suspended_at: null,
   })
   const row = keyRow(s, key.keyId)
-  assert.deepEqual([row.kind, row.credential_id, row.backup_eligible, row.synced, row.sign_count, row.enrolled_by], ['passkey', 'AQIDBA', 1, 0, 0, w.key.keyId])
+  assert.deepEqual([row.kind, row.credential_id, row.backup_eligible, row.backed_up, row.sign_count, row.enrolled_by], ['passkey', 'AQIDBA', 1, 0, 0, w.key.keyId])
   assert.ok(notices(s, alice.id).includes(`Approval key added: laptop browser ${key.keyId.slice(0, 8)}`))
   assert.equal(hasActiveKey(s.db, alice.id), true)
   // The credential, like the key, is never enrolled twice.
@@ -325,11 +330,11 @@ test('a passkey that is backed up after enrolment still signs, is recorded, and 
     return w.tap(item, await assertTap(s, { token: w.browser.token, key: w.passkey, item, action: 'Yes', webauthn: { flags } }))
   }
   assert.equal((await tapWith(0x0d)).status, 201)
-  assert.equal(keyRow(s, w.passkey.keyId).synced, 0)
+  assert.equal(keyRow(s, w.passkey.keyId).backed_up, 0)
   assert.equal((await tapWith(0x1d)).status, 201)
   assert.equal((await tapWith(0x1d)).status, 201)
   await wait()
-  assert.equal(keyRow(s, w.passkey.keyId).synced, 1)
+  assert.equal(keyRow(s, w.passkey.keyId).backed_up, 1)
   const title = `Passkey now backed up: laptop browser ${w.passkey.keyId.slice(0, 8)}`
   assert.equal(notices(s, alice.id).filter((n) => n === title).length, 1)
   const listed = (await s.http('/approval-keys', { token: w.phone.token })).json.keys.find((k) => k.key_id === w.passkey.keyId)
@@ -384,6 +389,10 @@ test('after a new sign-in a passkey moves only when an enclave key approves, nam
   assert.equal(notices(s, alice.id).filter((n) => n === askTitle).length, before + 1)
   s.db.prepare('UPDATE approval_keys SET device_id=? WHERE key_id=?').run(again.deviceId, w.passkey.keyId)
   s.db.prepare('DELETE FROM approval_attach_requests').run()
+  // A passkey never moves to a device that is not a browser.
+  const app = createClientDevice(s.db, alice.id, 'mac app', 'macos')
+  const toApp = await s.http('/approval-keys/attach', { method: 'POST', token: app.token, body: { approval: await assertApproval(s, { token: app.token, key: w.passkey, type: 'account', subject: own, webauthn: { signCount: 25 } }) } })
+  assert.deepEqual([toApp.status, toApp.json], [403, { error: 'passkey_needs_browser' }])
   // A request dies with the sign-in that made it.
   const third = createClientDevice(s.db, alice.id, 'third', 'web')
   await s.http('/approval-keys/attach', { method: 'POST', token: third.token, body: { approval: await assertApproval(s, { token: third.token, key: w.passkey, type: 'account', subject: own, webauthn: { signCount: 30 } }) } })
@@ -463,4 +472,23 @@ test('a panic lock signs a passkey\'s browser out; only an enclave key\'s device
   assert.equal(s.db.prepare('SELECT 1 FROM devices WHERE id=?').get(w.browser.deviceId), undefined, 'the browser is signed out')
   const pk = keyRow(s, w.passkey.keyId)
   assert.deepEqual([pk.revoked_at, pk.device_id], [null, null], 'its passkey stays enrolled, detached')
+})
+
+test('only three places let a passkey sign: an item tap, its own attach, the revoke of a passkey', async () => {
+  const fs = await import('node:fs')
+  const src = new URL('../src/', import.meta.url)
+  const hits = []
+  for (const f of fs.readdirSync(src).filter((n) => n.endsWith('.js'))) {
+    const text = fs.readFileSync(new URL(f, src), 'utf8')
+    for (const m of text.matchAll(/\{[^{}\n]*\bpasskey: [^{}\n]*\}\)/g)) hits.push(`${f}: ${m[0]}`)
+  }
+  assert.deepEqual(hits.sort(), [
+    "approval-keys-http.js: { anyDevice: true, passkey: true })",
+    "approval-keys-http.js: { passkey: target.kind === KIND_PASSKEY })",
+    'items-http.js: { passkey: passkeyMayTap(ctx.db, row, subject) })',
+  ])
+  // Consent, spawn, invite and transfer answers never pass the option, so a passkey's statement is refused there.
+  for (const f of ['consent-answer.js', 'consent-http.js', 'spawns.js', 'invite-delivery.js', 'transfer-consent.js', 'ws.js']) {
+    assert.equal(/passkey:/.test(fs.readFileSync(new URL(f, src), 'utf8')), false, f)
+  }
 })

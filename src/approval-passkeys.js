@@ -63,13 +63,14 @@ export function readPasskeyRequest(body, webOrigins) {
 
 // The subject an enclave key signs to approve a key request. For an
 // enclave key it is today's {op, key_id}. For a passkey it names everything
-// the approver is shown, so an app that predates passkeys (and would sign
+// the approver is shown (whether it can be backed up included, so an
+// approval of a device-only passkey cannot enrol a synced one), so an app that predates passkeys (and would sign
 // only the short form) cannot approve one: its statement is a mismatch.
 export function enrolSubject(rq, keyId) {
   if (rq.kind !== KIND_PASSKEY) return { op: 'enrol_key', key_id: keyId }
   return boundedSubject({
     op: 'enrol_key', key_id: keyId, kind: KIND_PASSKEY, rp_id: rq.rp_id, origin: rq.origin,
-    credential_id_sha256: sha256Hex(rq.credential_id), name: rq.name,
+    credential_id_sha256: sha256Hex(rq.credential_id), name: rq.name, synced: rq.backup_eligible ? 'true' : 'false',
   })
 }
 

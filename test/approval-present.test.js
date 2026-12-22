@@ -15,7 +15,7 @@ import {
   presentStoredApproval, parseApprovalKinds, announceApprovalKinds, forgetApprovalKinds, deviceUnderstandsKind, frameNeedsApprovalShaping,
 } from '../src/approval-present.js'
 
-const asPasskey = (s, keyId) => s.db.prepare("UPDATE approval_keys SET kind='passkey', rp_id='chat.example', origin='https://chat.example', backup_eligible=0, synced=0, sign_count=0 WHERE key_id=?").run(keyId)
+const asPasskey = (s, keyId) => s.db.prepare("UPDATE approval_keys SET kind='passkey', rp_id='chat.example', origin='https://chat.example', backup_eligible=0, backed_up=0, sign_count=0 WHERE key_id=?").run(keyId)
 
 // alice with an enclave key on her phone and a second key on a browser
 // device, a box with one conversation, and a step-up question from the box.

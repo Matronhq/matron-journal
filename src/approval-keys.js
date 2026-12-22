@@ -402,10 +402,10 @@ function passkeySteps(ctx, who, st, key, approval, allowed) {
       if (verdict === 'advanced') db.prepare('UPDATE approval_keys SET sign_count=? WHERE id=?').run(a.signCount, key.id)
       // Backed up to a cloud account since it was enrolled: recorded once,
       // and the account is told. The assertion still passes.
-      if (a.backedUp && !key.synced && db.prepare('UPDATE approval_keys SET synced=1 WHERE id=? AND COALESCE(synced,0)=0').run(key.id).changes > 0) {
-        const tell = () => { try { passkeyListeners.get(db)?.backedUp?.(key.user_id, { ...key, synced: 1 }) } catch (err) { console.error('approval keys: the backed-up notice failed', err) } }
+      if (a.backedUp && !key.backed_up && db.prepare('UPDATE approval_keys SET backed_up=1 WHERE id=? AND COALESCE(backed_up,0)=0').run(key.id).changes > 0) {
+        const tell = () => { try { passkeyListeners.get(db)?.backedUp?.(key.user_id, { ...key, backed_up: 1 }) } catch (err) { console.error('approval keys: the backed-up notice failed', err) } }
         // After the caller's transaction, so a rolled-back write files nothing.
-        if (db.inTransaction) queueMicrotask(() => { if (db.prepare('SELECT synced FROM approval_keys WHERE id=?').get(key.id)?.synced) tell() })
+        if (db.inTransaction) queueMicrotask(() => { if (db.prepare('SELECT backed_up FROM approval_keys WHERE id=?').get(key.id)?.backed_up) tell() })
         else tell()
       }
     },

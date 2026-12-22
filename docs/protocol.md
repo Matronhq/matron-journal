@@ -5499,8 +5499,11 @@ credential_id, rp_id, origin, synced}`: `credential_id` unpadded base64url
 (at most 1023 bytes), `origin` the page's origin, `synced` the
 credential's backup-eligible flag when it was made. In order:
 `409 approval_keys_disabled`; `400 bad_public_key`; `400 bad_request` (the
-name, a `kind` that is neither); `409 {error:'passkeys_disabled'}` when no
-web origin is configured; `400 bad_request` (a field missing or malformed;
+name, a `kind` that is neither); `403 {error:'passkey_needs_browser'}`
+unless the calling device's `platform` is `web` (a device that said it is
+an app, or said nothing, never holds a passkey, as a browser never holds an
+enclave key); `409 {error:'passkeys_disabled'}` when no web origin is
+configured; `400 bad_request` (a field missing or malformed;
 `detail: 'rp_id'` when `rp_id` is not exactly the origin's host, so a
 parent domain is refused); `403 {error:'origin_not_allowed'}` for an
 origin that is not configured; `409 {error:'native_key_required'}` when
@@ -5512,10 +5515,14 @@ the account's apps like any other. An enclave key approves it on
 
 ```json
 {"op":"enrol_key","key_id":"<64 hex>","kind":"passkey","rp_id":"chat.example",
- "origin":"https://chat.example","credential_id_sha256":"<64 hex>","name":"Work laptop"}
+ "origin":"https://chat.example","credential_id_sha256":"<64 hex>","name":"Work laptop",
+ "synced":"false"}
 ```
 
-An app that predates passkeys signs `{op, key_id}` and is answered
+`synced` is `"true"` or `"false"`, the request's value, so an approval of a
+device-only passkey cannot enrol one that can be backed up (and the first
+assertion's flags must agree with it). An app that predates passkeys signs
+`{op, key_id}` and is answered
 `mismatch`, which is not counted: it must be updated to approve one. The
 passkey is enrolled attached to the device that asked, `enrolled_via:
 'device'`. `POST /approval-keys` (password and code) never makes a passkey.
@@ -5568,7 +5575,8 @@ it); or the passkey is revoked.
 present and nothing about what the person saw, so it does not move a
 passkey by itself. After a new sign-in the browser posts the passkey's own
 `attach_key` statement to `POST /approval-keys/attach` as an enclave key
-would. When the passkey is already on the calling device the answer is
+would (`403 passkey_needs_browser` from a device whose `platform` is not
+`web`). When the passkey is already on the calling device the answer is
 `200 {key}`, and nothing is filed. Otherwise the journal answers `202 {key, attach_request:
 {id}}` (`ar_` and 24 hex digits), files the notice `Approve passkey on
 <device>: <name> <first 8 of key_id>` (one for each request), and lists the request for the
