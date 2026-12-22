@@ -203,6 +203,10 @@ test('journal_verified is the journal\'s word alone: nobody can write it, and on
     assert.deepEqual(presentStoredApproval(s.db, { id: 'c', signed: true, key_id: w.key.keyId, journal_verified: 'passkey' }, reader), { id: 'c', signed: true, key_id: w.key.keyId })
   }
 
+  // A live marker that somehow carried the field is shaped, never sent as built.
+  assert.equal(frameNeedsApprovalShaping(s.db, { type: 'item', payload: { comment: { id: 'c', body: 'x', journal_verified: 'passkey' } } }), true)
+  assert.equal(frameNeedsApprovalShaping(s.db, { type: 'item', payload: { comment: { id: 'c', body: 'x' } } }), false)
+
   // A comment posted with the field, by the box or by an app, is stored
   // and read back without it; so is an unsigned tap.
   const item = (await s.http('/items', { method: 'POST', token: w.box.token, body: { convo_id: 'c1', kind: 'question', title: 'Plain?', body: 'b', actions: ['Yes', 'No'] } })).json.item
