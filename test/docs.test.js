@@ -8,6 +8,7 @@ import { snapshotPages } from '../src/federation-replica.js'
 import { answerGrant, shareMission } from '../src/grants.js'
 import { upsertConversation } from '../src/journal.js'
 import { createMission } from '../src/missions.js'
+import { claimApprove, createSpawnRequest, markStarted } from '../src/spawns.js'
 import { makeWsClient, startTestServer } from './helpers.js'
 
 const notFound = { status: 404, json: { error: 'not_found' } }
@@ -200,6 +201,40 @@ test('owners retain control of docs when a chat or mission changes eligibility',
   }
   await ownerDelete(missionDoc)
   assert.deepEqual(await http(`/docs?mission=${m.id}`), { status: 200, json: { docs: [] } })
+})
+
+test('a detached spawn is a Docs chat for its managing agent and owner', async (t) => {
+  const { s, owner, agent, peer, chat, http, agentDocs } = await setup(t)
+  const spawn = (childConvoId, roomId = null) => {
+    chat(childConvoId, { agentDeviceId: peer.deviceId })
+    if (roomId) chat(roomId)
+    createSpawnRequest(s.db, {
+      id: childConvoId, userId: owner.id, fromDeviceId: agent.deviceId, fromConvoId: 'chat-a',
+      targetDeviceId: peer.deviceId, workdir: '/tmp', task: 'Draft a note', link: roomId != null,
+    })
+    assert.equal(claimApprove(s.db, childConvoId), true)
+    assert.equal(markStarted(s.db, childConvoId, { roomId, childConvoId }), true)
+    assert.equal(s.db.prepare('SELECT parent_convo_id FROM conversations WHERE id=?').pluck().get(childConvoId), null)
+  }
+  spawn('detached-session')
+  spawn('linked-session', 'spawn-channel')
+  const path = agentDocs('detached-session')
+  const empty = await http(path, 'GET', null, peer)
+  const created = await http(path, 'POST', draft, peer)
+  assert.deepEqual([empty.status, created.status], [200, 201])
+  assert.deepEqual(empty.json, { docs: [] })
+  const { doc } = created.json
+  assert.deepEqual(await http(path, 'GET', null, peer), { status: 200, json: { docs: [doc] } })
+  assert.deepEqual(await http(path, 'GET', null, agent), notFound)
+  const agentPath = `${path}/${doc.id}`
+  assert.equal((await http(agentPath, 'GET', null, peer)).status, 200)
+  const edited = await http(agentPath, 'PUT', { base_version: 1, title: 'Revised', mutation_key: 'edit' }, peer)
+  assert.equal(edited.status, 200)
+  assert.deepEqual(await http('/docs?convo=detached-session'), { status: 200, json: { docs: [edited.json.doc] } })
+  const docPath = `/docs/${doc.id}`
+  assert.equal((await http(docPath)).status, 200)
+  assert.equal((await http(docPath, 'DELETE', { base_version: 2, mutation_key: 'delete' })).status, 204)
+  assert.deepEqual(await http(agentDocs('spawn-channel'), 'POST', draft, agent), notFound)
 })
 
 test('only capable owner clients receive docs invalidations', async (t) => {

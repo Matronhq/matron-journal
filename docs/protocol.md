@@ -869,8 +869,9 @@ matching `If-None-Match` returns `304`.
 
 To list, read, create or edit documents, an agent must name a top-level
 session with a recorded `agent_kind` and must be the session's recorded
-managing device. The Coordinator, child and
-subagent sessions, system conversations, inbound and integration feeds,
+managing device. A detached spawn with a top-level conversation is eligible
+under the same rules as any other managed chat. The Coordinator,
+structural child and subagent sessions, system conversations, inbound and integration feeds,
 channels, bridge control conversations and agent, person and federated
 rooms are ineligible. A mission must belong to the same owner. For an
 ordinary agent, private-origin missions are hidden. The same applies to a

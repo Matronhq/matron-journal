@@ -34,8 +34,8 @@ function eligibleChat(db, who, id) {
   if (getCoordinatorConvoId(db, who.userId) === id || hasParticipants(db, id)) return null
   const room = db.prepare(`SELECT 1 FROM person_rooms WHERE owner_room_id=? OR guest_room_id=?
     UNION ALL SELECT 1 FROM fed_rooms WHERE room_id=?
-    UNION ALL SELECT 1 FROM agent_spawn_requests WHERE room_id=? OR child_convo_id=?
-    LIMIT 1`).get(id, id, id, id, id)
+    UNION ALL SELECT 1 FROM agent_spawn_requests WHERE room_id=?
+    LIMIT 1`).get(id, id, id, id)
   return room ? null : c
 }
 
