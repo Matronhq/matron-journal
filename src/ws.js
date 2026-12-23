@@ -408,7 +408,7 @@ export function attachWs({
     const row = deviceRowStmt.get(id)
     return !!row && row.kind !== 'integration' && touchDevice(db, row, { now: clientIdleClock(), clientIdleMs })
   }
-  const interval = setInterval(() => {
+  const interval = setInterval(() => timed('ws ping sweep', () => {
     const now = Date.now()
     for (const ws of wss.clients) {
       if (shouldSkipPing(ws, now, pingMs)) { ws._alive = true; continue }
@@ -416,7 +416,7 @@ export function attachWs({
       ws._alive = false
       ws.ping()
     }
-  }, pingMs)
+  }), pingMs)
   // Revocation sweep — the backstop for SILENT listeners. The per-frame
   // recheck (below) only fires on a connection's own next inbound frame, so
   // a revoked device that just listens would otherwise keep receiving live
