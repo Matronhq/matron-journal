@@ -5,6 +5,7 @@
 import { listGithubAccounts } from './github-accounts.js'
 import { refreshGithubAccount } from './github-http.js'
 import { PLAIN_BOX } from './token-box.js'
+import { timed } from './stall-log.js'
 
 export const GITHUB_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000
 
@@ -45,7 +46,7 @@ export function scheduleGithubRefresh(db, github, { intervalMs = GITHUB_REFRESH_
     try { await runGithubRefresh(db, github, { log, box }) } catch (err) { console.error('github-refresh: run failed', err) } finally { running = false }
   }
   run()
-  const interval = setInterval(run, intervalMs)
+  const interval = setInterval(() => timed('github refresh', run), intervalMs)
   interval.unref()
   return interval
 }
