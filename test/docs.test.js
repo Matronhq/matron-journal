@@ -54,6 +54,8 @@ test('docs revisions, private conditional reads and retries', async (t) => {
   assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': `"sample", W/${etag}` } })).status, 304)
   assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': '*' } })).status, 304)
   assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': '"sample,*,tag"' } })).status, 200)
+  assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': `prefix${etag}` } })).status, 200)
+  assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': `"sample,tag", W/${etag}` } })).status, 304)
   assert.deepEqual(await http('/docs?convo=chat-a'), { status: 200, json: { docs: [doc] } })
 
   const target = `${agentDocs()}/${doc.id}`
@@ -62,6 +64,7 @@ test('docs revisions, private conditional reads and retries', async (t) => {
   const edited = await http(target, 'PUT', edit, agent)
   assert.equal(edited.status, 200)
   assert.equal(edited.json.doc.version, 2)
+  assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': etag } })).status, 200)
   assert.deepEqual(await http(path, 'DELETE', remove), {
     status: 409, json: { error: 'stale_version', current_version: 2 },
   })
@@ -156,7 +159,8 @@ test('only capable owner clients receive docs invalidations', async (t) => {
   const capable = await connect(client, { features: ['docs'], sync: 'for_you' }, true)
   const old = await connect(client, {})
   const malformed = await connect(client, { features: ['docs', 1] })
-  const bridge = await connect(agent, {}, true)
+  const oldBridge = await connect(agent, {})
+  const bridge = await connect(agent, { features: ['docs'] }, true)
   const foreign = await connect(stranger, { features: ['docs'] }, true)
   const { doc } = (await http(agentDocs(), 'POST', draft, agent)).json
   const changed = { kind: 'docs', op: 'changed', doc_id: doc.id, version: 1, home: doc.home }
@@ -168,7 +172,7 @@ test('only capable owner clients receive docs invalidations', async (t) => {
   assert.equal((await http(`/docs/${doc.id}`, 'DELETE', { base_version: 1, mutation_key: 'delete' })).status, 204)
   assert.deepEqual(await capable.waitFor((f) => f.kind === 'docs' && f.deleted), { ...changed, deleted: true })
   assert.equal(capable.frames.filter((f) => f.kind === 'docs').length, 2)
-  for (const ws of [old, malformed, bridge, foreign]) assert.ok(ws.frames.every((f) => f.kind !== 'docs'))
+  for (const ws of [old, malformed, oldBridge, bridge, foreign]) assert.ok(ws.frames.every((f) => f.kind !== 'docs'))
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM events').get().n, 0)
 })
 
@@ -223,6 +227,22 @@ test('edit and delete serialize at the same base version', async (t) => {
       JSON.stringify(results),
     )
   }
+})
+
+test('a title-only edit preserves Markdown and a repeated title is a no-op', async (t) => {
+  const { http, agent, agentDocs } = await setup(t)
+  const { doc } = (await http(agentDocs(), 'POST', draft, agent)).json
+  const path = `${agentDocs()}/${doc.id}`
+  const rename = { base_version: 1, title: 'Revised title', mutation_key: 'rename' }
+  const edited = await http(path, 'PUT', rename, agent)
+  assert.equal(edited.status, 200)
+  assert.equal(edited.json.doc.title, rename.title)
+  assert.equal(edited.json.doc.version, 2)
+  assert.equal(edited.json.doc.bytes, doc.bytes)
+  assert.equal((await http(`/docs/${doc.id}`)).json.markdown, draft.markdown.replaceAll('\r\n', '\n'))
+  assert.deepEqual(await http(path, 'PUT', rename, agent), edited)
+  assert.deepEqual(await http(path, 'PUT', { ...rename, base_version: 2, mutation_key: 'same-title' }, agent), edited)
+  assert.equal((await http(path, 'PUT', { base_version: 2, mutation_key: 'empty-edit' }, agent)).status, 400)
 })
 
 test('docs stay out of shared mission views, feeds, exports and search', async (t) => {

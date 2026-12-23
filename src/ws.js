@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
-import { DOCS_FEATURES } from './docs.js'
 import { timed } from './stall-log.js'
 import { authToken, touchDevice, authorizeAgentWrite } from './auth.js'
 import { getBoxDefaults, boxDefaultsByDevice, effectiveBoxDefaults, normaliseAgent } from './box-defaults.js'
@@ -730,7 +729,7 @@ export function attachWs({
           // than the in-flight cursor, so it's picked up by a later replay batch rather
           // than lost. Revisit this assumption if a future op has other side effects.
           conn = { ws, ...who, viewingConvoIds: new Set(), syncScope: who.kind === 'client' ? syncScope : null }
-          conn.docs = who.kind === 'client' && features?.includes('docs')
+          conn.docs = features?.includes('docs')
           // A client's socket is as dead as its token: once an unlock has
           // replaced the device's token, or a panic lock of the account has
           // ended since this hello, it is closed as a revoked one (checked
@@ -790,7 +789,7 @@ export function attachWs({
           ws.send(JSON.stringify({
             kind: 'control', op: 'hello_ok', seq: headSeq, device_id: who.deviceId, name: who.name, coordinator_convo_id: coordinator,
             settings: settingsView(db, who.userId),
-            ...(who.kind === 'agent' || conn.docs ? { features: DOCS_FEATURES } : {}),
+            ...(conn.docs ? { features: { docs: true } } : {}),
             ...(who.kind === 'client' ? { pins: listPins(db, who.userId) } : {}),
             // sync: the scope this socket got, for a client that named one, so
             // an app can tell a journal that honours `hello.sync` from one

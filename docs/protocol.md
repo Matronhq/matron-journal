@@ -854,7 +854,7 @@ All routes use device Bearer auth.
 | Agent | `GET /conversations/:id/docs` | `200 {docs:[summary]}` for the eligible homes of the calling device's managed chat. |
 | Agent | `GET /conversations/:id/docs/:doc_id` | `200` with the summary and `markdown`. |
 | Agent | `POST /conversations/:id/docs` | Send `{title, markdown, scope?, mutation_key}`. Scope is `"chat"` by default, or `"mission"` for the chat's current open mission. Returns `201 {doc:summary}`. |
-| Agent | `PUT /conversations/:id/docs/:doc_id` | Send `{base_version, markdown, title?, mutation_key}`. An omitted title keeps the existing one. Returns `200 {doc:summary}`. |
+| Agent | `PUT /conversations/:id/docs/:doc_id` | Send `{base_version, markdown?, title?, mutation_key}` with at least one of Markdown or title. Omitted fields keep their current values. Returns `200 {doc:summary}`. |
 
 A summary is `{id,title,home:{kind,id},version,updated_at,updated_by,bytes}`.
 IDs are opaque, `home.kind` is `"chat"` or `"mission"`, `updated_at` is
@@ -902,7 +902,7 @@ outcomes are retained for seven days, up to 5,000 per owner, and trimmed on
 write.
 
 The journal advertises `features.docs: true` in `hello_ok` to bridges and
-to clients that include `"docs"` in their `hello.features` array. The owner's
+clients that include `"docs"` in their `hello.features` array. The owner's
 opted-in client can receive
 `{kind:"docs",op:"changed",doc_id,version,home,deleted?:true}`. For a deletion
 the frame carries the deleted head's version. The frame is live only and
@@ -1140,8 +1140,8 @@ Rows from before the stamp carry neither, and don't count.
   a malformed value is ignored. For `integration_framing`, see
   `docs/integration-identities.md`. A client can include `"docs"` in the
   same array format to get live document invalidations on that socket.
-  `hello_ok.features` is the journal's feature object and advertises
-  `{docs:true}` to bridges and clients that opt in. See [Documents](#documents).
+  Bridges and clients can include `"docs"` to get `hello_ok.features: {docs:true}`.
+  See [Documents](#documents).
   An agent's `hello` may carry `approval_kinds`: an array naming the kinds
   of approval key whose signatures the bridge can check (`"enclave"`,
   `"passkey"`; unknown names are dropped). Unlike `features` it is never

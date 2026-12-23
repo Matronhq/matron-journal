@@ -13,15 +13,28 @@ function matchDocsPath(path) {
 
 export const isDocsPath = (pathname) => matchDocsPath(pathname) != null
 
+function matchesEtag(header, tag) {
+  const tags = header?.trim()
+  if (!tags) return false
+  if (tags === '*') return true
+  // GET uses weak comparison. Scan complete list members so quoted commas
+  // stay inside their tag and malformed members invalidate the list.
+  const member = /[ \t]*(?:(?:W\/)?"([\x21\x23-\x7e\x80-\xff]*)")?[ \t]*(?:,|$)/y
+  let matches = false
+  while (member.lastIndex < tags.length) {
+    const part = member.exec(tags)
+    if (!part) return false
+    if (part[1] !== undefined && `"${part[1]}"` === tag) matches = true
+  }
+  return matches
+}
+
 function sendDocs(res, req, out, read) {
   if (out.status === 200 && read) {
     const tag = `"${out.body.id}-${out.body.version}"`
     res.setHeader('Cache-Control', 'private, no-cache')
     res.setHeader('ETag', tag)
-    // Match whole quoted tags, which may contain commas. GET uses weak
-    // comparison, so the optional W/ prefix does not affect the match.
-    const tags = req.headers['if-none-match']?.trim()
-    if (tags === '*' || tags?.match(/"[^"]*"/g)?.includes(tag)) {
+    if (matchesEtag(req.headers['if-none-match'], tag)) {
       res.writeHead(304).end()
       return true
     }

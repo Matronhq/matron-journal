@@ -7,7 +7,6 @@ import { ORIGIN_SIEVE } from './missions.js'
 import { hasParticipants } from './participants.js'
 import { filteredAgent, privateOwnedConvo } from './privacy.js'
 
-export const DOCS_FEATURES = Object.freeze({ docs: true })
 const MARKDOWN_MAX = 48 * 1024
 const TITLE_MAX = 120
 const HOME_MAX = 20
@@ -122,6 +121,9 @@ function validate(method, body) {
     if ([...title].length > TITLE_MAX) return docLimit('title_too_long', TITLE_MAX)
   }
   if (method === 'DELETE') return {}
+  if (method === 'PUT' && markdown === undefined) {
+    return title === undefined ? invalidDoc('Specify title or markdown') : { title: title.trim() }
+  }
   if (typeof markdown !== 'string' || !markdown.isWellFormed() || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(markdown)) {
     return invalidDoc('markdown must be text without control characters other than tabs and line breaks')
   }
@@ -210,11 +212,12 @@ export function mutateDoc(db, who, { method, convoId, docId, body }) {
       frame = changed(row)
     } else if (method === 'PUT') {
       const title = fields.title ?? row.title
-      if (title !== row.title || fields.markdown !== row.markdown) {
+      const markdown = fields.markdown ?? row.markdown
+      if (title !== row.title || markdown !== row.markdown) {
         db.prepare(`INSERT INTO doc_versions(doc_id, version, title, markdown, bytes, updated_at, updated_convo_id, updated_device_id)
           SELECT id, version, title, markdown, bytes, updated_at, updated_convo_id, updated_device_id FROM docs WHERE id=?`).run(row.id)
         row = db.prepare(`UPDATE docs SET title=?, markdown=?, bytes=?, version=version+1, updated_at=?, updated_convo_id=?, updated_device_id=?
-          WHERE id=? RETURNING ${DOC_FIELDS}`).get(title, fields.markdown, fields.bytes, now, convoId, who.deviceId, row.id)
+          WHERE id=? RETURNING ${DOC_FIELDS}`).get(title, markdown, fields.bytes ?? row.bytes, now, convoId, who.deviceId, row.id)
         frame = changed(row)
       }
       trimHistory(db, row.id, now)
