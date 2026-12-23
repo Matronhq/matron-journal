@@ -18,7 +18,7 @@ export const SECURITY_EVENTS = Object.freeze([
   'client_signin', 'device_linked', 'bridge_paired', 'device_revoked', 'password_changed', 'two_factor_changed',
   'password_reset_requested', 'coordinator_changed', 'consent_switch_changed', 'device_protection_changed',
   'spawn_approved', 'chat_approved', 'session_started_direct', 'coordinator_carry_on',
-  'approval_key_enrolled', 'approval_key_revoked', 'approval_key_attached', 'approval_invalid',
+  'approval_key_enrolled', 'approval_key_revoked', 'approval_key_attached', 'approval_key_suspended', 'approval_key_confirmed', 'approval_invalid',
   'device_signed_out_bad_signatures', 'enrolment_locked', 'transfer_approved',
   'panic_locked', 'panic_cleared',
   'integration_created', 'integration_scopes_widened', 'integration_rotated', 'integration_revoked',
@@ -270,15 +270,17 @@ export function resolveSecurityFeed({ token, account } = {}, { warn = console.wa
 
 // GET /security-events?since=&limit= with the feed's own Bearer token,
 // ahead of device authentication (src/http.js). Off (feed null): 404, as
-// any unknown path. A wrong or missing token is charged to the per-address
-// budget /login and the alerts webhook share (`rateLimiter`), and once it is
-// spent every request from that address is refused, the right token
-// included, as the webhook does (src/alerts-http.js). The token is compared
-// in constant time, by the webhook's helper (auth.js). → true when it answered.
+// any unknown path. A wrong or missing token is charged to the address's
+// budget in the shared limiter (`rateLimiter`), under the feed's own key,
+// and once it is spent every request from that address is refused, the
+// right token included, as the webhook does (src/alerts-http.js). Its own
+// key: failed /login attempts from a shared address (an office, a NAT) do
+// not lock the feed's reader out. The token is compared in constant time,
+// by the webhook's helper (auth.js). → true when it answered.
 export function handleSecurityFeed({ db, feed, json, rateLimiter = null }, req, res, url, { rejectEarly }) {
   if (url.pathname !== '/security-events' || req.method !== 'GET') return false
   if (!feed) { json(res, 404, { error: 'not_found' }); return true }
-  const ip = requestSourceIp(req) || 'unknown'
+  const ip = `security-feed:${requestSourceIp(req) || 'unknown'}`
   if (rateLimiter?.blocked?.(ip)) { rejectEarly(req, res, 429, { error: 'rate_limited' }); return true }
   const given = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1]
   if (!given || !sharedTokenMatches(feed.token, given)) {

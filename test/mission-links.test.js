@@ -51,7 +51,10 @@ test('schema: opening a pre-projects database adds the tables, project_id and it
   try {
     openDb(p).close()
     const raw = new Database(p)
-    raw.exec('DROP TRIGGER launch_mission_material')
+    // A pre-project database also predates the intake provenance triggers.
+    for (const name of ['mission_edit', 'mission_added', 'mission_removed', 'edge_added', 'edge_edit', 'edge_removed', 'check_edit', 'check_removed']) {
+      raw.exec(`DROP TRIGGER source_${name}`)
+    }
     raw.exec('DROP INDEX IF EXISTS idx_missions_project')
     raw.exec('ALTER TABLE missions DROP COLUMN project_id')
     raw.exec('DROP TABLE mission_conversations')
@@ -59,7 +62,7 @@ test('schema: opening a pre-projects database adds the tables, project_id and it
     raw.close()
 
     const db2 = openDb(p)
-    assert.ok(db2.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='launch_mission_material'").get())
+    assert.ok(db2.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='source_mission_edit'").get())
     assert.ok(cols(db2, 'missions').includes('project_id'))
     assert.deepEqual(cols(db2, 'projects'), PROJECT_COLS)
     assert.ok(indexes(db2).includes('idx_missions_project'))

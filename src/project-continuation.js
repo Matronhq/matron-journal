@@ -9,7 +9,9 @@ import { createMission, ORIGIN_SIEVE, validateMissionFields } from './missions.j
 import { createProject, getProject } from './projects.js'
 import { filteredAgent, privateOwnedConvo, privateProject } from './privacy.js'
 import { verifySaid } from './said.js'
-import { proposeLaunches } from './project-launch-approval.js'
+import { normalizeCauses, parseCauses } from './ask-causes.js'
+import { resolveAskCause } from './ask-cause.js'
+import { integrationInLineage } from './cause-hops.js'
 
 const KEY = /^[a-z0-9][a-z0-9-]{0,39}$/
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
@@ -174,6 +176,45 @@ export function markContinuationQuestion(db, userId, question) {
   if (question.kind === 'question' && question.mission_id && question.consent == null) markMissionContinuation(db, userId, question.mission_id)
 }
 
+// Only a single, matching user input qualifies. The general resolver can
+// accept one of several inputs, which is too broad for a deferred launch.
+function verifiedSource(db, who, convoId, seq, causes, now) {
+  if (causes?.length !== 1 || causes[0].kind !== 'user_message') return null
+  const { userId } = who
+  if (integrationInLineage(db, { userId, causes, createdAt: now, convoId })) return null
+  const result = resolveAskCause(db, { who, userId, causes, createdAt: now, fromConvoId: convoId })
+  return result.ok && result.root.kind === 'user' && result.root.ref === `${convoId}:${seq}` ? result.root : null
+}
+
+// The Projects alert schedules a read. Only the original intake can supply
+// a root, and only for a mission created in that same transaction. The
+// approval itself can advance the generation, so check pending work only
+// at admission. Use Journal time again when reserving the worker.
+export function projectAutoRoot(db, row, { admission = true, now = Date.now() } = {}) {
+  const { user_id: userId, from_device_id: deviceId, from_convo_id: convoId } = row
+  if (getCoordinatorConvoId(db, userId) !== convoId) return null
+  const source = db.prepare(`SELECT s.source_seq, pc.generation, pc.ack_generation
+    FROM missions m JOIN mission_continuation mc ON mc.mission_id=m.id AND mc.user_id=m.user_id
+    JOIN projects p ON p.id=m.project_id AND p.user_id=m.user_id
+    JOIN project_sources s ON s.project_id=p.id AND s.user_id=p.user_id
+    JOIN project_continuation pc ON pc.project_id=p.id AND pc.user_id=p.user_id
+    JOIN conversations c ON c.id=s.source_convo_id AND c.owner_user_id=s.user_id
+    JOIN devices d ON d.id=c.agent_device_id AND d.user_id=c.owner_user_id
+    WHERE m.id=? AND m.user_id=? AND c.id=? AND d.id=? AND d.kind='agent' AND c.parent_convo_id IS NULL
+      AND p.origin_convo_id=c.id AND m.origin_convo_id=c.id AND p.origin_device_id=d.id AND m.origin_device_id=d.id
+      AND p.state='open' AND m.state='open'`).get(row.managed_mission_id, userId, convoId, deviceId)
+  if (!source) return null
+  const who = { kind: 'agent', userId, deviceId }
+  const causes = parseCauses(row.causes)
+  if (admission) {
+    if (causes?.length !== 1) return null
+    if (causes[0].kind !== 'alert') return verifiedSource(db, who, convoId, source.source_seq, causes, now)
+    if (causes[0].ref !== 'project_continuation' || source.generation <= source.ack_generation) return null
+  }
+  const original = [{ kind: 'user_message', ref: `${convoId}:${source.source_seq}` }]
+  return verifiedSource(db, who, convoId, source.source_seq, original, now)
+}
+
 export function createProjectIntake(db, who, body, { excludePrivateOwned = false } = {}) {
   if (!object(body) || !positive(body.source_seq)) fail(400, 'invalid_source')
   const plan = normalizePlan(body)
@@ -224,6 +265,12 @@ export function createProjectIntake(db, who, body, { excludePrivateOwned = false
     const result = { project: { id: project.id, num: project.num }, outcomes }
     db.prepare('INSERT INTO project_intakes(user_id,source_convo_id,source_seq,plan_hash,result) VALUES(?,?,?,?,?)').run(userId, convoId, seq, hash, JSON.stringify(result))
     registerProject(db, userId, project.id)
+    // Never infer the history of an existing project from a new citation.
+    // Replays returned above cannot restore evidence invalidated by an edit.
+    if (!positive(plan.project) && verifiedSource(db, who, convoId, seq, normalizeCauses(body.causes), Date.now())) {
+      db.prepare('INSERT INTO project_sources(project_id,user_id,source_convo_id,source_seq) VALUES(?,?,?,?)')
+        .run(project.id, userId, convoId, seq)
+    }
     return { ...result, duplicate: false, missions, items }
   }).immediate()
 }
@@ -476,10 +523,6 @@ function ackContinuation(db, who, projectId, body) {
 export function applyProjectContinuation(db, who, projectId, body) {
   if (!object(body)) fail(400, 'invalid_operation')
   return db.transaction(() => {
-    if (body.op === 'propose_launches') {
-      requireCoordinator(db, who, body.convo_id)
-      return proposeLaunches(db, who, projectId, body)
-    }
     if (body.op === 'ack') return ackContinuation(db, who, projectId, body)
     if (body.op === 'bind_pr') return bindMergeGate(db, who, projectId, body)
     if (body.op === 'record_merge') return recordMerge(db, who, projectId, body)

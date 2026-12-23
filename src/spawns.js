@@ -7,27 +7,40 @@
 // upsert fail silently.
 
 import { randomUUID } from 'node:crypto'
-import { upsertConversation, append, appendAndBroadcast, broadcastAppended, fanRetitled, CONVO_ID_MAX_CHARS } from './journal.js'
+import { upsertConversation, appendAndBroadcast, fanRetitled, CONVO_ID_MAX_CHARS } from './journal.js'
 import { recordJoined, recordOwnerConvo, participantIds, participantConvoIds } from './participants.js'
 import { sanitizePeerText, PEER_NAME_CAP } from './peer-text.js'
 import { isPrivateDevice } from './db.js'
 import { sessionShortFromTitle, sideTag, roomTitle } from './room-title.js'
-import { closeSpawnConsentItem, reopenSpawnConsentItem, prepareReopenedSpawnItem, publishReopenedSpawnItem } from './consent-items.js'
+import { closeSpawnConsentItem } from './consent-items.js'
 import { getMission, joinMission, CONVOS_MAX } from './missions.js'
 import { topLevelActiveCount } from './mission-links.js'
 import { MISSION_EVENT_TYPE, missionMarkerPayload } from './missions-marker.js'
 import { markerTitleAllowed, privateOwnedConvo } from './privacy.js'
-import { predictSpawnRun, startReplyFallback } from './spawn-model.js'
+import { startReplyFallback } from './spawn-model.js'
 import { recordSpawnStart } from './cause-hops.js'
-import { storedApproval, approvalColumn, consentStepUp } from './consent-subject.js'
+import { storedApproval, approvalColumn } from './consent-subject.js'
 import { isPanicLocked } from './panic.js'
 import { getCoordinatorConvoId } from './coordinator.js'
-import { managedDispatchGate, markProjectContinuation } from './project-continuation.js'
-import { MANAGED_LAUNCH_CLAIM, managedStartFeature, matchingLaunchGrant, notifyProjectLaunchChange } from './project-launch-approval.js'
-import { pinHintBeforeAppend, sendPinsFrame } from './pins.js'
-import { sendArchiveFrame } from './archive.js'
-import { deviceState } from './consent.js'
-import { wakeIfOffline } from './wake.js'
+import { managedDispatchGate, markProjectContinuation, projectAutoRoot } from './project-continuation.js'
+import { coordinatorAutoAllowed, isUserOnlySpawn, AUTO_APPROVE_REASON } from './consent.js'
+
+export const managedStartFeature = (features) => features?.includes('managed_start') ? 'managed_start' : null
+
+export function managedAutoRoot(db, row, { admission = true } = {}) {
+  if (!row?.managed_mission_id || isPanicLocked(db, row.user_id)
+    || !coordinatorAutoAllowed(db, row.user_id, {
+      fromConvoId: row.from_convo_id,
+      userOnly: () => isUserOnlySpawn(db, row.user_id, row),
+      admission,
+    })) return null
+  return projectAutoRoot(db, row, { admission })
+}
+
+function managedAutoStillAllowed(db, row) {
+  return !row.managed_mission_id || row.answered_by !== 'coordinator' || row.answer_reason !== AUTO_APPROVE_REASON
+    || !!managedAutoRoot(db, row, { admission: false })
+}
 
 // `model` is the optional Claude model the child session should run — an
 // alias ('opus') or a full model id, defaulted to '' like topic so a caller
@@ -78,7 +91,7 @@ export function inheritedSpawnMission(db, { userId, fromConvoId, fromDeviceId, t
   if (!targetPrivate && privateOwnedConvo(db, fromConvoId)) return null
   const excludePrivateOwned = !isPrivateDevice(db, fromDeviceId) || !targetPrivate
   const mission = getMission(db, userId, missionId, { excludePrivateOwned })
-  if (!mission || mission.state !== 'open') return null
+  if (!mission || mission.state !== 'open' || managedDispatchGate(db, userId, mission.id)) return null
   if (topLevelActiveCount(db, mission.id) >= CONVOS_MAX) return null
   return mission
 }
@@ -129,25 +142,28 @@ function attachedManagedWorker(db, row, childConvoId) {
     .get(row.user_id, row.managed_mission_id, childConvoId, row.target_device_id)
 }
 
-export function prepareManagedSpawn(db, { userId, deviceId, missionId, convoId, spawnId, claimToken = null, excludePrivateOwned }) {
+export function prepareManagedSpawn(db, { userId, deviceId, missionId, convoId, spawnId, excludePrivateOwned }) {
   return db.transaction(() => {
     const row = getSpawn(db, spawnId)
     if (!row || row.user_id !== userId || row.target_device_id !== deviceId || row.managed_mission_id !== missionId) throw new Error('no_mission')
     const child = db.prepare('SELECT 1 FROM conversations WHERE id=? AND owner_user_id=? AND agent_device_id=? AND parent_convo_id IS NULL')
       .get(convoId, userId, deviceId)
     if (!child) throw new Error('no_convo')
-    if (row.state !== 'approved' || row.claim_token !== claimToken || isPanicLocked(db, userId)) throw new Error('continuation_blocked')
+    if (row.state !== 'approved' || isPanicLocked(db, userId)) throw new Error('continuation_blocked')
     if (row.child_convo_id) {
       // The first reservation fixes the worker. A retry of that reservation
-      // does not acquire a second assignment or depend on a retired grant.
+      // does not acquire a second assignment.
       if (row.child_convo_id !== convoId || !attachedManagedWorker(db, row, convoId)) throw new Error('continuation_blocked')
       const mission = getMission(db, userId, missionId, { excludePrivateOwned })
       if (!mission) throw new Error('no_mission')
       return { mission }
     }
-    if (!managedSpawnCanStart(db, row, convoId) || (claimToken && !validProjectClaim(db, row))) throw new Error('continuation_blocked')
+    if (!managedSpawnCanStart(db, row, convoId) || !managedAutoStillAllowed(db, row)) throw new Error('continuation_blocked')
     const joined = joinMission(db, { userId, missionId, convoId, how: 'spawned', excludePrivateOwned })
-    db.prepare('UPDATE agent_spawn_requests SET child_convo_id=? WHERE id=? AND claim_token IS ?').run(convoId, spawnId, claimToken)
+    // The opening turn can ask for more work before the start receipt.
+    // Record its non-transferable lineage in the reservation transaction.
+    if (!recordSpawnStart(db, { row, childConvoId: convoId })) throw new Error('continuation_blocked')
+    db.prepare('UPDATE agent_spawn_requests SET child_convo_id=? WHERE id=?').run(convoId, spawnId)
     return joined
   }).immediate()
 }
@@ -156,166 +172,6 @@ function touchManagedSpawn(db, row) {
   if (!row?.managed_mission_id) return
   const mission = db.prepare('SELECT project_id FROM missions WHERE id=? AND user_id=?').get(row.managed_mission_id, row.user_id)
   if (mission) markProjectContinuation(db, row.user_id, mission.project_id)
-}
-
-// The claim is independent of ordinary Coordinator decision accounting.
-export function claimProjectSpawn(db, id) {
-  return db.transaction(() => {
-    const row = getSpawn(db, id)
-    if (row?.state !== 'awaiting_user' || !row.managed_mission_id
-      || !managedSpawnCanStart(db, row)
-      || db.prepare("SELECT 1 FROM project_launch_claims WHERE spawn_id=? AND state='released'").get(id)) return null
-    const match = matchingLaunchGrant(db, row)
-    if (!match) return null
-    const token = randomUUID()
-    const now = Date.now()
-    const claimed = db.prepare(`UPDATE agent_spawn_requests SET state='approved',answered_at=?,claim_token=?
-      WHERE id=? AND state='awaiting_user' RETURNING *`).get(now, token, id)
-    if (!claimed) return null
-    db.prepare(`INSERT INTO project_launch_claims(token,grant_id,spawn_id,mission_id,mission_num,target_device_id,revision,claimed_at,state)
-      VALUES(?,?,?,?,?,?,?,?,'claimed')`).run(token, match.grant.id, id, row.managed_mission_id, row.mission_num,
-      row.target_device_id, match.binding.revision, now)
-    touchManagedSpawn(db, claimed)
-    return claimed
-  }).immediate()
-}
-
-function validProjectClaim(db, row) {
-  const match = matchingLaunchGrant(db, row)
-  if (!match) return false
-  return !!db.prepare(`SELECT 1 FROM project_launch_claims WHERE token=? AND spawn_id=? AND grant_id=?
-    AND revision=? AND state='claimed'`).get(row.claim_token, row.id, match.grant.id, match.binding.revision)
-}
-
-const PROJECT_MANUAL_REASONS = new Map([
-  ['project_approval_changed', 'The project grant or launch scope changed. This launch needs manual approval.'],
-  ['continuation_blocked', 'The launch stopped being ready or eligible. Review it before approving manually.'],
-  ['grant_runtime_mismatch', 'The box cannot run the approved model or effort. Review its current defaults before approving manually.'],
-  ['agent_unreachable', 'The launch did not reach a compatible Bridge. Review the box before approving manually.'],
-  ['approval_required', 'The box now requires a signed approval. Use the ordinary approval card.'],
-  ['lockdown', 'The box is in lockdown. Review its lock before approving manually.'],
-  ['journal_restarted', 'The Journal restarted before the worker reserved its mission. This launch needs manual approval.'],
-])
-
-function recordProjectClaimError(db, token, errorCode) {
-  if (token && errorCode) db.prepare('UPDATE project_launch_claims SET error_code=? WHERE token=?').run(errorCode, token)
-}
-
-function notifyProjectClaimChange(db, hub, userId, token) {
-  if (!token) return
-  const project = db.prepare(`SELECT COALESCE(p.merged_into,p.id) AS id FROM project_launch_claims c
-    JOIN project_launch_grants g ON g.id=c.grant_id JOIN projects p ON p.id=g.project_id AND p.user_id=g.user_id
-    WHERE c.token=? AND g.user_id=?`).get(token, userId)
-  if (project) notifyProjectLaunchChange(hub, userId, project.id)
-}
-
-function cardForFallback(db, row, reason, errorCode) {
-  const old = db.prepare(`SELECT seq,ts,sender,payload FROM events WHERE user_id=? AND convo_id=?
-    AND type='permission_request' AND json_extract(payload,'$.request_id')=? LIMIT 1`).get(row.user_id, row.from_convo_id, row.id)
-  if (!old && !row.managed_card) return null
-  const card = old ? { sender: old.sender, payload: JSON.parse(old.payload) } : JSON.parse(row.managed_card)
-  // Rebuild the runtime preview from current box defaults. A known mismatch
-  // can mean the report trailed a box change, so omit the predicted runtime
-  // in that case and show the reason instead.
-  const payload = { ...card.payload, manual_approval_reason: reason }
-  for (const key of ['agent', 'agent_source', 'model', 'model_source', 'effort', 'effort_source',
-    'dropped_model', 'dropped_effort', 'fallback_model', 'fallback_reason']) delete payload[key]
-  const runtime = errorCode === 'grant_runtime_mismatch' ? {} : predictSpawnRun(db, row.user_id, row.target_device_id, row)
-  Object.assign(payload, runtime)
-  if (old) return { ...old, payload, alreadyPublished: true, update: { request_id: row.id, reason, runtime } }
-  const hinted = pinHintBeforeAppend(db, row.user_id, row.from_convo_id, 'permission_request')
-  const event = append(db, { userId: row.user_id, convoId: row.from_convo_id, sender: card.sender, type: 'permission_request', payload })
-  return { ...event, sender: card.sender, payload, hinted }
-}
-
-// Revocation may only release an unreserved claim. Persist the fallback
-// card, reason and reopened mirror in one transaction before notifying.
-function reconsiderProjectClaim({ db, hub, pushPipeline }, row, errorCode) {
-  const reason = PROJECT_MANUAL_REASONS.get(errorCode)
-  if (!reason) return null
-  const restored = db.transaction(() => {
-    const claimed = getSpawn(db, row.id)
-    if (claimed?.state !== 'approved' || claimed.claim_token !== row.claim_token || claimed.child_convo_id
-      || isPanicLocked(db, row.user_id)) return null
-
-    // A prerequisite can become ready again. A closed mission, a different
-    // Coordinator or an assigned worker cannot use this approval card.
-    const { error } = managedSpawnDispatch(db, claimed)
-    if (error) return markFailed(db, row.id, Date.now(), null, row.claim_token, error) ? { failure: error } : null
-    // A native refusal can arrive before Journal hears the device's policy.
-    // Reopen for a signed tap only when Journal can actually offer one.
-    if (errorCode === 'approval_required' && !consentStepUp(db, row.user_id, 'spawn', claimed)) return null
-    const current = db.prepare(`UPDATE agent_spawn_requests SET state='awaiting_user',answered_at=NULL,claim_token=NULL
-      WHERE id=? AND state='approved' AND child_convo_id IS NULL AND claim_token=? RETURNING *`).get(row.id, row.claim_token)
-    if (!current) return null
-    recordProjectClaimError(db, row.claim_token, errorCode)
-    const card = cardForFallback(db, current, reason, errorCode)
-    const item = reopenSpawnConsentItem(db, current, reason, card?.payload)
-    const marker = prepareReopenedSpawnItem(db, current, item, card?.update)
-    touchManagedSpawn(db, current)
-    return { marker, card }
-  }).immediate()
-  if (!restored) return null
-  if (restored.failure) {
-    emitSpawnOutcome(db, hub, {
-      userId: row.user_id, fromDeviceId: row.from_device_id, fromConvoId: row.from_convo_id,
-      requestId: row.id, outcome: 'failed', errorCode: restored.failure,
-    })
-    return 'failed'
-  }
-  const { marker, card } = restored
-  if (card) {
-    const { seq, ts, sender, payload } = card
-    if (!card.alreadyPublished) broadcastAppended(db, hub, {
-      userId: row.user_id, convoId: row.from_convo_id, seq, ts, sender, type: 'permission_request', payload,
-    })
-    if (card.hinted) sendPinsFrame(db, hub, row.user_id)
-    if (card.unarchived) sendArchiveFrame(hub, row.user_id, [card.unarchived], ts)
-    try {
-      pushPipeline?.onAppend(row.user_id, { kind: 'journal', seq, ts, convo_id: row.from_convo_id, sender, type: 'permission_request', payload }, row.from_device_id)
-    } catch (err) { console.error('project launch fallback push failed', err) }
-  }
-  publishReopenedSpawnItem({ db, hub }, marker)
-  notifyProjectClaimChange(db, hub, row.user_id, row.claim_token)
-  return 'awaiting_user'
-}
-
-export function startProjectSpawnClaim(ctx, row) {
-  const { db, hub, waker, spawnStartTimeoutMs, spawnWakeWaitMs } = ctx
-  closeSpawnConsentItem({ db, hub }, row.id, { outcome: 'grant_claimed', claimToken: row.claim_token })
-  notifyProjectClaimChange(db, hub, row.user_id, row.claim_token)
-  approveSpawn({
-    ...ctx, startTimeoutMs: spawnStartTimeoutMs, wakeWaitMs: spawnWakeWaitMs,
-    wakeTarget: () => wakeIfOffline({ db, hub, waker }, row.user_id, row.target_device_id),
-  }, row).catch((err) => console.error('project launch orchestration failed', err))
-}
-
-export function releaseInvalidProjectClaims(ctx, { userId = null, startup = false } = {}) {
-  const { db } = ctx
-  const rows = userId == null
-    ? db.prepare("SELECT * FROM agent_spawn_requests WHERE state='approved' AND claim_token IS NOT NULL AND child_convo_id IS NULL").all()
-    : db.prepare("SELECT * FROM agent_spawn_requests WHERE state='approved' AND claim_token IS NOT NULL AND child_convo_id IS NULL AND user_id=?").all(userId)
-  for (const row of rows) {
-    try {
-      if (startup) reconsiderProjectClaim(ctx, row, 'journal_restarted')
-      else if (!validProjectClaim(db, row)) reconsiderProjectClaim(ctx, row, 'project_approval_changed')
-      else if (!managedSpawnCanStart(db, row)) reconsiderProjectClaim(ctx, row, 'continuation_blocked')
-    } catch (err) { console.error('releasing project launch claim failed', err) }
-  }
-}
-
-export function claimParkedProjectSpawns(ctx, userId, projectId) {
-  const { db } = ctx
-  for (const { id, target_device_id: target } of db.prepare(`SELECT s.id,s.target_device_id FROM agent_spawn_requests s
-    JOIN missions m ON m.id=s.managed_mission_id JOIN project_launch_grants g ON g.project_id=m.project_id
-    WHERE s.user_id=? AND m.user_id=s.user_id AND g.user_id=s.user_id AND m.project_id=?
-      AND g.retired_at IS NULL AND s.state='awaiting_user'`).all(userId, projectId)) {
-    try {
-      if (deviceState(ctx, userId, target) === 'offline') continue
-      const row = claimProjectSpawn(db, id)
-      if (row) startProjectSpawnClaim(ctx, row)
-    } catch (err) { console.error('claiming parked project launch failed', err) }
-  }
 }
 
 // The user's "no", reported to the parent plainly as 'declined' (spec: no
@@ -349,10 +205,10 @@ export function claimApprove(db, id, now = Date.now(), { answeredBy = null, answ
   })()
 }
 
-export function markStarted(db, id, { roomId, childConvoId, claimToken = null, now = Date.now() }) {
+export function markStarted(db, id, { roomId, childConvoId, now = Date.now() }) {
   const row = db.prepare(
-    "UPDATE agent_spawn_requests SET state='started', room_id=?, child_convo_id=?, resolved_at=? WHERE id=? AND state='approved' AND claim_token IS ? RETURNING from_device_id, from_convo_id, created_at"
-  ).get(roomId, childConvoId, now, id, claimToken)
+    "UPDATE agent_spawn_requests SET state='started', room_id=?, child_convo_id=?, resolved_at=? WHERE id=? AND state='approved' RETURNING from_device_id, from_convo_id, created_at"
+  ).get(roomId, childConvoId, now, id)
   if (!row) return false
   // The parent's session joins the room's owner side (participant_convos)
   // once the spawn has actually started; recordOwnerConvo skips a room that
@@ -361,12 +217,11 @@ export function markStarted(db, id, { roomId, childConvoId, claimToken = null, n
   return true
 }
 
-export function markFailed(db, id, now = Date.now(), childConvoId = null, claimToken = null, errorCode = null) {
+export function markFailed(db, id, now = Date.now(), childConvoId = null) {
   return db.transaction(() => {
     const row = db.prepare(
-      "UPDATE agent_spawn_requests SET state='failed', resolved_at=?, child_convo_id=COALESCE(child_convo_id,?) WHERE id=? AND state='approved' AND claim_token IS ? RETURNING user_id, managed_mission_id"
-    ).get(now, childConvoId, id, claimToken)
-    if (row) recordProjectClaimError(db, claimToken, errorCode)
+      "UPDATE agent_spawn_requests SET state='failed', resolved_at=?, child_convo_id=COALESCE(child_convo_id,?) WHERE id=? AND state='approved' RETURNING user_id, managed_mission_id"
+    ).get(now, childConvoId, id)
     touchManagedSpawn(db, row)
     return !!row
   })()
@@ -393,7 +248,7 @@ export function emitSpawnOutcome(db, hub, { userId, fromDeviceId, fromConvoId, r
   // decided_by / reason (spec: 2026-09-29 coordinator consent): the parent
   // hears WHO answered its ask when it was the Coordinator, on the durable
   // event and the frame alike. Omitted for a tap or a sweep.
-  const stamped = db.prepare('SELECT answered_by,answer_reason,managed_mission_id,target_device_id,claim_token FROM agent_spawn_requests WHERE id=?').get(requestId)
+  const stamped = db.prepare('SELECT answered_by,answer_reason,managed_mission_id,target_device_id FROM agent_spawn_requests WHERE id=?').get(requestId)
   const hideChild = stamped?.managed_mission_id && !isPrivateDevice(db, fromDeviceId)
     && (isPrivateDevice(db, stamped.target_device_id) || (childConvoId && privateOwnedConvo(db, childConvoId)))
   const decidedBy = stamped?.answered_by === 'coordinator'
@@ -417,7 +272,6 @@ export function emitSpawnOutcome(db, hub, { userId, fromDeviceId, fromConvoId, r
     console.error('emitSpawnOutcome: durable outcome append failed', err)
   }
   closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCode, roomId, answeredByDeviceId, modelFallback })
-  notifyProjectClaimChange(db, hub, userId, stamped?.claim_token)
   hub.sendToDevice(userId, fromDeviceId, { kind: 'spawn', event: 'outcome', request_id: requestId, outcome, ...extras })
 }
 
@@ -448,15 +302,14 @@ export function expireSpawns(db, ttlMs, now = Date.now()) {
 // needs no per-row lookups.
 export function expireApproved(db, ttlMs, now = Date.now()) {
   return expireManagedAndOtherSpawns(db,
-    "UPDATE agent_spawn_requests SET state='failed', resolved_at=? WHERE state='approved' AND answered_at<=? RETURNING id,user_id,from_device_id,room_id,from_convo_id,managed_mission_id,claim_token",
+    "UPDATE agent_spawn_requests SET state='failed', resolved_at=? WHERE state='approved' AND answered_at<=? RETURNING id,user_id,from_device_id,room_id,from_convo_id,managed_mission_id",
     now, now - ttlMs)
 }
 
 function expireManagedAndOtherSpawns(db, sql, ...bindings) {
   return db.transaction(() => db.prepare(sql).all(...bindings).map((row) => {
     touchManagedSpawn(db, row)
-    const { managed_mission_id: _managedMissionId, claim_token, ...outcome } = row
-    recordProjectClaimError(db, claim_token, 'orphaned')
+    const { managed_mission_id: _managedMissionId, ...outcome } = row
     return outcome
   }))()
 }
@@ -475,7 +328,7 @@ function startsSent(db) {
 // the same step as the state check before it) until its reply settles.
 async function withStartSent(db, row, issue) {
   const sent = startsSent(db)
-  const key = row.claim_token ?? row.id
+  const key = row.id
   sent.add(key)
   try {
     return await issue()
@@ -496,13 +349,12 @@ export function failApprovedSpawns(db, hub, userId, code) {
   const sent = startsSent(db)
   const rows = db.transaction(() => {
     const fail = db.prepare(
-      "UPDATE agent_spawn_requests SET state='failed', resolved_at=? WHERE id=? AND state='approved' RETURNING id,user_id,from_device_id,room_id,from_convo_id,managed_mission_id,claim_token"
+      "UPDATE agent_spawn_requests SET state='failed', resolved_at=? WHERE id=? AND state='approved' RETURNING id,user_id,from_device_id,room_id,from_convo_id,managed_mission_id"
     )
     const now = Date.now()
-    const affected = db.prepare("SELECT id,claim_token,child_convo_id FROM agent_spawn_requests WHERE user_id=? AND state='approved'").all(userId)
-      .filter((r) => r.claim_token ? !r.child_convo_id : !sent.has(r.id)).map((r) => fail.get(now, r.id)).filter(Boolean)
+    const affected = db.prepare("SELECT id,managed_mission_id,child_convo_id FROM agent_spawn_requests WHERE user_id=? AND state='approved'").all(userId)
+      .filter((r) => r.managed_mission_id ? !r.child_convo_id : !sent.has(r.id)).map((r) => fail.get(now, r.id)).filter(Boolean)
     for (const row of affected) {
-      recordProjectClaimError(db, row.claim_token, code)
       touchManagedSpawn(db, row)
     }
     return affected
@@ -630,7 +482,7 @@ function persistSpawnMission(db, row, childConvoId) {
   if (!row.mission_num) return null
   const excludePrivateOwned = !isPrivateDevice(db, row.target_device_id)
   const mission = getMission(db, row.user_id, row.mission_num, { excludePrivateOwned })
-  if (!mission || mission.state !== 'open') return null
+  if (!mission || mission.state !== 'open' || managedDispatchGate(db, row.user_id, mission.id)) return null
   // A reply cannot attach a conversation managed by a different device.
   const exists = db.prepare('SELECT agent_device_id FROM conversations WHERE id=? AND owner_user_id=?').get(childConvoId, row.user_id)
   if (exists && exists.agent_device_id != null && exists.agent_device_id !== row.target_device_id) return null
@@ -665,10 +517,9 @@ export function joinSpawnMission(db, hub, row, childConvoId) {
 function settleManagedStart(db, row, roomId, childConvoId) {
   return db.transaction(() => {
     const current = getSpawn(db, row.id)
-    if (current?.state !== 'approved' || current.claim_token !== row.claim_token) return { settled: false }
+    if (current?.state !== 'approved') return { settled: false }
     if (current.child_convo_id !== childConvoId || !attachedManagedWorker(db, current, childConvoId)) return { settled: false, unattached: true }
-    if (!markStarted(db, row.id, { roomId, childConvoId, claimToken: row.claim_token })) throw new Error('managed start could not be settled')
-    recordSpawnStart(db, { row, childConvoId })
+    if (!markStarted(db, row.id, { roomId, childConvoId })) throw new Error('managed start could not be settled')
     touchManagedSpawn(db, row)
     return { settled: true }
   })()
@@ -701,7 +552,7 @@ function settleManagedStart(db, row, roomId, childConvoId) {
 // before issuing `start`, instead of failing on the spot. A box that never
 // comes up still fails with agent_unreachable from the broker; the orphan
 // sweep's TTL is derived to outlast wakeWaitMs + startTimeoutMs (ws.js).
-export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: roomIdOverride = null, answeredByDeviceId = null, wakeTarget = null, wakeWaitMs = 0, pushPipeline = null }, row) {
+export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: roomIdOverride = null, answeredByDeviceId = null, wakeTarget = null, wakeWaitMs = 0 }, row) {
   // Linked managed requests bind the room in the user's signed consent.
   const roomId = row.link ? (row.room_id || roomIdOverride || randomUUID()) : null
   // Exactly-once guard: markFailed is state-scoped (WHERE state='approved'),
@@ -711,10 +562,6 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
   // another concurrent path) and neither the epitaph nor the outcome frame
   // may be sent a second time.
   const fail = (code, childConvoId = null) => {
-    if (row.claim_token) {
-      const handled = reconsiderProjectClaim({ db, hub, pushPipeline }, row, code)
-      if (handled) return handled
-    }
     // `code` here is the target bridge's own error_code (e.g. from a
     // failed `start` RPC reply, ws.js's RPC_NAME_MAX_CHARS=64-capped
     // msg.error.code) — peer-authored, not journal-composed — so it goes
@@ -726,7 +573,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     // must never cross any of those wires. Same 'unknown' fallback for a
     // missing code.
     const safeCode = sanitizePeerText(code, 64) || 'unknown'
-    if (!markFailed(db, row.id, Date.now(), row.claim_token ? null : childConvoId, row.claim_token, safeCode)) return 'failed'
+    if (!markFailed(db, row.id, Date.now(), childConvoId)) return 'failed'
     // Best-effort epitaph for a linked row: normally the room already
     // exists (both users can see it, so it gets the same epitaph a dead
     // chat room gets) — but a throw from THIS call's own try block can land
@@ -753,7 +600,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     return 'failed'
   }
   try {
-    if (row.claim_token && !validProjectClaim(db, row)) return fail('project_approval_changed')
+    if (!managedAutoStillAllowed(db, row)) return fail('continuation_blocked')
     if (!managedSpawnCanStart(db, row)) return fail('continuation_blocked')
     // The mission was open when the ask was parked; the tap can come hours
     // later. Re-checked through the ASKER's sieve (as at request time)
@@ -839,11 +686,10 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     // longer approved is never started either.
     if (isPanicLocked(db, row.user_id)) return fail('account_locked')
     const current = getSpawn(db, row.id)
-    if (current?.state !== 'approved' || current.claim_token !== row.claim_token) return 'failed'
-    if (row.claim_token && !validProjectClaim(db, row)) return fail('project_approval_changed')
+    if (current?.state !== 'approved') return 'failed'
+    if (!managedAutoStillAllowed(db, row)) return fail('continuation_blocked')
     if (!managedSpawnCanStart(db, row)) return fail('continuation_blocked')
-    const requiredFeature = row.claim_token ? MANAGED_LAUNCH_CLAIM
-      : row.managed_mission_id ? managedStartFeature(hub.rpcTarget(row.user_id, row.target_device_id)?.features) : null
+    const requiredFeature = row.managed_mission_id ? managedStartFeature(hub.rpcTarget(row.user_id, row.target_device_id)?.features) : null
     if (row.managed_mission_id && !requiredFeature) return fail('agent_unreachable')
     const r = await withStartSent(db, row, () => broker.issue(hub, row.user_id, row.target_device_id, row.managed_mission_id ? 'start_managed' : 'start',
       {
@@ -862,7 +708,6 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
         // The user's signed approval of a spawn onto a protected box, as
         // the app sent it, for the box to check itself; absent otherwise.
         ...storedApproval(row.approval),
-        ...(row.claim_token ? { claim_token: row.claim_token } : {}),
       },
       { timeoutMs: startTimeoutMs, ...(requiredFeature && { requiredFeature }) }))
     // Bridge-returned convo_id, capped the same as every other externally-
@@ -872,7 +717,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     // now persists into the durable spawn_outcome payload and replays to
     // card-rendering clients, so control characters make it a bad reply —
     // but an id must never be silently mutated into a different id.
-    if (r.ok && (!row.claim_token || r.result?.claim_token === row.claim_token) && typeof r.result?.convo_id === 'string' && r.result.convo_id && r.result.convo_id.length <= CONVO_ID_MAX_CHARS
+    if (r.ok && typeof r.result?.convo_id === 'string' && r.result.convo_id && r.result.convo_id.length <= CONVO_ID_MAX_CHARS
       && sanitizePeerText(r.result.convo_id, CONVO_ID_MAX_CHARS) === r.result.convo_id) {
       const childConvoId = r.result.convo_id
       if (row.managed_mission_id) {

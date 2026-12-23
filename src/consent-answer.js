@@ -11,14 +11,13 @@
 import { answerParkedInvite, getParticipant } from './participants.js'
 import { closeChatConsentItem, closeSpawnConsentItem, CONSENT_ACTIONS } from './consent-items.js'
 import { deliverPendingInvites } from './invite-delivery.js'
-import { getSpawn, denySpawn, claimApprove, approveSpawn, emitSpawnOutcome, managedSpawnCanStart } from './spawns.js'
+import { getSpawn, denySpawn, claimApprove, approveSpawn, emitSpawnOutcome, managedSpawnCanStart, managedStartFeature, managedAutoRoot } from './spawns.js'
 import { wakeIfOffline } from './wake.js'
 import { appendAndBroadcast } from './journal.js'
 import { recordConsentDecision, CONSENT_DECISION_EVENT_TYPE } from './consent.js'
 import { consentApproval, chatAskRow, approvalColumn } from './consent-subject.js'
 import { ApprovalRefused } from './approval-keys.js'
 import { securityLogOf, boxTarget } from './security-log.js'
-import { managedStartFeature } from './project-launch-approval.js'
 import { lockedApprovalRefusal } from './panic.js'
 import { integrationAskRefusal } from './cause-hops.js'
 
@@ -165,7 +164,7 @@ export function answerChatAsk({ db, hub, waker, journalHost = null, securityLog 
   return { status: 200, body: { ok: true, delivered } }
 }
 
-export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, spawnWakeWaitMs, journalHost = null, securityLog }, { userId, requestId, decision, decidedBy, approval = null }) {
+export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, spawnWakeWaitMs, journalHost = null, securityLog }, { userId, requestId, decision, decidedBy, approval = null, onApproved = null }) {
   const row = getSpawn(db, requestId)
   // Unknown id and another user's row are indistinguishable.
   if (!row || row.user_id !== userId) return { status: 404, body: { error: 'not_found' } }
@@ -202,7 +201,11 @@ export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, sp
         if (r) return r
       }
       if (now.managed_mission_id && decidedBy?.kind !== 'user') {
-        return { status: 403, body: { error: 'forbidden', detail: 'managed_spawn_requires_user' } }
+        // Only the Journal's automatic path can inherit project provenance.
+        const root = automatic && managedAutoRoot(db, now)
+        if (!root || root.kind !== decidedBy.causeKind || root.ref !== decidedBy.causeRef) {
+          return { ok: false, status: 403, body: { error: 'forbidden', detail: 'managed_spawn_requires_user' } }
+        }
       }
       if (!managedSpawnCanStart(db, now)) return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
       // A sleeping box can return on an older Bridge. Leave the card and
@@ -223,6 +226,11 @@ export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, sp
     })
   if (refused) return refused
   if (automatic) decidedBy = { ...decidedBy, recorded: true }
+  // The managing Bridge needs the committed state before any worker outcome,
+  // even when a start fails synchronously.
+  if (onApproved) {
+    try { onApproved() } catch (err) { console.error('spawn approval acknowledgement failed', err) }
+  }
   recordApproved({ db, securityLog }, userId, 'spawn_approved', decidedBy, boxTarget(db, row.target_device_id))
   // The ask stopped waiting at the claim, so its tracker item closes now —
   // not at the outcome, which can be minutes away when the target box has

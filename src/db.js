@@ -9,7 +9,6 @@ import { backfillDefaultProjects } from './default-project.js'
 import { installSearchDocs } from './search-docs.js'
 import { FOR_YOU_TYPES_SQL } from './sync-scope.js'
 import { backfillLineageFlags } from './cause-hops.js'
-import { installProjectLaunchSchema } from './project-launch-schema.js'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users(
@@ -395,6 +394,22 @@ CREATE TABLE IF NOT EXISTS consent_decisions(
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_consent_decisions_user ON consent_decisions(user_id, created_at);
+-- Consent card holds (src/consent-hold.js): an ask the Coordinator may
+-- decide, whose tracker mirror is filed only when due_at passes and the ask
+-- still waits. args is the filing's own input as JSON (the ask's key, and
+-- the card payload a spawn or chat mirror is written from); attempts counts
+-- filings that failed, so one that keeps failing is given up.
+CREATE TABLE IF NOT EXISTS consent_holds(
+  kind       TEXT NOT NULL CHECK(kind IN ('spawn','chat','transfer')),
+  ask_key    TEXT NOT NULL,
+  user_id    INTEGER NOT NULL,
+  due_at     INTEGER NOT NULL,
+  args       TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  filed_at   INTEGER,
+  PRIMARY KEY(kind, ask_key)
+);
 -- Memories (spec: 2026-09-27 memories): the user's shared agent memory.
 -- One row per name; PUT /memories/:name overwrites. origin_convo_id is
 -- deliberately not a foreign key — deleting the conversation a memory was
@@ -2061,6 +2076,13 @@ export function openDb(path) {
   // share with a contact on another journal (session_shares.fed_title).
   if (!db.prepare('PRAGMA table_info(fed_rooms)').all().some((c) => c.name === 'session_ref')) db.exec('ALTER TABLE fed_rooms ADD COLUMN session_ref TEXT')
   if (!db.prepare('PRAGMA table_info(session_shares)').all().some((c) => c.name === 'fed_title')) db.exec('ALTER TABLE session_shares ADD COLUMN fed_title TEXT')
+  // An invite made for one address (src/federation-contacts.js): only that
+  // address may use it, and only such an invite carries a contact over to
+  // its journal's new key. Probe and ALTER in one immediate transaction, so
+  // a server and an admin CLI opening the database at once cannot both add it.
+  db.transaction(() => {
+    if (!db.prepare('PRAGMA table_info(fed_invites)').all().some((c) => c.name === 'for_address')) db.exec('ALTER TABLE fed_invites ADD COLUMN for_address TEXT')
+  }).immediate()
   // Item handover (mission: hand a tracker item from one session to another).
   // An item's origin_convo_id / origin_device_id is its OWNER: every reply,
   // tap, wake and transcript follows it, and a handover moves it. The
@@ -2108,8 +2130,32 @@ export function openDb(path) {
     if (!cols.some((c) => c.name === 'multi_select')) db.exec(`ALTER TABLE ${table} ADD COLUMN multi_select INTEGER NOT NULL DEFAULT 0`)
     if (!cols.some((c) => c.name === 'chosen_actions')) db.exec(`ALTER TABLE ${table} ADD COLUMN chosen_actions TEXT`)
   }
+  // Recommended action: the one of an item's (or a comment's) offered labels
+  // the agent would pick, so an app can draw that button as the primary one,
+  // and an optional one-line reason shown under the buttons. NULL = no
+  // recommendation, which every row from before the columns reads as.
+  // Re-checked under the write lock: two processes opening the file during
+  // the upgrade must not both add them.
+  for (const [table, cols] of [['items', itemHandoverCols], ['item_comments', commentActionCols]]) {
+    if (cols.some((c) => c.name === 'recommended_action') && cols.some((c) => c.name === 'recommended_reason')) continue
+    db.transaction(() => {
+      const now = db.prepare(`PRAGMA table_info(${table})`).all()
+      if (!now.some((c) => c.name === 'recommended_action')) db.exec(`ALTER TABLE ${table} ADD COLUMN recommended_action TEXT`)
+      if (!now.some((c) => c.name === 'recommended_reason')) db.exec(`ALTER TABLE ${table} ADD COLUMN recommended_reason TEXT`)
+    }).immediate()
+  }
   if (!itemHandoverCols.some((c) => c.name === 'turn_requested_at')) {
     db.exec('ALTER TABLE items ADD COLUMN turn_requested_at INTEGER')
+  }
+  // The comment whose write made that ask (NULL when the ask had none, e.g.
+  // a task the user filed): what item_taken matches before it clears the ask.
+  // Re-checked under the write lock: two processes opening the file during
+  // the upgrade must not both add it.
+  if (!itemHandoverCols.some((c) => c.name === 'turn_request_comment_id')) {
+    db.transaction(() => {
+      const now = db.prepare('PRAGMA table_info(items)').all()
+      if (!now.some((c) => c.name === 'turn_request_comment_id')) db.exec('ALTER TABLE items ADD COLUMN turn_request_comment_id TEXT')
+    }).immediate()
   }
   const turnCols = db.prepare('PRAGMA table_info(conversations)').all()
   if (!turnCols.some((c) => c.name === 'turn_started_at')) db.exec('ALTER TABLE conversations ADD COLUMN turn_started_at INTEGER')
@@ -2425,6 +2471,7 @@ export function openDb(path) {
   addTransferCauses(db)
   addTransferRecipient(db)
   addTransferConsentSetting(db)
+  addDisplayModeSetting(db)
   addPeerFailingSince(db)
   addProtectedDevices(db)
   addInboundReplies(db)
@@ -2444,6 +2491,20 @@ export function openDb(path) {
     db.exec('ALTER TABLE cause_hops ADD COLUMN lineage_checked INTEGER NOT NULL DEFAULT 0')
     const r = backfillLineageFlags(db)
     if (r.checked || r.deleted) console.log(`cause_hops: lineage checked on ${r.checked} hops, ${r.cleared} wrong integration marks cleared, ${r.deleted} marker rows dropped`)
+  }).immediate()
+  // keep_window_checked: present once every stored hop has been worked out
+  // again under the rule that a cite of a message older than the hop keep
+  // window can not be ruled clean (src/cause-hops.js citedBeforeKeepWindow).
+  // A hop recorded before that rule may hold a clean answer reached through
+  // such a cite; the one-time pass raises it (raiseOnly never lowers a flag
+  // or drops a row). Hops recorded from then on are worked out under the
+  // rule as they are written, so the column's value is never read. Same
+  // immediate transaction as lineage_checked above.
+  db.transaction(() => {
+    if (db.prepare('PRAGMA table_info(cause_hops)').all().some((c) => c.name === 'keep_window_checked')) return
+    db.exec('ALTER TABLE cause_hops ADD COLUMN keep_window_checked INTEGER NOT NULL DEFAULT 1')
+    const r = backfillLineageFlags(db, { raiseOnly: true })
+    if (r.raised) console.log(`cause_hops: ${r.raised} of ${r.checked} clean hops now count as holding an integration (old cites)`)
   }).immediate()
   // A routine's envelope (JSON): the bounds on what an ask born of one of
   // its fires may do — how many spawns per fire, whether chats, which boxes.
@@ -2751,8 +2812,57 @@ export function openDb(path) {
   // came through, so the owner's replies reach them (src/federation-contribute.js).
   addCols('items', [['contributor_grant_id', 'TEXT']])
   addCols('fed_replica_items', [['attachments', "TEXT NOT NULL DEFAULT '[]'"]])
-  addCols('agent_spawn_requests', [['claim_token', 'TEXT'], ['managed_card', 'TEXT']])
-  installProjectLaunchSchema(db)
+  // The citation covers a single, intact intake. Any material edit, even
+  // one later undone, severs that link but leaves the replay receipt intact.
+  // Install after the migrations for missions.name and project_id.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_sources(
+      project_id TEXT PRIMARY KEY REFERENCES project_continuation(project_id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL,
+      source_convo_id TEXT NOT NULL,
+      source_seq INTEGER NOT NULL,
+      FOREIGN KEY(user_id,source_convo_id,source_seq) REFERENCES project_intakes(user_id,source_convo_id,source_seq)
+    );
+    CREATE TABLE IF NOT EXISTS mission_planned_checks(
+      item_id TEXT PRIMARY KEY,
+      mission_id TEXT NOT NULL REFERENCES mission_continuation(mission_id) ON DELETE CASCADE
+    );
+    CREATE TRIGGER IF NOT EXISTS source_project_edit AFTER UPDATE OF title,body,merged_into ON projects
+    WHEN OLD.title IS NOT NEW.title OR OLD.body IS NOT NEW.body OR OLD.merged_into IS NOT NEW.merged_into BEGIN
+      DELETE FROM project_sources WHERE project_id IN (NEW.id,NEW.merged_into);
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_mission_added AFTER INSERT ON missions BEGIN
+      DELETE FROM project_sources WHERE project_id=NEW.project_id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_mission_removed AFTER DELETE ON missions BEGIN
+      DELETE FROM project_sources WHERE project_id=OLD.project_id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_mission_edit AFTER UPDATE OF title,body,name,project_id ON missions
+    WHEN OLD.title IS NOT NEW.title OR OLD.body IS NOT NEW.body OR OLD.name IS NOT NEW.name OR OLD.project_id IS NOT NEW.project_id BEGIN
+      DELETE FROM project_sources WHERE project_id IN (OLD.project_id,NEW.project_id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_check_edit AFTER UPDATE OF title,body,mission_id,kind ON items
+    WHEN OLD.title IS NOT NEW.title OR OLD.body IS NOT NEW.body OR OLD.mission_id IS NOT NEW.mission_id OR OLD.kind IS NOT NEW.kind BEGIN
+      DELETE FROM project_sources WHERE project_id IN (
+        SELECT m.project_id FROM missions m JOIN mission_planned_checks c ON c.mission_id=m.id WHERE c.item_id=OLD.id
+      );
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_check_removed AFTER DELETE ON items BEGIN
+      DELETE FROM project_sources WHERE project_id IN (
+        SELECT m.project_id FROM missions m JOIN mission_planned_checks c ON c.mission_id=m.id WHERE c.item_id=OLD.id
+      );
+      DELETE FROM mission_planned_checks WHERE item_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_edge_added AFTER INSERT ON mission_prerequisites BEGIN
+      DELETE FROM project_sources WHERE project_id=(SELECT project_id FROM missions WHERE id=NEW.mission_id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_edge_edit AFTER UPDATE ON mission_prerequisites BEGIN
+      DELETE FROM project_sources WHERE project_id IN (SELECT project_id FROM missions WHERE id IN (OLD.mission_id,NEW.mission_id));
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_edge_removed AFTER DELETE ON mission_prerequisites BEGIN
+      DELETE FROM project_sources WHERE project_id=(SELECT project_id FROM missions WHERE id=OLD.mission_id);
+    END;
+  `)
   // Unified search's tracker mirror (spec 2026-10-12 unified search §1).
   // Must stay LAST: it reads columns added by every migration above (e.g.
   // missions.name), and its triggers must be reinstalled after any table
@@ -2962,7 +3072,7 @@ export function listDevices(db, userId) {
   const head = db.prepare('SELECT seq FROM user_seq WHERE user_id=?').get(userId)
   const headSeq = head ? head.seq : 0
   return db.prepare(
-    "SELECT id AS device_id, kind, name, tag_char, created_at, cursor, last_seen_at, protected, locked FROM devices WHERE user_id=? AND kind <> 'integration' ORDER BY id"
+    "SELECT id AS device_id, kind, name, tag_char, created_at, cursor, last_seen_at, protected, locked, platform FROM devices WHERE user_id=? AND kind <> 'integration' ORDER BY id"
   ).all(userId).map((d) => ({ ...d, protected: d.protected === 1, locked: storedLocked(d.locked), lag: headSeq - d.cursor }))
 }
 
@@ -3249,6 +3359,20 @@ export function addTransferConsentSetting(db) {
   }
 }
 
+// How much of Matron's working the person sees (src/settings.js
+// getDisplayMode). NULL = no choice yet, read as 'quiet'. Idempotent.
+// The probe and the ALTER share one immediate transaction (as in
+// addIntegrations): the server and the admin CLI both open the database, and
+// a probe taken outside the write lock lets two openers both see the column
+// missing, so the second ALTER would fail on a duplicate column.
+export function addDisplayModeSetting(db) {
+  db.transaction(() => {
+    if (!db.prepare('PRAGMA table_info(user_settings)').all().some((c) => c.name === 'display_mode')) {
+      db.exec('ALTER TABLE user_settings ADD COLUMN display_mode TEXT')
+    }
+  }).immediate()
+}
+
 // The one device a transfer goes to (src/transfers.js recipientCandidates),
 // fixed at create. NULL on every row predating the column: those fall back
 // to the room's current recipients (transferRecipients). Idempotent.
@@ -3349,6 +3473,71 @@ export function addApprovalLockdown(db) {
     END`)
   if (!db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'locked')) db.exec('ALTER TABLE devices ADD COLUMN locked TEXT')
   if (!db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'features')) db.exec('ALTER TABLE devices ADD COLUMN features TEXT')
+  // Where a client signed in from (parsePlatform), written once when the
+  // device row is made and never updated: NULL for a device that did not
+  // say, and for every agent and integration.
+  if (!db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'platform')) db.exec('ALTER TABLE devices ADD COLUMN platform TEXT')
+  // Key kinds. 'enclave': a key in an app's secure hardware, the only kind
+  // that turns the account's guards on, signs for a protected box or is
+  // stamped on a message. 'passkey': a browser's WebAuthn credential, a
+  // lower kind that exists only because an enclave key vouched for it. The
+  // rest describe a passkey and are NULL on an enclave key: the credential
+  // id, the relying-party id and exact web origin it was made for,
+  // backup_eligible (fixed for a credential's life) and backed_up (it is, or
+  // has been, backed up), the last signature counter, and suspended_at with
+  // the counter that was asserted when the counter went backwards.
+  const keyCols = new Set(db.prepare('PRAGMA table_info(approval_keys)').all().map((c) => c.name))
+  for (const [name, ddl] of [
+    ['kind', "kind TEXT NOT NULL DEFAULT 'enclave' CHECK(kind IN ('enclave','passkey'))"],
+    ['credential_id', 'credential_id TEXT'],
+    ['rp_id', 'rp_id TEXT'],
+    ['origin', 'origin TEXT'],
+    ['backup_eligible', 'backup_eligible INTEGER'],
+    ['backed_up', 'backed_up INTEGER'],
+    ['sign_count', 'sign_count INTEGER'],
+    ['suspended_at', 'suspended_at INTEGER'],
+    ['pending_sign_count', 'pending_sign_count INTEGER'],
+  ]) if (!keyCols.has(name)) db.exec(`ALTER TABLE approval_keys ADD COLUMN ${ddl}`)
+  // One credential, one key, for ever: a credential id is never enrolled
+  // twice, on any account, revoked keys included (as with key ids).
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_keys_credential ON approval_keys(credential_id) WHERE credential_id IS NOT NULL')
+  // A request for a passkey carries what the key record will: its kind,
+  // credential id, relying-party id, origin and whether it can be backed up.
+  const reqCols = new Set(db.prepare('PRAGMA table_info(approval_key_requests)').all().map((c) => c.name))
+  for (const [name, ddl] of [
+    ['kind', "kind TEXT NOT NULL DEFAULT 'enclave'"],
+    ['credential_id', 'credential_id TEXT'],
+    ['rp_id', 'rp_id TEXT'],
+    ['origin', 'origin TEXT'],
+    ['backup_eligible', 'backup_eligible INTEGER'],
+  ]) if (!reqCols.has(name)) db.exec(`ALTER TABLE approval_key_requests ADD COLUMN ${ddl}`)
+  // A passkey asking to move to the device that just proved it holds it
+  // (POST /approval-keys/attach): waits ten minutes for an enclave key's
+  // signed approval. Gone with the device that asked.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS approval_attach_requests(
+      id         TEXT PRIMARY KEY,
+      user_id    INTEGER NOT NULL,
+      key_id     TEXT NOT NULL,
+      device_id  INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_approval_attach_requests_user ON approval_attach_requests(user_id, created_at);
+    CREATE TRIGGER IF NOT EXISTS devices_attach_requests_detach AFTER DELETE ON devices
+    BEGIN
+      DELETE FROM approval_attach_requests WHERE device_id = OLD.id;
+    END;
+  `)
+}
+
+// A client's platform as it declares it at sign-in: one of PLATFORMS, or
+// null for anything else (absent, unknown, not a string). The journal takes
+// the device's word for it; it is enough to tell a browser session from an
+// app, not proof of either.
+export const PLATFORMS = Object.freeze(['web', 'ios', 'macos', 'android', 'windows', 'linux'])
+export const parsePlatform = (v) => (typeof v === 'string' && PLATFORMS.includes(v) ? v : null)
+export function devicePlatform(db, deviceId) {
+  return db.prepare('SELECT platform FROM devices WHERE id=?').get(deviceId)?.platform ?? null
 }
 
 // Security events (src/security-log.js): one row per event, numbered per

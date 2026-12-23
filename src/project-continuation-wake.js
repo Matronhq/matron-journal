@@ -5,7 +5,6 @@ import { isPrivateDevice } from './db.js'
 import { isPanicLocked } from './panic.js'
 import { markProjectContinuation, pendingProjectContinuations } from './project-continuation.js'
 import { wakeIfOffline } from './wake.js'
-import { claimParkedProjectSpawns } from './spawns.js'
 
 const INTERVAL_MS = 30_000
 const MAX_USERS_PER_PASS = 4
@@ -14,7 +13,7 @@ const MESSAGE = 'Follow the Continue project work procedure. List pending projec
 // Transactions that changed managed work leave a generation pending until
 // the Coordinator acknowledges reconciliation. A lease bounds retries;
 // a delivery receipt alone never advances the acknowledgement.
-export function startProjectContinuationWake({ db, hub, broker, waker, pushPipeline, spawnStartTimeoutMs, wakeWaitMs = 0, timeoutMs = 30_000, intervalMs = INTERVAL_MS, enabled = true, log = console }) {
+export function startProjectContinuationWake({ db, hub, broker, waker, wakeWaitMs = 0, timeoutMs = 30_000, intervalMs = INTERVAL_MS, enabled = true, log = console }) {
   const leaseMs = Math.max(intervalMs, timeoutMs + wakeWaitMs)
   let stopped = false
   let inFlight = null
@@ -45,11 +44,6 @@ export function startProjectContinuationWake({ db, hub, broker, waker, pushPipel
   async function deliver({ userId, projectIds }) {
     const target = coordinatorDevice(db, userId)
     if (!canDeliver(userId, target, projectIds)) return
-    // A parked ask can become ready again after a prerequisite reopens.
-    // Reconcile it during the same continuation pass as unrequested work.
-    for (const projectId of projectIds) {
-      claimParkedProjectSpawns({ db, hub, broker, waker, pushPipeline, spawnStartTimeoutMs, spawnWakeWaitMs: wakeWaitMs }, userId, projectId)
-    }
     const waking = wakeIfOffline({ db, hub, waker }, userId, target.deviceId)
     if (waking && wakeWaitMs > 0) await hub.waitForDevice(userId, target.deviceId, wakeWaitMs)
     const current = coordinatorDevice(db, userId)
@@ -106,12 +100,6 @@ export function noteContinuationReconnect(db, userId, deviceId) {
     // A boot pass may have leased these rows just before the Bridge attached.
     db.prepare(`UPDATE project_continuation SET next_attempt_at=0
       WHERE user_id=? AND generation>ack_generation`).run(userId)
-  }
-  for (const { project_id: projectId } of db.prepare(`SELECT DISTINCT m.project_id FROM agent_spawn_requests s
-    JOIN missions m ON m.id=s.managed_mission_id AND m.user_id=s.user_id
-    JOIN project_launch_grants g ON g.project_id=m.project_id AND g.user_id=s.user_id
-    WHERE s.user_id=? AND s.target_device_id=? AND s.state='awaiting_user' AND g.retired_at IS NULL`).all(userId, deviceId)) {
-    markProjectContinuation(db, userId, projectId)
   }
   expediteCapacityWait(db, userId, deviceId)
 }

@@ -278,7 +278,6 @@ async function handleJoin(ctx, req, res, who, mission, managed = false) {
   const body = await readBody(req)
   if (!writableConvo(db, who, body.convo_id)) return notFound(res)
   if (managed && (who.kind !== 'agent' || typeof body.spawn_id !== 'string' || !body.spawn_id || body.spawn_id.length > 128)) return badRequest(res)
-  if (managed && body.claim_token !== undefined && (typeof body.claim_token !== 'string' || !body.claim_token || body.claim_token.length > 128)) return badRequest(res)
   // Optional: the conversation's role on this mission (convo-title.js).
   // Absent leaves it alone; '' or null clears it.
   let role
@@ -291,8 +290,8 @@ async function handleJoin(ctx, req, res, who, mission, managed = false) {
   try {
     const args = { userId: who.userId, missionId: mission.id, convoId: body.convo_id, excludePrivateOwned: filteredAgent(db, who) }
     out = managed
-      ? prepareManagedSpawn(db, { ...args, deviceId: who.deviceId, spawnId: body.spawn_id, claimToken: body.claim_token })
-      : joinMission(db, { ...args, role, userJoin: who.kind === 'client' })
+      ? prepareManagedSpawn(db, { ...args, deviceId: who.deviceId, spawnId: body.spawn_id })
+      : joinMission(db, { ...args, role })
   } catch (err) {
     if (err.message === 'closed') return conflict(res, { blocked_by: 'closed' })
     if (err.message === 'continuation_blocked') return conflict(res, { blocked_by: 'continuation_blocked' })

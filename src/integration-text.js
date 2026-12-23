@@ -9,6 +9,7 @@
 // integration (filed_by_device_id), the body of a comment an integration
 // wrote, and the copied label on a tap comment whose source_device_id is an
 // integration.
+// A recommended action and its reason are dropped wherever labels are replaced.
 //
 //   client                  the text, with `source`
 //   any agent, item still   the item is left out (a read by id answers 404),
@@ -27,6 +28,7 @@
 //
 // The bridge frames only text that carries `source`, so a route that
 // returns integration text without it is a bug.
+import { presentStoredApproval, frameNeedsApprovalShaping } from './approval-present.js'
 import { deviceFeatures } from './db.js'
 import { INTEGRATION_SYSTEM_PREFIX } from './integrations.js'
 
@@ -65,10 +67,16 @@ export function readerOf(db, who, { itemUserId = null, as = null } = {}) {
     const features = own && Number.isInteger(who?.deviceId) ? deviceFeatures(db, who.deviceId) : null
     kind = features?.includes(FRAMING_FEATURE) ? 'framing_agent' : 'agent'
   }
-  return { db, kind, userId: who?.userId ?? null, sources: new Map(), feeds: null, events: new Map(), comments: new Map() }
+  return { db, kind, userId: who?.userId ?? null, deviceId: Number.isInteger(who?.deviceId) ? who.deviceId : null, sources: new Map(), feeds: null, events: new Map(), comments: new Map() }
 }
 
 const isAgentReader = (reader) => reader.kind === 'agent' || reader.kind === 'framing_agent'
+
+// The reader as approval-present.js knows it: one of the owner's clients,
+// an agent device, or anyone else (who is shown no approval that an agent
+// would have to understand).
+const approvalReader = (reader) => (reader.kind === 'client' ? { kind: 'client' }
+  : isAgentReader(reader) ? { kind: 'agent', deviceId: reader.deviceId } : { kind: reader.kind })
 
 // The integration's tag for `deviceId`, or null when it is not one.
 // Memoised per reader: a page names a handful of filing devices.
@@ -135,6 +143,13 @@ const labelOf = (how) => (how === 'federation' ? FEDERATION_TEXT : WITHHELD_LABE
 const replaceText = (v, how) => (typeof v === 'string' && v !== '' ? placeholderOf(how) : v)
 const replaceLabel = (v, how) => (typeof v === 'string' ? labelOf(how) : v)
 const replaceLabels = (list, how) => (Array.isArray(list) ? list.map((a) => replaceLabel(a, how)) : list)
+// A recommendation names one label among placeholders that all read the
+// same, and its reason is text about them: a reader that gets placeholders
+// gets no recommendation. Only the keys the row carries are touched.
+function withholdRecommendation(out) {
+  if ('recommended_action' in out) out.recommended_action = null
+  if ('recommended_reason' in out) out.recommended_reason = null
+}
 
 // Every integration string of an item, replaced. Only the keys the row
 // carries are touched, so a route that selects a few columns keeps its shape.
@@ -147,6 +162,7 @@ function withholdItem(item, how) {
   if ('links' in out) out.links = Array.isArray(out.links) ? [] : out.links
   if ('chosen_action' in out) out.chosen_action = replaceLabel(out.chosen_action, how)
   if ('chosen_actions' in out) out.chosen_actions = replaceLabels(out.chosen_actions, how)
+  withholdRecommendation(out)
   // A project decision's `answer` (projects-feed.js) can be a tapped label.
   if ('answer' in out) out.answer = replaceText(out.answer, how)
   return out
@@ -218,7 +234,11 @@ export function shapeComment(reader, comment, { itemUserId = null } = {}) {
   const meta = metaOf(comment)
   if (!meta && !('source_device_id' in comment)) throw new Error('shapeComment: row has no source_device_id')
   const sourceDevice = meta ? meta.sourceDevice : comment.source_device_id
-  const { source_device_id: _s, ...out } = comment
+  const { source_device_id: _s, ...stored } = comment
+  // Before anything else: a signed tap's approval as this reader may see it
+  // (approval-present.js). Every comment an item route answers with, and
+  // every search hit, passes here.
+  const out = presentStoredApproval(reader.db, stored, approvalReader(reader))
   // A tap that names no source (one stored before the tap path stamped it)
   // copies the label of what it answered: the comment its reply_to names,
   // else the item's own buttons, whose labels are its filer's.
@@ -234,6 +254,7 @@ export function shapeComment(reader, comment, { itemUserId = null } = {}) {
   if ('actions' in shaped) shaped.actions = replaceLabels(shaped.actions, how)
   if ('chosen_action' in shaped) shaped.chosen_action = replaceLabel(shaped.chosen_action, how)
   if ('chosen_actions' in shaped) shaped.chosen_actions = replaceLabels(shaped.chosen_actions, how)
+  withholdRecommendation(shaped)
   // A signed tap's statement names the label it copied. It cannot be edited
   // without breaking its signature, so a reader that gets a placeholder gets
   // no approval at all. (An integration's item never asks for step-up, so no
@@ -349,9 +370,16 @@ export function shapeEvent(reader, event) {
   if (event == null) return event
   const agent = reader.kind !== 'client'
   if (agent && typeof event.sender === 'string' && event.sender.startsWith(INTEGRATION_SYSTEM_PREFIX)) return null
-  const p = event.payload
-  if (!p || typeof p !== 'object') return event
+  if (!event.payload || typeof event.payload !== 'object') return event
   const marker = event.type === 'item'
+  // An item marker's comment says whether the tap was signed and by which
+  // key: as this reader may see it (approval-present.js), before any of
+  // the returns below.
+  if (marker && event.payload.comment && typeof event.payload.comment === 'object') {
+    const c = presentStoredApproval(reader.db, event.payload.comment, approvalReader(reader))
+    if (c !== event.payload.comment) event = { ...event, payload: { ...event.payload, comment: c } }
+  }
+  const p = event.payload
   const fallback = event.type === 'text' && p.fallback_for === 'item'
   if (!marker && !fallback) return event
   const row = eventItem(reader, p.item_id)
@@ -415,6 +443,7 @@ export function shapeEvent(reader, event) {
       if ('actions' in c) c.actions = replaceLabels(c.actions, how)
       if ('chosen_action' in c) c.chosen_action = replaceLabel(c.chosen_action, how)
       if ('chosen_actions' in c) c.chosen_actions = replaceLabels(c.chosen_actions, how)
+      withholdRecommendation(c)
     }
     if (tagged) c.source = cSource
     payload.comment = c
@@ -517,13 +546,14 @@ export function concernsIntegrationItem(db, event) {
 }
 
 // Live fan-out (hub.broadcastJournal): for an event about an integration
-// item, a function giving the frame one agent connection may receive (null:
+// item, or an item marker whose signed tap not every agent may be shown
+// (approval-present.js), a function giving the frame one agent connection may receive (null:
 // none), shaped for that device as it is now (its features read at this
 // delivery, so a hello that dropped integration_framing counts at once).
 // One shape per device, however many sockets it has. null for every other
 // event, which keeps the hub's one shared string for all agents.
 export function liveShaper(db, frame) {
-  if (!concernsIntegrationItem(db, frame)) return null
+  if (!concernsIntegrationItem(db, frame) && !frameNeedsApprovalShaping(db, frame)) return null
   const byDevice = new Map()
   return (conn) => {
     if (!byDevice.has(conn.deviceId)) {

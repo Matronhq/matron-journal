@@ -35,6 +35,9 @@ export const ACTION_LABEL_MAX = 40
 // them, and longer ones (a list of missions to close, say).
 export const MULTI_ACTIONS_MAX = 12
 export const MULTI_ACTION_LABEL_MAX = 80
+// The one-line reason an agent may give for the action it recommends
+// (`recommended_reason`), shown muted under the buttons.
+export const RECOMMENDED_REASON_MAX = 120
 export const RANK_GAP = 1024
 export const RANK_EPSILON = 1e-6
 
@@ -87,7 +90,7 @@ function validateActions(list, { multi = false } = {}) {
   for (const a of list) {
     if (typeof a !== 'string') return null
     const s = a.trim()
-    if (!s || s.length > labelMax || ACTION_BAD_CHARS.test(s)) return null
+    if (!s || s.length > labelMax || ACTION_BAD_CHARS.test(s) || !s.isWellFormed()) return null
     const key = s.toLowerCase()
     if (seen.has(key)) return null
     seen.add(key)
@@ -163,6 +166,36 @@ export function validateItemFields(fields, { partial = false, allowTranscript = 
   } else if (value.actions !== undefined) {
     value.multi_select = false
   }
+  // Recommended action: the one of the offered labels the agent would pick,
+  // so an app can draw that button as the primary one. It names a label of
+  // this write's `actions` exactly (after trim); in a partial write without
+  // `actions` the caller checks it against the stored list. A multi-select
+  // question has rows to tick, not buttons, so it has none. null or ''
+  // clears it. `recommended_reason` is an optional single line of up to
+  // RECOMMENDED_REASON_MAX chars that only travels with a recommendation:
+  // sending `recommended_action` sets the pair, so leaving the reason out
+  // of that write leaves the recommendation without one.
+  if (fields.recommended_action !== undefined) {
+    const ra = fields.recommended_action
+    if (ra !== null && (typeof ra !== 'string' || !ra.isWellFormed())) return { ok: false, error: 'invalid_recommended_action' }
+    const r = ra == null ? '' : ra.trim()
+    if (r) {
+      if (value.multi_select === true) return { ok: false, error: 'invalid_recommended_action' }
+      if (value.actions !== undefined ? !value.actions.includes(r) : !partial) return { ok: false, error: 'invalid_recommended_action' }
+    }
+    value.recommended_action = r || null
+  }
+  if (fields.recommended_reason !== undefined) {
+    const rr = fields.recommended_reason
+    if (rr !== null && typeof rr !== 'string') return { ok: false, error: 'invalid_recommended_reason' }
+    // Checked before trimming, so a reason that is only a line break is refused, not read as "none".
+    if (rr != null && (ACTION_BAD_CHARS.test(rr) || !rr.isWellFormed())) return { ok: false, error: 'invalid_recommended_reason' }
+    const r = rr == null ? '' : rr.trim()
+    if (r.length > RECOMMENDED_REASON_MAX) return { ok: false, error: 'invalid_recommended_reason', max: RECOMMENDED_REASON_MAX }
+    if (r && value.recommended_action == null) return { ok: false, error: 'invalid_recommended_reason' }
+    if (value.recommended_action !== undefined || !r) value.recommended_reason = r || null
+  }
+  if (value.recommended_action !== undefined && value.recommended_reason === undefined) value.recommended_reason = null
   // Approval keys: `step_up` marks the item (or a comment's buttons) as
   // needing a signed tap; `subject` is the flat string map shown with it.
   // A subject needs step_up on: absent in a partial write, the caller checks
@@ -180,6 +213,15 @@ export function validateItemFields(fields, { partial = false, allowTranscript = 
   if (!att.ok) return att.error ? { ok: false, error: att.error, max: ATTACHMENTS_MAX } : { ok: false }
   if (fields.attachments !== undefined) value.attachments = att.value
   return { ok: true, value }
+}
+
+// A write that offers no buttons (a contributor's, a tap) recommends none:
+// the 400 body the owner's own route gives for the recommendation it sent
+// ({error} plus `max` for an over-long reason), or null when it sent none.
+export function recommendationRefused(body) {
+  const v = validateItemFields({ recommended_action: body?.recommended_action, recommended_reason: body?.recommended_reason }, { partial: true })
+  if (!v.ok) return { error: v.error, ...(v.max !== undefined && { max: v.max }) }
+  return v.value.recommended_action ? { error: 'invalid_recommended_action' } : null
 }
 
 const parseJson = (s, fallback) => { try { return JSON.parse(s) } catch { return fallback } }
@@ -214,7 +256,7 @@ export function rowToItem(row) {
   if (!row) return null
   const {
     labels, links, attachments, actions, idem_key: _idemKey,
-    turn_requested_at: turnRequestedAt, owner_session_state: sessionState,
+    turn_requested_at: turnRequestedAt, turn_request_comment_id: _turnRequestCommentId, owner_session_state: sessionState,
     owner_turn_started_at: turnStartedAt, owner_turn_ended_at: turnEndedAt,
     // Internal: where a contributor's replies go (src/contribute.js), never
     // on the wire — least of all to the owner.
@@ -301,14 +343,33 @@ export function itemWorking({ sessionState, turnStartedAt, turnEndedAt, turnRequ
 // with the item's `working` as it now stands. Called from the one place that
 // decides a write wakes the agent (items-http.js emitMarker), so "queued"
 // means exactly "a turn is on its way".
-export function requestTurn(db, itemId, now = Date.now()) {
-  db.prepare('UPDATE items SET turn_requested_at=? WHERE id=?').run(now, itemId)
+export function requestTurn(db, itemId, now = Date.now(), commentId = null) {
+  db.prepare('UPDATE items SET turn_requested_at=?, turn_request_comment_id=? WHERE id=?').run(now, commentId, itemId)
   const row = db.prepare(`SELECT i.turn_requested_at, ${WORKING_DECORATE} FROM items i WHERE i.id=?`).get(itemId)
   if (!row) return null
   return itemWorking({
     sessionState: row.owner_session_state, turnStartedAt: row.owner_turn_started_at,
     turnEndedAt: row.owner_turn_ended_at, turnRequestedAt: row.turn_requested_at,
   }, now)
+}
+
+// The owning session took the user's reply or tap on the item into the turn
+// it is running (a bridge that steers item replies mid-turn), so the ask no
+// longer waits behind that turn: clear its stamp and the item reads `running`.
+// Guarded so it can only ever clear the ask it was told about:
+//   - the item is the user's, owned by `convoId`, and that conversation is
+//     this agent device's and is mid-turn;
+//   - the item's current ask was made by `commentId` itself. Any later write
+//     that asks for a turn (another reply, a close, a contributor's comment)
+//     replaces it, and keeps its own wait.
+// Returns true when the stamp was cleared.
+export function takeTurnRequest(db, { userId, deviceId, convoId, itemId, commentId }) {
+  const r = db.prepare(`UPDATE items SET turn_requested_at=NULL, turn_request_comment_id=NULL
+    WHERE id=? AND user_id=? AND origin_convo_id=? AND turn_requested_at IS NOT NULL AND turn_request_comment_id=?
+      AND EXISTS (SELECT 1 FROM conversations cv WHERE cv.id=items.origin_convo_id AND cv.owner_user_id=items.user_id
+        AND cv.agent_device_id=? AND cv.session_state='running')`)
+    .run(itemId, userId, convoId, commentId, deviceId)
+  return r.changes > 0
 }
 
 // Same internal-column strip as rowToItem, plus `user_id`: every comment
@@ -456,7 +517,7 @@ export function resolveRank(db, userId, { position, after, before, excludeId = n
 }
 
 export function createItem(db, {
-  userId, kind, title, body = '', labels = [], links = [], attachments = [], actions = [], multiSelect = false, stepUp = false, subject = null, awaiting, position, after, before,
+  userId, kind, title, body = '', labels = [], links = [], attachments = [], actions = [], multiSelect = false, recommendedAction = null, recommendedReason = null, stepUp = false, subject = null, awaiting, position, after, before,
   originConvoId, originDeviceId, createdBy, supersedes = null, idemKey = null, consent = null, isPrivate = false, inheritMission = true, now = Date.now(),
 }) {
   return db.transaction(() => {
@@ -471,6 +532,9 @@ export function createItem(db, {
     // The route has already refused any other list on a notice.
     if (kind === 'notice') { actions = NOTICE_ACTIONS; multiSelect = false }
     if (!actions.length) multiSelect = false
+    // A recommendation names one of the buttons this item offers (the route
+    // has refused any other); none on a notice or a multi-select question.
+    if (kind === 'notice' || multiSelect || !recommendedAction || !actions.includes(recommendedAction)) { recommendedAction = null; recommendedReason = null }
     const rank = resolveRank(db, userId, { position, after, before })
     const id = newId('it')
     const num = nextNum(db, userId)
@@ -483,13 +547,13 @@ export function createItem(db, {
     const missionId = inheritMission ? (db.prepare('SELECT mission_id FROM conversations WHERE id=?').get(originConvoId)?.mission_id ?? null) : null
     try {
       db.prepare(`INSERT INTO items(id,user_id,num,kind,state,resolution,awaiting,rank,title,body,labels,links,supersedes,
-        origin_convo_id,origin_device_id,created_by,idem_key,created_at,updated_at,mission_id,consent,actions,private,step_up,subject,multi_select,filed_by_device_id)
-        VALUES(?,?,?,?,'open',NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        origin_convo_id,origin_device_id,created_by,idem_key,created_at,updated_at,mission_id,consent,actions,private,step_up,subject,multi_select,filed_by_device_id,recommended_action,recommended_reason)
+        VALUES(?,?,?,?,'open',NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, userId, num, kind, aw, rank, title, body, JSON.stringify(labels), JSON.stringify(links), supersedes,
           originConvoId, originDeviceId, createdBy, idemKey, now, now, missionId, consent, JSON.stringify(actions), isPrivate ? 1 : 0, stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, multiSelect ? 1 : 0,
           // The filing device: it stays when a handover moves the owner.
           // Device 0 (the journal's own items) is no device.
-          originDeviceId || null)
+          originDeviceId || null, recommendedAction, recommendedReason ?? null)
     } catch (err) {
       // A racing writer on another connection committed the same
       // (user_id, idem_key) between our lookup above and this INSERT. That
@@ -789,7 +853,7 @@ function rowToSharedItem(row) {
     if (item[INTEGRATION_META]) item[INTEGRATION_META] = { ...item[INTEGRATION_META], ownerConvoId: item.origin_convo_id }
     Object.assign(item, {
       shared_via: 'grant', origin_convo_id: '', origin_device_id: 0, origin_convo_title: null, repo: null,
-      actions: [], chosen_action: null, multi_select: false, chosen_actions: [],
+      actions: [], chosen_action: null, multi_select: false, chosen_actions: [], recommended_action: null, recommended_reason: null,
     })
   }
   return item
@@ -799,7 +863,7 @@ function rowToSharedItem(row) {
 // device. A comment's action buttons are the owner's to tap, so they are not
 // offered — the same strip rowToSharedItem applies to the item's own.
 export function listGrantedComments(db, itemId) {
-  return listSharedComments(db, itemId).map((c) => ({ ...c, device_id: 0, actions: [], chosen_action: null, multi_select: false, chosen_actions: [] }))
+  return listSharedComments(db, itemId).map((c) => ({ ...c, device_id: 0, actions: [], chosen_action: null, multi_select: false, chosen_actions: [], recommended_action: null, recommended_reason: null }))
 }
 
 // Another person's view of a thread: the handover lines (src/item-handover.js)
@@ -885,16 +949,18 @@ export function withImageDims(db, attachments) {
   })
 }
 
-// `approval` is a signed tap's {statement, signature}, stored as received.
+// `approval` is a signed tap's {statement, signature}, and for a passkey's
+// tap {webauthn} as well, stored as received.
 // `sourceDeviceId`: the integration whose text the comment carries (its own
 // comment, its close or reopen line, or a tap on its label); null for
 // everyone else.
-export function insertComment(db, { itemId, userId, author, deviceId, convoId = null, kind, body, attachments, meta, actions = [], multiSelect = false, stepUp = false, subject = null, approval = null, idemKey, sourceDeviceId = null, now }) {
+export function insertComment(db, { itemId, userId, author, deviceId, convoId = null, kind, body, attachments, meta, actions = [], multiSelect = false, recommendedAction = null, recommendedReason = null, stepUp = false, subject = null, approval = null, idemKey, sourceDeviceId = null, now }) {
   attachments = withImageDims(db, attachments)
   const id = newId('ic')
-  db.prepare(`INSERT INTO item_comments(id,item_id,user_id,author,device_id,convo_id,kind,body,attachments,meta,idem_key,created_at,actions,step_up,subject,approval,multi_select,source_device_id)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(id, itemId, userId, author, deviceId, author === 'agent' ? convoId : null, kind, body, JSON.stringify(attachments ?? []), meta == null ? null : JSON.stringify(meta), idemKey, now, JSON.stringify(actions ?? []), stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, approval == null ? null : JSON.stringify({ statement: approval.statement, signature: approval.signature }), multiSelect && actions?.length ? 1 : 0, sourceDeviceId)
+  db.prepare(`INSERT INTO item_comments(id,item_id,user_id,author,device_id,convo_id,kind,body,attachments,meta,idem_key,created_at,actions,step_up,subject,approval,multi_select,source_device_id,recommended_action,recommended_reason)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, itemId, userId, author, deviceId, author === 'agent' ? convoId : null, kind, body, JSON.stringify(attachments ?? []), meta == null ? null : JSON.stringify(meta), idemKey, now, JSON.stringify(actions ?? []), stepUp ? 1 : 0, stepUp && subject ? JSON.stringify(subject) : null, approval == null ? null : JSON.stringify({ statement: approval.statement, signature: approval.signature, ...(approval.webauthn && { webauthn: approval.webauthn }) }), multiSelect && actions?.length ? 1 : 0, sourceDeviceId,
+      ...(recommendedAction && !multiSelect && actions?.includes(recommendedAction) ? [recommendedAction, recommendedReason ?? null] : [null, null]))
   return commentById(db, id)
 }
 
@@ -944,7 +1010,7 @@ const ownedRow = (db, userId, itemId) => db.prepare('SELECT * FROM items WHERE i
 // subject) as this transaction reads them, so an edit cannot slip between
 // the check and the write. It answers the approval to store, or null, or
 // throws; a throw rolls back everything, the spent nonce included.
-export function addComment(db, { userId, itemId, author, deviceId, convoId = null, body = '', attachments = [], action = null, selected = null, replyTo = null, replaces = null, actions = [], multiSelect = false, stepUp = false, subject = null, idemKey = null, keepStatus = false, approve = null, sourceDeviceId = null, now = Date.now() }) {
+export function addComment(db, { userId, itemId, author, deviceId, convoId = null, body = '', attachments = [], action = null, selected = null, replyTo = null, replaces = null, actions = [], multiSelect = false, recommendedAction = null, recommendedReason = null, stepUp = false, subject = null, idemKey = null, keepStatus = false, approve = null, sourceDeviceId = null, now = Date.now() }) {
   return db.transaction(() => {
     const row = ownedRow(db, userId, itemId)
     if (!row) return null
@@ -1009,7 +1075,7 @@ export function addComment(db, { userId, itemId, author, deviceId, convoId = nul
     }
     let comment
     try {
-      comment = insertComment(db, { itemId, userId, author, deviceId, convoId, kind: 'comment', body, attachments, meta, actions, multiSelect, stepUp, subject, approval, idemKey, sourceDeviceId, now })
+      comment = insertComment(db, { itemId, userId, author, deviceId, convoId, kind: 'comment', body, attachments, meta, actions, multiSelect, recommendedAction, recommendedReason, stepUp, subject, approval, idemKey, sourceDeviceId, now })
     } catch (err) {
       if (idemKey && err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new Error('idem_key_conflict')
       throw err
@@ -1171,6 +1237,22 @@ export function updateItem(db, { userId, itemId, fields, missionId, now = Date.n
     const multiAfter = fields.actions !== undefined ? fields.multi_select === true : !!row.multi_select
     const stepUpAfter = fields.step_up !== undefined ? fields.step_up : !!row.step_up
     if (multiAfter && stepUpAfter) throw new Error('invalid_actions')
+    // Recommended action: checked against the buttons as they stand after
+    // this write, on the row as this transaction reads it. A write that
+    // changes the buttons without naming one drops the old recommendation
+    // unless its label is still offered; a notice never has one.
+    const actionsAfter = fields.actions !== undefined ? fields.actions : parseJson(row.actions, [])
+    if (fields.recommended_action !== undefined) {
+      const r = fields.recommended_action
+      if (r != null && (row.kind === 'notice' || multiAfter || !actionsAfter.includes(r))) throw new Error('invalid_recommended_action')
+      sets.push('recommended_action=?', 'recommended_reason=?'); args.push(r, r == null ? null : fields.recommended_reason ?? null)
+    } else if (fields.actions !== undefined && row.recommended_action != null && (multiAfter || !actionsAfter.includes(row.recommended_action))) {
+      sets.push('recommended_action=NULL', 'recommended_reason=NULL')
+    } else if (fields.recommended_reason === null) {
+      // validateItemFields lets a reason travel only with a recommendation,
+      // so on its own a write can only clear it.
+      sets.push('recommended_reason=NULL')
+    }
     if (fields.step_up !== undefined) {
       sets.push('step_up=?'); args.push(fields.step_up ? 1 : 0)
       if (!fields.step_up) sets.push('subject=NULL')

@@ -272,6 +272,7 @@ function resolveSpawnOutcome(db, ctx, cause, depth) {
   if (!row || row.user_id !== ctx.userId || row.from_convo_id !== ctx.fromConvoId) {
     return fail('the spawn_outcome cause names no spawn this conversation asked for')
   }
+  if (row.managed_mission_id) return fail('managed project launch carries no authority for another ask')
   if (!OUTCOME_STATES.has(row.state)) return fail(`the spawn_outcome cause names a spawn that is ${row.state}`)
   if (!(row.created_at <= ctx.createdAt)) return fail('the spawn_outcome cause names a spawn asked after this ask')
   return resolveLevel(db, ctx, parseCauses(row.causes), depth + 1)

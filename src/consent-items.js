@@ -18,8 +18,8 @@
 // The pure half (fields, closing text) comes first; the two side-effecting
 // halves (file, close) follow and are best-effort by contract: the
 // consent flow must never fail because the tracker did.
-import { createItem, closeItem, reopenItem, getItem, addComment, TITLE_MAX } from './items.js'
-import { appendMarker, emitMarker } from './items-http.js'
+import { createItem, closeItem, addComment, TITLE_MAX } from './items.js'
+import { emitMarker } from './items-http.js'
 import { sanitizePeerText, PEER_NAME_CAP, plainText as plain } from './peer-text.js'
 import { consentStepUp, chatAskRow } from './consent-subject.js'
 
@@ -69,7 +69,6 @@ export function spawnConsentItemFields(card) {
     '',
     `- **Box:** ${target}`,
     `- **Directory:** ${codeSpan(card.workdir)}`,
-    ...(card.manual_approval_reason ? [`- **Approval:** ${plain(card.manual_approval_reason)}`] : []),
     // Agent, model and effort as they will run (src/spawn-model.js
     // predictSpawnRun): a value the ask did not name is the box's default,
     // and says so.
@@ -139,8 +138,6 @@ export function spawnConsentClosing({ outcome, errorCode, roomId, modelFallback 
     }
   }
   switch (outcome) {
-    case 'grant_claimed':
-      return { resolution: 'decided', author: 'agent', comment: `Approved by a project launch grant. ${STARTING(targetName)}` }
     case 'approved':
       return { resolution: 'decided', author: 'user', comment: `Approved. ${STARTING(targetName)}` }
     case 'started':
@@ -244,10 +241,10 @@ export function publishSpawnConsentItem({ db, hub }, { userId, fromDeviceId, fro
 // blocked by the tracker, which is also why the row lookup sits INSIDE
 // the try: a read failing under a sweep tick is a false here, never an
 // exception ahead of the frame the caller still has to send.
-export function closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCode, roomId, answeredByDeviceId = null, modelFallback = null, claimToken = null }) {
+export function closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCode, roomId, answeredByDeviceId = null, modelFallback = null }) {
   try {
     const row = db.prepare('SELECT * FROM agent_spawn_requests WHERE id=?').get(requestId)
-    if (!row || !row.item_id || (outcome === 'grant_claimed' && (row.state !== 'approved' || row.claim_token !== claimToken))) return false
+    if (!row || !row.item_id) return false
     const targetName = sanitizePeerText(db.prepare('SELECT name FROM devices WHERE id=?').get(row.target_device_id)?.name, PEER_NAME_CAP)
       || `box ${row.target_device_id}`
     const decidedBy = row.answered_by === 'coordinator' ? { reason: row.answer_reason } : null
@@ -264,13 +261,9 @@ export function closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCo
       if (name) emitMarker({ db, hub, pushPipeline: quietPush, waker: null }, { kind: 'agent', userId: row.user_id, deviceId: row.from_device_id, name }, { item, action, comment, by, fallback: false, extra: { consent: 'spawn' } })
       else console.error(`consent item: asking device ${row.from_device_id} is gone; item ${row.item_id} ${action} without a live marker`)
     }
-    const close = () => closeItem(db, {
+    const out = closeItem(db, {
       userId: row.user_id, itemId: row.item_id, resolution: c.resolution, author: c.author, deviceId, comment: c.comment,
     })
-    const out = outcome === 'grant_claimed' ? db.transaction(() => {
-      const current = db.prepare("SELECT 1 FROM agent_spawn_requests WHERE id=? AND state='approved' AND claim_token=?").get(requestId, claimToken)
-      return current ? close() : null
-    }).immediate() : close()
     if (out) { mark(out.item, 'closed', out.comment, c.author); return true }
     // Already closed: the start's result is the one thing still to say.
     const followUp = spawnConsentFollowUp({ outcome, errorCode, roomId, modelFallback }, { targetName, link: !!row.link })
@@ -283,35 +276,6 @@ export function closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCo
     console.error('consent item: close failed (the spawn outcome stands)', err)
     return false
   }
-}
-
-// A released automatic claim puts the same question back in For you.
-export function reopenSpawnConsentItem(db, row, reason, card) {
-  if (!row.item_id) return null
-  const out = reopenItem(db, {
-    userId: row.user_id, itemId: row.item_id, author: 'agent', deviceId: row.from_device_id,
-    comment: reason,
-  })
-  const su = consentStepUp(db, row.user_id, 'spawn', row)
-  db.prepare('UPDATE items SET step_up=?, subject=?, body=COALESCE(?,body), updated_at=? WHERE id=?')
-    .run(su ? 1 : 0, su ? JSON.stringify(su.subject) : null, card ? spawnConsentItemFields(card).body : null, Date.now(), row.item_id)
-  const item = getItem(db, row.user_id, row.item_id)
-  return item ? { item, action: out ? 'reopened' : 'updated', comment: out?.comment } : null
-}
-
-export function prepareReopenedSpawnItem(db, row, out, cardUpdate) {
-  if (!out) return null
-  const name = db.prepare('SELECT name FROM devices WHERE id=?').get(row.from_device_id)?.name
-  const who = { kind: 'agent', userId: row.user_id, deviceId: row.from_device_id, name }
-  const fields = {
-    ...out, by: 'agent', fallback: false,
-    extra: { consent: 'spawn', ...(cardUpdate && { spawn_manual_fallback: cardUpdate }) },
-  }
-  return { who, fields: { ...fields, appended: appendMarker(db, who, fields) } }
-}
-
-export function publishReopenedSpawnItem({ db, hub }, marker) {
-  if (marker) emitMarker({ db, hub, pushPipeline: quietPush, waker: null }, marker.who, marker.fields)
 }
 
 // --- Agent-chat asks (agent_invite / agent_join) ---------------------------
@@ -471,8 +435,8 @@ export function reconcileConsentItems({ db, hub }) {
     for (const item of stale) {
       let done = false
       if (item.consent === 'spawn') {
-        const row = db.prepare('SELECT id, state, room_id, claim_token FROM agent_spawn_requests WHERE item_id=?').get(item.id)
-        if (row) done = closeSpawnConsentItem({ db, hub }, row.id, { outcome: row.state === 'approved' && row.claim_token ? 'grant_claimed' : SPAWN_STATE_OUTCOME[row.state] ?? 'gone', roomId: row.room_id, claimToken: row.claim_token })
+        const row = db.prepare('SELECT id, state, room_id FROM agent_spawn_requests WHERE item_id=?').get(item.id)
+        if (row) done = closeSpawnConsentItem({ db, hub }, row.id, { outcome: SPAWN_STATE_OUTCOME[row.state] ?? 'gone', roomId: row.room_id })
       } else {
         const row = db.prepare('SELECT convo_id, agent_device_id, state FROM convo_agents WHERE item_id=?').get(item.id)
         if (row) done = closeChatConsentItem({ db, hub }, row.convo_id, row.agent_device_id, { outcome: CHAT_STATE_OUTCOME[row.state] ?? 'gone' })

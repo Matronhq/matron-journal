@@ -316,6 +316,7 @@ test('migration: an existing database gains the columns and auto_title/short/mar
     // triggers; drop the one that reads missions.name first, or SQLite
     // refuses to drop a column a trigger references.
     raw.exec('DROP TRIGGER IF EXISTS sd_missions_title_ai; DROP TRIGGER IF EXISTS sd_missions_title_au; DROP TRIGGER IF EXISTS sd_missions_title_ad')
+    raw.exec('DROP TRIGGER source_mission_edit')
     raw.exec('ALTER TABLE missions DROP COLUMN name')
     raw.close()
 

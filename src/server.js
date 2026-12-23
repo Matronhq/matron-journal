@@ -1,11 +1,13 @@
 import { makeWebPushClient, webPushConfigFromEnv } from './webpush.js'
+import { parseStandingChatTargets, STANDING_CHAT_DAILY_CAP_DEFAULT } from './standing-chat-targets.js'
 import http from 'node:http'
 import { makeAgentCommentLimiter } from './agent-comment-limiter.js'
 import path from 'node:path'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { openDb } from './db.js'
-import { installApprovalLockdown } from './approval-keys-http.js'
+import { installApprovalLockdown, installPasskeyNotices } from './approval-keys-http.js'
+import { parseWebOrigins } from './approval-passkeys.js'
 import { makeSecurityLog, installSecurityLog, resolveSecurityFeed, sweepSecurityEvents } from './security-log.js'
 import { resolvePanic } from './panic.js'
 import { makeLoginGuard, makeRateLimiter, DEFAULT_CLIENT_IDLE_DAYS, DEFAULT_CLIENT_IDLE_MS } from './auth.js'
@@ -25,6 +27,7 @@ import { resolveMediaDir } from './media.js'
 import { makeMediaPreviews, sweepPreviewsPass } from './media-preview.js'
 import { offloadPass, expireLogsPass, expireIntegrationWritesPass, reapMediaPass, reapOrphanBlobsPass, runExpireVoiceNotes, runExpireDeviceContent, runExpireTransfers, drainSync, drainAsync } from './retention.js'
 import { startStallLog, timed, logSlowRequests } from './stall-log.js'
+import { createSearchReader } from './search-reader.js'
 import { backfillSearchIndex, backfillIsDiff } from './search.js'
 import { loadEmbedder } from './embedder.js'
 import { ensureVectorSchema, runVectorIndexer, createVectorStore } from './vector-index.js'
@@ -62,6 +65,7 @@ import { seedRoutines } from './routines.js'
 import { startStallWakeSweep } from './stall-wake.js'
 import { startAutoArchiveSweep } from './archive.js'
 import { sealStoredTokens } from './github-accounts.js'
+import { CONSENT_CARD_HOLD_MS_DEFAULT } from './consent-hold.js'
 import { CONSENT_DAILY_CAP_DEFAULT, CONSENT_ROUTINE_CAP_DEFAULT, CONSENT_TRANSFER_DAILY_CAP_DEFAULT, CONSENT_OWN_SESSION_CHAT_CAP_DEFAULT } from './consent.js'
 import { makeVerifier } from './verifier.js'
 import { warnAlertWebhookConfig } from './alerts-http.js'
@@ -598,6 +602,10 @@ export function startServer({
   // settled within it never notify (push.js FOR_YOU_HOLD_MS). 0 sends at
   // once. A consent card's hold is this too, but never under 30 s.
   pushHoldMs = resolveZeroableEnv('MATRON_PUSH_HOLD_MS', process.env.MATRON_PUSH_HOLD_MS, FOR_YOU_HOLD_MS),
+  // How long a consent card the Coordinator may decide is kept from the
+  // user's tracker (and its push held), so the Coordinator answers it first
+  // (src/consent-hold.js). 0, the default, files every card at once.
+  consentCardHoldMs = resolveZeroableEnv('MATRON_CONSENT_CARD_HOLD_MS', process.env.MATRON_CONSENT_CARD_HOLD_MS, CONSENT_CARD_HOLD_MS_DEFAULT),
   // Approvals of the Coordinator's own routine-born asks per rolling 24 h
   // (src/consent-own-ask.js), on top of the daily cap. 0 = no cap.
   consentRoutineCap = resolveZeroableEnv('MATRON_COORDINATOR_ROUTINE_CAP', process.env.MATRON_COORDINATOR_ROUTINE_CAP, CONSENT_ROUTINE_CAP_DEFAULT),
@@ -606,11 +614,21 @@ export function startServer({
   // ownSessionChat). Only the value 1 turns it on. Its approvals have a cap
   // of their own per rolling 24 h; 0 = no cap.
   ownSessionChats = process.env.MATRON_COORDINATOR_OWN_SESSION_CHATS === '1',
+  // Opt-in on top of ownSessionChats: also a chat the Coordinator relayed,
+  // unless its relay traces to the user's words or tap (then it is approved
+  // on that root). Only the value 1 turns it on; it does nothing alone.
+  ownSessionChatsRelayed = process.env.MATRON_COORDINATOR_OWN_SESSION_CHATS_RELAYED === '1',
   // Opt-in: the Coordinator may approve a spawn onto one of the user's own
   // boxes without tracing its causes (src/consent-own-ask.js ownBoxSpawn).
   // Only the value 1 turns it on. Its approvals count in the daily cap.
   ownBoxSpawns = process.env.MATRON_COORDINATOR_OWN_BOX_SPAWNS === '1',
   ownSessionChatDailyCap = resolveZeroableEnv('MATRON_COORDINATOR_OWN_SESSION_CHAT_DAILY_CAP', process.env.MATRON_COORDINATOR_OWN_SESSION_CHAT_DAILY_CAP, CONSENT_OWN_SESSION_CHAT_CAP_DEFAULT),
+  // Standing chat targets (src/standing-chat-targets.js): agent device ids,
+  // comma-separated, that the user's own sessions may open a chat with at
+  // once, with no card. Empty (the default) turns it off. A Set may be passed
+  // directly (tests). Its own cap per rolling 24 h; 0 = no cap.
+  standingChatTargets = process.env.MATRON_STANDING_CHAT_TARGETS,
+  standingChatDailyCap = resolveZeroableEnv('MATRON_STANDING_CHAT_DAILY_CAP', process.env.MATRON_STANDING_CHAT_DAILY_CAP, STANDING_CHAT_DAILY_CAP_DEFAULT),
   // The second opinion on those asks (src/verifier.js): off without a key,
   // and then every routine-born own ask stays for the user.
   verifier = makeVerifier(),
@@ -647,6 +665,11 @@ export function startServer({
   // option is the test seam (`null` forces it off); MATRON_PUBLIC_URL
   // otherwise.
   publicUrl,
+  // The web origins a browser passkey may be enrolled for
+  // (src/approval-passkeys.js parseWebOrigins): exact origins, comma or
+  // space separated. The option is the test seam; MATRON_WEB_ORIGINS
+  // otherwise. None: passkeys are off.
+  webOrigins,
   // Alertmanager webhook (src/alerts-http.js): {token, username}. The
   // option is the test seam; env otherwise. Off unless both are usable.
   alertWebhook,
@@ -673,6 +696,8 @@ export function startServer({
   // model. Undefined (the production default) means "resolve for real",
   // gated by MATRON_SEMANTIC_SEARCH below.
   embedder,
+  // Message search (src/search-reader.js): the test seam.
+  searchReader: injectedSearchReader,
   // Startup backfills and vector indexing (src/background.js): wait this
   // long after listening before starting them, so a restart's reconnect
   // burst is served first, and then rest `backgroundPace`× each batch's
@@ -777,13 +802,14 @@ export function startServer({
   })
   const { client: resolvedApnsClient, owned: ownsApnsClient } = resolveApnsClient(apnsClient)
   const clientIdleMs = resolveClientIdleMs(clientIdleDays)
-  const pushPipeline = makePushPipeline({ db, hub, apnsClient: resolvedApnsClient, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, backgroundWakeMs: BACKGROUND_WAKE_MS, itemHoldMs: pushHoldMs, consentHoldMs: Math.max(CONSENT_HOLD_MS, pushHoldMs), clientIdleMs, now: clientIdleClock })
+  const pushPipeline = makePushPipeline({ db, hub, apnsClient: resolvedApnsClient, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, backgroundWakeMs: BACKGROUND_WAKE_MS, itemHoldMs: pushHoldMs, consentHoldMs: Math.max(CONSENT_HOLD_MS, pushHoldMs), consentCardHoldMs, clientIdleMs, now: clientIdleClock })
   const continuationSweeper = startProjectContinuationWake({
-    db, hub, broker, pushPipeline, spawnStartTimeoutMs, waker: resolvedWaker, wakeWaitMs: effectiveWakeWaitMs, timeoutMs: sessionControlTimeoutMs,
+    db, hub, broker, waker: resolvedWaker, wakeWaitMs: effectiveWakeWaitMs, timeoutMs: sessionControlTimeoutMs,
     intervalMs: continuationWakeIntervalMs, enabled: continuationWake,
   })
   // A device signed out for invalid approval signatures: its notice and push.
   installApprovalLockdown({ db, hub, pushPipeline })
+  installPasskeyNotices({ db, hub, pushPipeline })
   // The security event log, one per journal: handed to the HTTP and
   // WebSocket handlers, and installed for the code that has only the
   // database (the approval guard, the lockdown).
@@ -909,6 +935,7 @@ export function startServer({
   const resolvedMailer = mailer !== undefined ? mailer : makeConfiguredMailer()
   const approvalBaseUrl = parsePublicUrl(publicUrl !== undefined ? publicUrl : process.env.MATRON_PUBLIC_URL)
   const journalHost = approvalBaseUrl ? new URL(approvalBaseUrl).host.toLowerCase() : null
+  const resolvedWebOrigins = parseWebOrigins(webOrigins !== undefined ? webOrigins : process.env.MATRON_WEB_ORIGINS)
   // Unified search's similar tier (spec 2026-10-12 §5). `semantic.store`/
   // `.embedder` start null — /search/all answers `semantic: 'off'` until
   // (if ever) the embedder loads and the first index pass finishes, below.
@@ -921,17 +948,18 @@ export function startServer({
   let semanticTimer = null
   let indexingNow = false
   let semanticInFlight = Promise.resolve()
+  const searchReader = injectedSearchReader ?? createSearchReader({ db, dbPath: resolvedDbPath })
   const server = http.createServer(logSlowRequests(makeHttpHandler({
-    db, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir: resolvedMediaDir, mediaMaxBytes: resolvedMediaMaxBytes,
+    db, searchReader, rateLimiter, loginGuard, twoFactorLimiter, tickets, mediaDir: resolvedMediaDir, mediaMaxBytes: resolvedMediaMaxBytes,
     mediaUserQuotaBytes: resolvedMediaUserQuotaBytes,
     // transferChunkBytes: tests only (small chunks); production uses TRANSFER_CHUNK_BYTES.
     transferMaxBytes: resolvedTransferMaxBytes, transferUserQuotaBytes: resolvedTransferUserQuotaBytes, transferMaxAwaitingPerSender: resolvedTransferMaxAwaiting, transferChunkBytes,
     hub, pushPipeline, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, dbPath: resolvedDbPath, pairs: resolvedPairs, links: resolvedLinks,
-    preapproveKey: resolvedPreapproveKey, broker, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, waker: resolvedWaker, itemTranscription, blobTranscripts, mediaPreviews, consentDailyCap, consentTransferDailyCap, consentRoutineCap, ownSessionChats, ownBoxSpawns, ownSessionChatDailyCap, verifier,
+    preapproveKey: resolvedPreapproveKey, broker, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, waker: resolvedWaker, itemTranscription, blobTranscripts, mediaPreviews, consentDailyCap, consentTransferDailyCap, consentRoutineCap, ownSessionChats, ownSessionChatsRelayed, ownBoxSpawns, ownSessionChatDailyCap, verifier, consentCardHoldMs,
     agentCommentLimiter: makeAgentCommentLimiter({ now: agentCommentClock }),
     github: resolvedGithub, handleWellKnown, handleFederation, federationOutbox, federationContacts, federationGrants, federationContribute, federationMedia, handleStatic, tokenBox,
     sessionControlTimeoutMs, alertWebhook: resolvedAlertWebhook, routineFirer, semantic, summariser: resolvedSummariser, mailer: resolvedMailer, tts: resolvedTts,
-    journalHost, clientIdleMs, clientIdleClock, securityLog: resolvedSecurityLog, securityFeed: resolvedSecurityFeed, panic: resolvedPanic,
+    journalHost, webOrigins: resolvedWebOrigins, clientIdleMs, clientIdleClock, securityLog: resolvedSecurityLog, securityFeed: resolvedSecurityFeed, panic: resolvedPanic,
   })))
   // A reverse proxy in front of the journal keeps its connections to it open
   // and reuses them. Node closes an idle connection after 5 s by default,
@@ -942,6 +970,12 @@ export function startServer({
   // left alone: on the Node versions this runs on it times a request's
   // headers from when they start arriving, not the idle wait before them.
   server.keepAliveTimeout = resolveNumericEnv('MATRON_KEEPALIVE_TIMEOUT_MS', process.env.MATRON_KEEPALIVE_TIMEOUT_MS, 120000)
+  const resolvedStandingChatTargets = standingChatTargets instanceof Set ? standingChatTargets : (() => {
+    const { targets, bad } = parseStandingChatTargets(standingChatTargets)
+    if (bad.length) console.error(`journal: MATRON_STANDING_CHAT_TARGETS: ignoring ${bad.length} entr${bad.length === 1 ? 'y' : 'ies'} that are not device ids`)
+    if (targets.size) console.log(`journal: standing chat targets on (${targets.size} device${targets.size === 1 ? '' : 's'})`)
+    return targets
+  })()
   const wss = attachWs({
     server, db, hub, pushPipeline, replayBackpressureBytes, maxReplay: resolvedMaxReplay, toolStreams,
     perMessageDeflate: wsDeflate,
@@ -954,7 +988,8 @@ export function startServer({
     // spawnStartTimeoutMs rides along so the orphan sweep's TTL can never
     // undercut a configured start timeout (attachWs derives the TTL).
     broker, spawnFoldersTimeoutMs, spawnStartTimeoutMs, spawnWakeWaitMs: effectiveWakeWaitMs, sessionControlTimeoutMs, waker: resolvedWaker,
-    journalHost, clientIdleMs, clientIdleClock, securityLog: resolvedSecurityLog,
+    journalHost, clientIdleMs, clientIdleClock, securityLog: resolvedSecurityLog, consentCardHoldMs,
+    standingChatTargets: resolvedStandingChatTargets, standingChatDailyCap,
   })
   let retentionInterval = null
   let walCheckpointInterval = null
@@ -977,12 +1012,12 @@ export function startServer({
       // What the outbox sent or cancelled goes a week after it ended, with
       // federation on or off (its bodies hold snapshot pages and invite
       // tokens).
-      receiptPruneInterval = setInterval(() => {
+      receiptPruneInterval = setInterval(() => timed('hourly prune', () => {
         try { pruneOutbox(db) } catch (err) { console.error('federation: outbox prune failed', err) }
         if (!federation.enabled) return
         try { pruneReceipts(db) } catch (err) { console.error('federation: receipt prune failed', err) }
         try { purgeReplicaMedia(db) } catch (err) { console.error('federation: media purge failed', err) }
-      }, 3600_000)
+      }), 3600_000)
       receiptPruneInterval.unref()
       if (federation.enabled) federationOutbox.start()
       githubRefreshInterval = scheduleGithubRefresh(db, resolvedGithub, { intervalMs: githubRefreshIntervalMs, box: tokenBox })
@@ -1164,7 +1199,7 @@ export function startServer({
             hardCut.unref()
             // Previews are waited for here, once no request is left to start one
             // (an upload still arriving when shutdown began schedules its own).
-            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone, continuationDone, mediaPreviews.idle()]).then(() => { db.close(); r() }) })
+            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone, continuationDone, mediaPreviews.idle(), searchReader.close()]).then(() => { db.close(); r() }) })
           }
           const open = closeCode === undefined ? [] : [...wss.clients].filter((c) => c.readyState === 1)
           if (!open.length) { finish(); return }
