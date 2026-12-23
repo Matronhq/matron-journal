@@ -30,6 +30,9 @@ import { integrationAskRefusal } from './cause-hops.js'
 // applied, else the {status, body} to answer. Exported for the transfer
 // kind (src/transfer-consent.js).
 export const CONFLICT = Object.freeze({ ok: false, status: 409, body: { error: 'conflict' } })
+const CONTINUATION_BLOCKED = Object.freeze({
+  ok: false, status: 422, body: { error: 'continuation_blocked', detail: 'continuation_blocked' },
+})
 export function guardedApprove(db, check, apply) {
   try {
     db.transaction(() => {
@@ -207,12 +210,12 @@ export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, sp
           return { ok: false, status: 403, body: { error: 'forbidden', detail: 'managed_spawn_requires_user' } }
         }
       }
-      if (!managedSpawnCanStart(db, now)) return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
+      if (!managedSpawnCanStart(db, now)) return CONTINUATION_BLOCKED
       // A sleeping box can return on an older Bridge. Leave the card and
       // signature unspent until the live target can reserve the worker.
       if (now.managed_mission_id && !managedStartFeature(hub.rpcTarget(userId, now.target_device_id)?.features)) {
         wakeIfOffline({ db, hub, waker }, userId, now.target_device_id)
-        return { status: 409, body: { error: 'conflict', detail: 'continuation_blocked' } }
+        return CONTINUATION_BLOCKED
       }
       return consentApproval({ db, journalHost }, userId, decidedBy, 'spawn', now, approval)
     },
@@ -290,13 +293,12 @@ const staleTap = (state) => ({ status: 409, body: { error: 'conflict', reason: '
 // The answer lost a race (another device, the card or the Coordinator got
 // there first): the same 409, saying how the ask ended.
 function withStaleMessage(r, stateNow) {
-  if (r.status !== 409) return r
-  if (r.body?.detail === 'continuation_blocked') return {
+  if (r.status === 422 && r.body?.detail === 'continuation_blocked') return {
     status: r.status,
     body: {
       ...r.body, reason: 'continuation_blocked',
       message: 'This launch cannot start right now. Review the project before trying again.',
     },
   }
-  return staleTap(stateNow())
+  return r.status === 409 ? staleTap(stateNow()) : r
 }

@@ -132,7 +132,7 @@ function managedSpawnDispatch(db, row, childConvoId = null) {
   if (!gate) return { error: 'no_mission' }
   if (gate.state === 'closed') return { error: 'project_closed' }
   if (gate.state === 'assigned') return { error: 'already_assigned' }
-  return gate
+  return { ...gate, ok: gate.ok && gate.attempt === row.dispatch_attempt }
 }
 
 export function managedSpawnCanStart(db, row, childConvoId = null) {
@@ -223,11 +223,13 @@ export function markStarted(db, id, { roomId, childConvoId, now = Date.now() }) 
   return true
 }
 
-export function markFailed(db, id, now = Date.now(), childConvoId = null) {
+export function markFailed(db, id, now = Date.now(), childConvoId = null, preStartBadWorkdir = false) {
   return db.transaction(() => {
     const row = db.prepare(
-      "UPDATE agent_spawn_requests SET state='failed', resolved_at=?, child_convo_id=COALESCE(child_convo_id,?) WHERE id=? AND state='approved' RETURNING user_id, managed_mission_id"
-    ).get(now, childConvoId, id)
+      `UPDATE agent_spawn_requests SET state='failed', resolved_at=?, child_convo_id=COALESCE(child_convo_id,?),
+        pre_start_bad_workdir=CASE WHEN managed_mission_id IS NOT NULL AND child_convo_id IS NULL AND ? IS NULL AND ?=1 THEN 1 ELSE 0 END
+        WHERE id=? AND state='approved' RETURNING user_id, managed_mission_id`
+    ).get(now, childConvoId, childConvoId, preStartBadWorkdir ? 1 : 0, id)
     touchManagedSpawn(db, row)
     return !!row
   })()
@@ -566,7 +568,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
   // (the orphan sweep, or — impossible in practice, but cheap to guard —
   // another concurrent path) and neither the epitaph nor the outcome frame
   // may be sent a second time.
-  const fail = (code, childConvoId = null) => {
+  const fail = (code, childConvoId = null, preStartBadWorkdir = false) => {
     // `code` here is the target bridge's own error_code (e.g. from a
     // failed `start` RPC reply, ws.js's RPC_NAME_MAX_CHARS=64-capped
     // msg.error.code) — peer-authored, not journal-composed — so it goes
@@ -578,7 +580,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     // must never cross any of those wires. Same 'unknown' fallback for a
     // missing code.
     const safeCode = sanitizePeerText(code, 64) || 'unknown'
-    if (!markFailed(db, row.id, Date.now(), childConvoId)) return 'failed'
+    if (!markFailed(db, row.id, Date.now(), childConvoId, preStartBadWorkdir)) return 'failed'
     const failed = row.managed_mission_id ? getSpawn(db, row.id) : null
     // Best-effort epitaph for a linked row: normally the room already
     // exists (both users can see it, so it gets the same epitaph a dead
@@ -761,7 +763,8 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
       emitSpawnOutcome(db, hub, { userId: row.user_id, fromDeviceId: row.from_device_id, fromConvoId: row.from_convo_id, requestId: row.id, outcome: 'started', roomId, childConvoId: r.result.convo_id, answeredByDeviceId, modelFallback: row.model ? null : startReplyFallback(r.result) })
       return 'started'
     }
-    return fail(r.ok ? 'bad_start_reply' : (r.error?.code ?? 'unknown'))
+    return fail(r.ok ? 'bad_start_reply' : (r.error?.code ?? 'unknown'), null,
+      !r.ok && !!row.managed_mission_id && r.error?.code === 'bad_workdir')
   } catch (err) {
     console.error('approveSpawn orchestration threw before settling', err)
     return fail('internal')

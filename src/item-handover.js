@@ -22,6 +22,7 @@
 // 0), never as the user: src/said.js, and any agent checking what the user
 // said, must not mistake one for the user's words.
 import { newId, getItem, insertComment } from './items.js'
+import { markContinuationQuestion } from './project-continuation.js'
 import { isPrivateDevice } from './db.js'
 
 export const HANDOVER_TTL_MS = 24 * 60 * 60 * 1000
@@ -101,7 +102,9 @@ function restoreAwaiting(db, h, now) {
       AND ((author='user' AND COALESCE(json_extract(meta, '$.reply_to'), '') != ?)
         OR (author='agent' AND actions != '[]')) LIMIT 1`).get(h.item_id, h.approval_comment_id, h.approval_comment_id)
   if (moved) return
-  db.prepare("UPDATE items SET awaiting=?, updated_at=? WHERE id=? AND state='open' AND awaiting='user'").run(h.prior_awaiting ?? null, now, h.item_id)
+  const restored = db.prepare(`UPDATE items SET awaiting=?, updated_at=? WHERE id=? AND state='open' AND awaiting='user'
+    RETURNING kind,mission_id,consent`).get(h.prior_awaiting ?? null, now, h.item_id)
+  if (restored && h.prior_awaiting !== 'user') markContinuationQuestion(db, h.user_id, restored)
 }
 
 // Expired but not yet swept (the sweep runs once a tick): as good as gone.
@@ -163,6 +166,7 @@ export function offerHandover(db, { userId, itemId, toConvoId, note = '', offere
       })
       db.prepare('UPDATE item_handovers SET approval_comment_id=? WHERE id=?').run(comment.id, id)
       db.prepare("UPDATE items SET awaiting='user', updated_at=? WHERE id=?").run(now, itemId)
+      if (priorAwaiting !== 'user') markContinuationQuestion(db, userId, row)
     } else {
       comment = line(db, {
         userId, itemId, now, meta,

@@ -317,13 +317,16 @@ function stateFor(db, userId, mission, { ignoreSpawnId = null, ignoreWorkerConvo
   const worker = db.prepare(`SELECT c.id,c.session_state FROM mission_conversations mc JOIN conversations c ON c.id=mc.convo_id
     WHERE mc.user_id=? AND mc.mission_id=? AND mc.ended_at IS NULL AND c.owner_user_id=mc.user_id
       AND c.parent_convo_id IS NULL AND c.id IS NOT ? ORDER BY mc.joined_at LIMIT 1`).get(userId, mission.id, ignoreWorkerConvoId)
-  const attempt = db.prepare(`SELECT id,state,dispatch_attempt,child_convo_id,target_device_id FROM agent_spawn_requests
+  const attempt = db.prepare(`SELECT id,state,dispatch_attempt,child_convo_id,target_device_id,pre_start_bad_workdir FROM agent_spawn_requests
     WHERE user_id=? AND managed_mission_id=? AND id IS NOT ? ORDER BY dispatch_attempt DESC LIMIT 1`).get(userId, mission.id, ignoreSpawnId)
   if (worker && (!attempt || attempt.state === 'started' || attempt.child_convo_id !== worker.id)) {
     if (excludePrivateOwned && privateOwnedConvo(db, worker.id)) return state('blocked', 'unavailable')
     return state('assigned', 'already_assigned', { worker_convo_id: worker.id, worker_state: worker.session_state })
   }
-  if (attempt) {
+  // Only an explicit pre-reservation folder failure establishes that a
+  // corrected request can be considered without risking another worker.
+  const correctable = attempt?.state === 'failed' && attempt.pre_start_bad_workdir === 1 && !attempt.child_convo_id
+  if (attempt && !correctable) {
     const name = attempt.state === 'awaiting_user' ? 'awaiting_user' : attempt.state === 'approved' ? 'launching' : 'stopped'
     const child = attempt.child_convo_id && (!excludePrivateOwned || !isPrivateDevice(db, attempt.target_device_id))
       && !(excludePrivateOwned && privateOwnedConvo(db, attempt.child_convo_id)) ? attempt.child_convo_id : null
@@ -340,7 +343,7 @@ function stateFor(db, userId, mission, { ignoreSpawnId = null, ignoreWorkerConvo
     AND NOT EXISTS (SELECT 1 FROM mission_merge_gates g WHERE g.item_id=items.id AND g.active=0) LIMIT 1`).get(userId, mission.id)
   if (question) return state('blocked', 'user_question_pending')
   if (blockers.length) return state('blocked', 'prerequisite_pending')
-  return state('ready', null, { attempt: 1 })
+  return state('ready', correctable ? 'bad_workdir' : null, { attempt: correctable ? attempt.dispatch_attempt + 1 : 1 })
 }
 
 // Called again with the exact ask excluded at consent and just before a start.
@@ -356,17 +359,42 @@ function activeMergeGate(db, missionId) {
     WHERE g.mission_id=? AND g.active=1`).get(missionId)
 }
 
-function approvalFor(db, userId, gate) {
-  if (gate.item_state === 'closed' && gate.resolution !== 'answered') return { state: 'unavailable' }
+function latestMergeDecision(db, userId, itemId) {
   // Reopening, including by plain comment, clears the item's resolution.
   // A cancellation remains a barrier until a new explicit decision.
-  const tap = db.prepare(`SELECT kind,meta,approval,created_at,withdrawn_at FROM item_comments
+  return db.prepare(`SELECT id,kind,meta,approval,created_at,withdrawn_at FROM item_comments
     WHERE user_id=? AND item_id=? AND (
       (author='user' AND kind='comment' AND json_extract(meta,'$.reply_to') IS NULL
         AND json_extract(meta,'$.action') IN (?,?))
       OR (kind='status' AND json_extract(meta,'$.to.state')='closed'
         AND json_extract(meta,'$.to.resolution') IS NOT 'answered'))
-    ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(userId, gate.item_id, APPROVE, DECLINE)
+    ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(userId, itemId, APPROVE, DECLINE)
+}
+
+// A withdrawn decision is a barrier. Never fall back to an older approval,
+// even when two successive decisions used the same button.
+export function withdrawMergeDecision(db, userId, itemId, commentId, now) {
+  const gate = itemGate(db, itemId)
+  if (!gate) return null
+  if (gate.active && !gate.merged_at && latestMergeDecision(db, userId, itemId)?.id === commentId) {
+    const changed = db.prepare(`UPDATE items SET state='open',resolution=NULL,closed_at=NULL,awaiting='user',
+      chosen_action=NULL,chosen_actions=NULL,updated_at=?
+      WHERE id=? AND user_id=? AND (state='open' OR resolution='answered')`).run(now, itemId, userId)
+    if (changed.changes) {
+      // A parked handover must return to this fresh question on settlement.
+      // Withdrawing the tap edits history, so there is no newer reply to detect.
+      db.prepare(`UPDATE item_handovers SET prior_awaiting='user'
+        WHERE user_id=? AND item_id=? AND state='awaiting_user'`).run(userId, itemId)
+      markMissionContinuation(db, userId, gate.mission_id)
+      return { restored: true }
+    }
+  }
+  return { restored: false }
+}
+
+function approvalFor(db, userId, gate) {
+  if (gate.item_state === 'closed' && gate.resolution !== 'answered') return { state: 'unavailable' }
+  const tap = latestMergeDecision(db, userId, gate.item_id)
   if (tap?.kind === 'comment' && tap.withdrawn_at == null) {
     if (JSON.parse(tap.meta).action === DECLINE) return { state: 'declined' }
     if (!hasActiveKey(db, userId) || tap.approval != null) return { state: 'approved', at: tap.created_at }

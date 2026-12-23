@@ -48,7 +48,7 @@ import { coordinatorFor, getCoordinatorConvoId } from './coordinator.js'
 import { forwardPeopleMessage, isPeopleConvo } from './people-replies.js'
 import { forwardInboundMessage, isInboundConvo } from './inbound-replies.js'
 import { emitMarker } from './items-http.js'
-import { takeTurnRequest } from './items.js'
+import { getItem, takeTurnRequest } from './items.js'
 import { withdrawForQueuedCancel } from './withdrawn-comments.js'
 import { getMission } from './missions.js'
 import { managedDispatchGate } from './project-continuation.js'
@@ -1672,7 +1672,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         let missionInherited = false
         let managedMission = null
         const attempt = msg.dispatch_attempt
-        if (managedRequest ? attempt !== 1 : attempt != null) return fail('bad_request', 'bad dispatch_attempt')
+        if (managedRequest ? (!Number.isSafeInteger(attempt) || attempt < 1) : attempt != null) return fail('bad_request', 'bad dispatch_attempt')
         if (msg.mission_num != null) {
           if (!Number.isInteger(msg.mission_num) || msg.mission_num < 1) return fail('bad_request', 'bad mission_num')
           const excludePrivateOwned = !isPrivateDevice(db, conn.deviceId) || !isPrivateDevice(db, msg.target_device_id)
@@ -1690,7 +1690,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
               }))
               break
             }
-            if (!gate.ok) return fail('conflict', 'continuation_blocked')
+            if (!gate.ok || gate.attempt !== attempt) return fail('conflict', 'continuation_blocked')
             const socket = hub.rpcTarget(conn.userId, msg.target_device_id)
             if (!managedStartFeature(socket ? socket.features : deviceFeatures(db, msg.target_device_id))) {
               return fail('conflict', 'Upgrade the target Bridge or select another box before launching this mission.')
@@ -1778,7 +1778,10 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         let consentItem
         try {
           cardAppend = db.transaction(() => {
-            if (managedMission && !managedDispatchGate(db, conn.userId, managedMission.id)?.ok) return null
+            if (managedMission) {
+              const gate = managedDispatchGate(db, conn.userId, managedMission.id)
+              if (!gate?.ok || gate.attempt !== attempt) return null
+            }
             createSpawnRequest(db, {
               id: spawnId, userId: conn.userId, fromDeviceId: conn.deviceId,
               fromConvoId: msg.from_convo_id, targetDeviceId: msg.target_device_id,
@@ -2927,7 +2930,12 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // republished release runs it again, a no-op once it is done.
         if (msg.type === 'prompt_reply') {
           try {
-            const withdrawn = withdrawForQueuedCancel(db, { userId: conn.userId, deviceId: conn.deviceId, convoId: msg.convo_id, sender: publishArgs.sender, payload: msg.payload })
+            const withdrawn = withdrawForQueuedCancel(db, {
+              userId: conn.userId, deviceId: conn.deviceId, convoId: msg.convo_id, sender: publishArgs.sender, payload: msg.payload,
+              onMergeRestored: (id) => emitMarker({ db, hub, pushPipeline, waker }, conn, {
+                item: getItem(db, conn.userId, id), action: 'updated', fallback: false,
+              }),
+            })
             // A shared mission's grantees lose its words too.
             const it = withdrawn && db.prepare('SELECT i.id, i.mission_id, i.consent, i.private FROM item_comments c JOIN items i ON i.id = c.item_id WHERE c.id=?').get(withdrawn)
             if (it?.mission_id && it.consent == null && !it.private) notifyGrantees({ db, hub }, it.mission_id, 'item', it.id)

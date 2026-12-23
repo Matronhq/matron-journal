@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { offerHandover, settleHandover, expireHandovers } from '../src/item-handover.js'
 import { withdrawComment } from '../src/withdrawn-comments.js'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -15,7 +16,7 @@ import { recordJoined } from '../src/participants.js'
 import { resolveAskCause } from '../src/ask-cause.js'
 import { integrationInLineage } from '../src/cause-hops.js'
 import { managedDispatchGate, projectAutoRoot } from '../src/project-continuation.js'
-import { getSpawn } from '../src/spawns.js'
+import { expireSpawns, getSpawn } from '../src/spawns.js'
 import { clearPanic } from '../src/panic.js'
 import { setAutoApproveCoordinatorSpawns } from '../src/settings.js'
 import { setConsentEnabled, recordConsentDecision, AUTO_APPROVE_REASON, AUTO_APPROVE_HOURLY_CAP } from '../src/consent.js'
@@ -209,6 +210,120 @@ test('scoped merge and exact task resolution control only dependent outcomes', a
   assert.deepEqual((await f.pending()).json.projects.map((q) => q.id), [other.id])
   assert.equal((await p.detail()).missions.find(({ id }) => id === c.id).blockers[0].gate, 'task_done', 'following whole-project merge preserves the dependency')
 })
+
+function assertWakeRollback(db, change) {
+  db.exec("CREATE TRIGGER reject_wake BEFORE UPDATE OF generation ON project_continuation BEGIN SELECT RAISE(ABORT,'wake failed'); END")
+  assert.throws(change, /wake failed/)
+  db.exec('DROP TRIGGER reject_wake')
+}
+
+async function acknowledgeBlocked(f, p) {
+  const { generation } = await p.detail()
+  assert.equal((await p.post({ op: 'ack', generation })).json.ack_generation, generation)
+  assert.deepEqual((await f.pending()).json.projects, [])
+  return generation
+}
+
+for (const closed of [false, true]) {
+  test(`withdrawing a merge decision restores the ${closed ? 'answered' : 'open'} question after ack`, async (t) => {
+    const f = await fleet(t)
+    const p = await setupPlan(f, { ...PLAN, outcomes: [PLAN.outcomes[0], PLAN.outcomes[2]] })
+    const [a] = p.outcomes
+    assert.equal((await POST(f.s, `/missions/${a.id}/join`, f.coord.token, { convo_id: 'worker' })).status, 200)
+    const item = (await p.bind()).json.approval_item
+    const decide = async (action) => (await tap(f, item, { action })).json.comment.id
+    const withdraw = (commentId) => withdrawComment(f.s.db, { userId: f.alice.id, itemId: item.id, commentId })
+    const old = await decide(APPROVE)
+    await decide('Decline')
+    const current = await decide(APPROVE)
+    if (closed) assert.equal((await finishItem(f, item, 'answered')).status, 200)
+    const generation = await acknowledgeBlocked(f, p)
+    assert.equal(withdraw(old), old)
+    assert.equal((await p.detail()).missions.find(m => m.id === a.id).merge.approval, 'approved')
+    assert.equal((await p.detail()).generation, generation)
+    const db = f.s.db
+    assertWakeRollback(db, () => withdraw(current))
+    assert.equal((await p.detail()).missions.find(m => m.id === a.id).merge.approval, 'approved')
+    if (closed) {
+      assert.equal(withdraw(current), current)
+    } else {
+      const ws = await launchSocket(t, f.s, f.coord.token)
+      const queue = { kind: 'queued_release', prompt_id: 'merge-tap' }
+      ws.send({ op: 'publish', convo_id: 'coordinator', type: 'prompt', payload: {
+        ...queue, question: 'Send?', items: [{ id: 'merge-tap::0', text: APPROVE }],
+        actions: [{ id: 'cancel', label: 'Cancel' }], item: { item_id: item.id, comment_id: current },
+      } })
+      await ws.waitFor(frame => frame.type === 'prompt' && frame.payload?.prompt_id === queue.prompt_id)
+      ws.send({ op: 'publish', convo_id: 'coordinator', type: 'prompt_reply', payload: {
+        ...queue, action: 'cancel', released: ['merge-tap::0'],
+      } })
+      const sync = await f.clientWs.waitFor(frame => frame.type === 'item' && frame.payload?.item_id === item.id
+        && frame.payload.action === 'updated' && frame.payload.awaiting === 'user')
+      assert.equal(sync.payload.chosen_action, null)
+    }
+    const marker = db.prepare(`SELECT payload FROM events WHERE type='item' AND json_extract(payload,'$.comment.id')=?`).get(current)
+    assert.equal(JSON.parse(marker.payload).chosen_action, null)
+    const detail = await p.detail()
+    assert.equal(detail.missions.find(m => m.id === a.id).merge.approval, 'pending')
+    assert.ok(detail.generation > generation)
+    assert.equal((await f.pending()).json.projects[0].generation, detail.generation)
+    const waiting = (await f.s.http('/items?state=open&awaiting=user', { token: f.client })).json.items
+    assert.equal(waiting.find(i => i.id === item.id)?.chosen_action, null)
+    assert.equal((await p.bind()).json.approval_item.id, item.id)
+    assert.equal((await p.record(OBSERVATION(SCOPE))).json.error, 'merge_approval_required')
+    assert.equal(withdraw(current), null)
+    await decide(APPROVE)
+    assert.equal((await p.record(OBSERVATION(SCOPE))).status, 200)
+  })
+}
+
+for (const outcome of ['withdrawn', 'expired']) {
+  test(`handover ${outcome} keeps a withdrawn merge decision visible`, async (t) => {
+    const f = await fleet(t)
+    const p = await setupPlan(f, { ...PLAN, outcomes: [PLAN.outcomes[0], PLAN.outcomes[2]] })
+    assert.equal((await POST(f.s, `/missions/${p.outcomes[0].id}/join`, f.coord.token, { convo_id: 'worker' })).status, 200)
+    const item = (await p.bind()).json.approval_item
+    const decision = await tap(f, item, { action: 'Decline' })
+    setDeviceConsentUserOnly(f.s.db, f.owner.deviceId, true)
+    const path = `/items/${item.id}/handover`
+    const asOwner = { as_convo_id: 'coordinator' }
+    const offer = await POST(f.s, path, f.coord.token, { ...asOwner, to_convo_id: 'merge-owner' })
+    assert.equal(offer.json.handover.state, 'awaiting_user')
+    await acknowledgeBlocked(f, p)
+    withdrawComment(f.s.db, { userId: f.alice.id, itemId: item.id, commentId: decision.json.comment.id })
+    await acknowledgeBlocked(f, p)
+    if (outcome === 'expired') assert.equal(expireHandovers(f.s.db, offer.json.handover.expires_at).length, 1)
+    else assert.equal((await POST(f.s, `${path}/withdraw`, f.coord.token, asOwner)).status, 200)
+    assert.equal((await p.record(OBSERVATION(SCOPE))).json.error, 'merge_approval_required')
+    const restored = (await f.s.http(`/items/${item.id}`, { token: f.client })).json.item
+    assert.equal(restored.chosen_action, null)
+    assert.equal(restored.awaiting, 'user')
+  })
+
+  test(`parked handover ${outcome} wakes an acknowledged project atomically`, async (t) => {
+    const f = await fleet(t)
+    const p = await setupPlan(f, { ...PLAN, outcomes: [PLAN.outcomes[1]] })
+    const [mission] = p.outcomes
+    const { db } = f.s
+    const item = (await POST(f.s, '/items', f.coord.token, { kind: 'question', title: 'Choose', convo_id: 'coordinator' })).json.item
+    assert.equal((await f.s.http(`/items/${item.id}`, { method: 'PATCH', token: f.client, body: { mission: mission.num } })).status, 200)
+    assert.equal((await tap(f, item, { body: 'Yes' })).status, 201)
+    const before = await p.detail()
+    assert.equal(ready(before, mission), 'ready')
+    setDeviceConsentUserOnly(db, f.owner.deviceId, true)
+    const args = { userId: f.alice.id, itemId: item.id }
+    const { handover } = offerHandover(db, { ...args, toConvoId: 'merge-owner', offeredBy: 'owner', offeredByDeviceId: f.coord.deviceId, offeredByConvoId: 'coordinator' })
+    assert.equal(ready(await p.detail(), mission), 'blocked')
+    const generation = await acknowledgeBlocked(f, p)
+    const settle = () => outcome === 'expired' ? expireHandovers(db, handover.expires_at) : settleHandover(db, { ...args, outcome })
+    assertWakeRollback(db, settle)
+    assert.equal(ready(await p.detail(), mission), 'blocked')
+    settle()
+    assert.equal(ready(await p.detail(), mission), 'ready')
+    assert.ok((await f.pending()).json.projects[0].generation > generation)
+    assert.ok(generation > before.generation)
+  })
+}
 
 for (const reopen of ['explicit reopen', 'user comment', 'withdrawal']) {
   test(`a merge tap cannot be revived by ${reopen}`, async (t) => {
@@ -441,11 +556,11 @@ async function launchFleet(t, { f, plan, causesFor }) {
   return { p, coord, target }
 }
 
-async function askLaunch(coord, scope, requestId) {
+async function askLaunch(coord, scope, requestId, attempt = 1) {
   const { mission, ...options } = scope
   coord.send({
     ...options, op: 'project_spawn_request', request_id: requestId,
-    from_convo_id: 'coordinator', mission_num: mission, dispatch_attempt: 1,
+    from_convo_id: 'coordinator', mission_num: mission, dispatch_attempt: attempt,
   })
   return coord.waitFor((frame) => frame.request_id === requestId)
 }
@@ -484,6 +599,93 @@ function enableAuto(f) {
 
 const approvals = (f) => f.s.db.prepare("SELECT * FROM consent_decisions WHERE user_id=? AND reason=? ORDER BY created_at").all(f.alice.id, AUTO_APPROVE_REASON)
 
+test('a confirmed pre-reservation folder failure makes the next attempt ready', async (t) => {
+  const f = await fleet(t)
+  const { p, coord, target } = await launchFleet(t, { f, plan: { project: PLAN.project, outcomes: [PLAN.outcomes[1]] } })
+  const [mission] = p.outcomes
+  enableAuto(f)
+  const scope = launchScope(f, mission, { causes: [wakeCause] })
+  const first = await askLaunch(coord, scope, 'bad-folder')
+  assert.equal(first.spawn_state, 'approved')
+  const rpc = await startFor(target, first.spawn_id)
+  target.send({ op: 'agent_response', request_id: rpc.request_id, to_device_id: 0, ok: false, error: { code: 'bad_workdir' } })
+  assert.equal((await launchOutcome(coord, first.spawn_id)).outcome, 'failed')
+  const detail = await p.detail()
+  assert.equal(ready(detail, mission), 'ready')
+  assert.equal(detail.missions[0].attempt, 2)
+  assert.equal(detail.missions[0].reason, 'bad_workdir')
+  assert.equal((await p.post({ op: 'ack', generation: detail.generation })).json.error, 'dispatch_still_ready')
+  setAutoApproveCoordinatorSpawns(f.s.db, f.alice.id, false)
+  const corrected = { ...scope, workdir: '/corrected' }
+  assert.equal((await askLaunch(coord, corrected, 'replay-bad-folder')).spawn_id, first.spawn_id)
+  assert.equal((await askLaunch(coord, corrected, 'skip-attempt', 3)).spawn_id, undefined)
+  const next = await askLaunch(coord, corrected, 'corrected-folder', 2)
+  assert.equal(next.spawn_state, 'awaiting_user')
+  assert.notEqual(next.spawn_id, first.spawn_id)
+  assert.equal(rpcStarts(target).length, 1)
+  assert.equal((await approveManually(f, next.spawn_id)).status, 200)
+  await startReserved(f, target, coord, mission, next.spawn_id, 'corrected-worker')
+  assert.equal(ready(await p.detail(), mission), 'assigned')
+  assert.equal(rpcStarts(target).length, 2)
+})
+
+test('temporary approval refusal stays answerable for retry or denial', async (t) => {
+  const f = await fleet(t)
+  const { p, coord, target } = await launchFleet(t, { f })
+  const [mission] = p.outcomes
+  const { spawn_id: id } = await askLaunch(coord, launchScope(f, mission), 'retry-or-deny')
+  target.close()
+  await once(target.ws, 'close')
+  assert.equal((await approveManually(f, id)).status, 422)
+  assert.equal(getSpawn(f.s.db, id).state, 'awaiting_user')
+  const item = { id: getSpawn(f.s.db, id).item_id }
+  const trackerAnswer = await tap(f, item, { action: 'Approve' })
+  assert.equal(trackerAnswer.status, 422)
+  assert.equal(trackerAnswer.json.reason, 'continuation_blocked')
+  const deny = () => POST(f.s, '/agent-spawn/answer', f.client, { request_id: id, decision: 'deny' })
+  assert.equal((await deny()).status, 200)
+  assert.equal((await deny()).status, 409)
+  assert.equal((await approveManually(f, id)).status, 409)
+  const detail = await p.detail()
+  assert.equal(ready(detail, mission), 'stopped')
+  assert.equal((await askLaunch(coord, launchScope(f, mission), 'after-denial', 2)).spawn_id, undefined)
+})
+
+for (const scenario of ['reserved', 'unknown']) {
+  test(`${scenario} failure does not offer a new attempt`, async (t) => {
+    const f = await fleet(t)
+    const { p, coord, target } = await launchFleet(t, { f })
+    const [mission] = p.outcomes
+    const scope = launchScope(f, mission)
+    const first = await askLaunch(coord, scope, 'first')
+    assert.equal((await approveManually(f, first.spawn_id)).status, 200)
+    const rpc = await startFor(target, first.spawn_id)
+    if (scenario === 'reserved') {
+      childOn(f, 'possibly-started')
+      assert.equal((await reserve(f, mission, first.spawn_id, 'possibly-started')).status, 200)
+    }
+    target.send({ op: 'agent_response', request_id: rpc.request_id, to_device_id: 0, ok: false,
+      error: { code: scenario === 'reserved' ? 'bad_workdir' : 'unknown' } })
+    assert.equal((await launchOutcome(coord, first.spawn_id)).outcome, 'failed')
+    assert.equal(ready(await p.detail(), mission), 'stopped')
+    assert.equal((await askLaunch(coord, scope, 'second', 2)).spawn_id, undefined)
+  })
+}
+
+test('expired managed requests remain terminal on card and Tracker', async (t) => {
+  const f = await fleet(t)
+  const { p, coord } = await launchFleet(t, { f })
+  const [mission] = p.outcomes
+  const { spawn_id: id } = await askLaunch(coord, launchScope(f, mission), 'expired-ask')
+  expireSpawns(f.s.db, 0)
+  assert.equal(getSpawn(f.s.db, id).state, 'expired')
+  assert.equal((await approveManually(f, id)).status, 409)
+  const expired = await tap(f, { id: getSpawn(f.s.db, id).item_id }, { action: 'Approve' })
+  assert.equal(expired.status, 409)
+  assert.equal(expired.json.reason, 'already_answered')
+  assert.equal((await askLaunch(coord, launchScope(f, mission), 'after-expiry', 2)).spawn_id, undefined)
+})
+
 test('a newly protected box refuses a previously unsigned manual launch', async (t) => {
   const keyed = await startWithKey(t)
   const f = await fleet(t, keyed)
@@ -518,6 +720,9 @@ test('a protected target uses the ordinary signed approval even with Coordinator
   assert.equal((await approveManually(f, id)).json.error, 'approval_required')
   assert.equal(rpcStarts(target).length, 0)
   const approval = await signConsent(f.s, { token: f.client, key: keyed.key, subject: item.subject })
+  pinDevicePrivate(f.s.db, f.owner.deviceId, true)
+  assert.equal((await approveManually(f, id, approval)).status, 422)
+  pinDevicePrivate(f.s.db, f.owner.deviceId, false)
   assert.equal((await approveManually(f, id, approval)).status, 200)
   const rpc = await startFor(target, id)
   assert.equal(rpc.params.claim_token, undefined)
@@ -568,6 +773,7 @@ test('a sleeping target must reconnect with reservation support before a manual 
   const answer = await approveManually(f, id)
   const older = await launchSocket(t, s, f.owner.token)
   assert.ok(wakes.includes('box-b'))
+  assert.equal(answer.status, 422)
   assert.equal(answer.json.detail, 'continuation_blocked')
   assert.equal((await approveManually(f, id)).json.detail, 'continuation_blocked')
   assert.equal(getSpawn(s.db, id).state, 'awaiting_user')
@@ -857,7 +1063,7 @@ test('a parked manual request remains manual when policy changes or dependencies
   const itemId = getSpawn(f.s.db, parked.spawn_id).item_id
   enableAuto(f)
   assert.equal((await POST(f.s, `/items/${a.checks[0].id}/reopen`, f.client, {})).status, 200)
-  assert.equal((await approveManually(f, parked.spawn_id)).status, 409)
+  assert.equal((await approveManually(f, parked.spawn_id)).status, 422)
   assert.equal((await finishItem(f, a.checks[0], 'done')).status, 200)
   const replay = await askLaunch(coord, scope, 'still-manual')
   assert.equal(replay.spawn_id, parked.spawn_id)

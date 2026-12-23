@@ -13,6 +13,7 @@
 //
 // The user's own apps still read the comment in full on the item, so the
 // thread shows what was cancelled and "Edit and resend" has the text.
+import { withdrawMergeDecision } from './project-continuation.js'
 import { ITEM_EVENT_TYPE } from './items-marker.js'
 import { agentMayWrite } from './integration-text.js'
 
@@ -41,7 +42,7 @@ export function presentWithdrawn(c) {
 // the one that queues its turns) may do this, and only for a card it posted
 // itself: a peer agent joined to the room can publish prompts too.
 // Returns the withdrawn comment's id, or null when there was nothing to do.
-export function withdrawForQueuedCancel(db, { userId, deviceId, convoId, sender, payload, now = Date.now() }) {
+export function withdrawForQueuedCancel(db, { userId, deviceId, convoId, sender, payload, now = Date.now(), onMergeRestored }) {
   if (!payload || payload.kind !== 'queued_release' || payload.action !== 'cancel') return null
   const promptId = payload.prompt_id
   if (typeof promptId !== 'string' || !promptId) return null
@@ -60,14 +61,15 @@ export function withdrawForQueuedCancel(db, { userId, deviceId, convoId, sender,
   // feed still owns.
   const item = db.prepare('SELECT origin_convo_id, origin_device_id FROM items WHERE id=? AND user_id=?').get(itemId, userId)
   if (!item || !agentMayWrite(db, item)) return null
-  return withdrawComment(db, { userId, itemId, commentId, cardSeq: card.seq, now })
+  return withdrawComment(db, { userId, itemId, commentId, cardSeq: card.seq, now, onMergeRestored })
 }
 
 // Mark one user reply withdrawn and scrub its words from the conversation
 // log. Idempotent: a second call finds it withdrawn and does nothing. Only
 // the user's own replies qualify; anything else returns null untouched.
-export function withdrawComment(db, { userId, itemId, commentId, cardSeq = null, now = Date.now() }) {
-  return db.transaction(() => {
+export function withdrawComment(db, { userId, itemId, commentId, cardSeq = null, now = Date.now(), onMergeRestored }) {
+  let restored = false
+  const result = db.transaction(() => {
     const c = db.prepare(`SELECT id, withdrawn_at, meta FROM item_comments
       WHERE id=? AND item_id=? AND user_id=? AND author='user' AND kind='comment'`).get(commentId, itemId, userId)
     if (!c || c.withdrawn_at != null) return null
@@ -75,10 +77,17 @@ export function withdrawComment(db, { userId, itemId, commentId, cardSeq = null,
     // The search triggers drop it too (search-docs.js); this covers a
     // database whose triggers predate the rule until they are recreated.
     db.prepare("DELETE FROM search_docs WHERE kind='comment' AND ref_id=?").run(commentId)
-    const chosen = undoTap(db, { itemId, meta: parse(c.meta) })
+    const meta = parse(c.meta)
+    const mergeTap = meta?.action && !meta.reply_to && withdrawMergeDecision(db, userId, itemId, commentId, now)
+    restored = mergeTap?.restored
+    const chosen = mergeTap
+      ? { action: meta.action, itemChosen: restored ? null : undefined }
+      : undoTap(db, { itemId, meta })
     scrubEvents(db, { userId, itemId, commentId, cardSeq, chosen })
     return commentId
   })()
+  if (restored) onMergeRestored?.(itemId)
+  return result
 }
 
 // A withdrawn tap was never the user's answer: the buttons it pressed go

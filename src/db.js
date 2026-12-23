@@ -1409,6 +1409,9 @@ export function openDb(path) {
     if (!spawnCols.some((c) => c.name === 'dispatch_attempt')) {
       db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN dispatch_attempt INTEGER')
     }
+    if (!spawnCols.some((c) => c.name === 'pre_start_bad_workdir')) {
+      db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN pre_start_bad_workdir INTEGER NOT NULL DEFAULT 0')
+    }
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_spawn_managed_attempt
       ON agent_spawn_requests(user_id, managed_mission_id, dispatch_attempt) WHERE managed_mission_id IS NOT NULL`)
     if (!hadPlainFts) db.exec("INSERT INTO search_fts_plain(search_fts_plain) VALUES('rebuild')")
