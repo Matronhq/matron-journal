@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { WebSocketServer } from 'ws'
+import { DOCS_FEATURES } from './docs.js'
 import { timed } from './stall-log.js'
 import { authToken, touchDevice, authorizeAgentWrite } from './auth.js'
 import { getBoxDefaults, boxDefaultsByDevice, effectiveBoxDefaults, normaliseAgent } from './box-defaults.js'
@@ -701,8 +702,10 @@ export function attachWs({
           }
           // Feature flags an agent announces (`features`, src/db.js
           // parseFeatures): stored as the device's current list, replaced on
-          // every hello and cleared when absent or unusable. Clients ignore it.
-          if (who.kind === 'agent') setDeviceFeatures(db, who.deviceId, parseFeatures(msg.features))
+          // every hello and cleared when absent or unusable. Client support
+          // for docs notifications is negotiated per socket.
+          const features = parseFeatures(msg.features)
+          if (who.kind === 'agent') setDeviceFeatures(db, who.deviceId, features)
           // The kinds of approval key this bridge can verify
           // (`approval_kinds`, src/approval-present.js): held for this
           // socket only and dropped when it closes, so it is never
@@ -727,6 +730,7 @@ export function attachWs({
           // than the in-flight cursor, so it's picked up by a later replay batch rather
           // than lost. Revisit this assumption if a future op has other side effects.
           conn = { ws, ...who, viewingConvoIds: new Set(), syncScope: who.kind === 'client' ? syncScope : null }
+          conn.docs = who.kind === 'client' && features?.includes('docs')
           // A client's socket is as dead as its token: once an unlock has
           // replaced the device's token, or a panic lock of the account has
           // ended since this hello, it is closed as a revoked one (checked
@@ -786,6 +790,7 @@ export function attachWs({
           ws.send(JSON.stringify({
             kind: 'control', op: 'hello_ok', seq: headSeq, device_id: who.deviceId, name: who.name, coordinator_convo_id: coordinator,
             settings: settingsView(db, who.userId),
+            features: DOCS_FEATURES,
             ...(who.kind === 'client' ? { pins: listPins(db, who.userId) } : {}),
             // sync: the scope this socket got, for a client that named one, so
             // an app can tell a journal that honours `hello.sync` from one

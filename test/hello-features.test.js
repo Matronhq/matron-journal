@@ -32,7 +32,7 @@ test('hello features: stored, replaced, cleared; bad input ignored; clients igno
   const feats = () => deviceFeatures(s.db, box.deviceId)
   let w = await hello(box.token, { features: ['integration_framing'] })
   assert.deepEqual(feats(), ['integration_framing'])
-  assert.equal(w.frames.find((f) => f.op === 'hello_ok').features, undefined, 'not echoed')
+  assert.deepEqual(w.frames.find((f) => f.op === 'hello_ok').features, { docs: true }, 'journal features, not an echo')
   w.close()
   w = await hello(box.token, { features: ['other_thing'] })
   assert.deepEqual(feats(), ['other_thing'], 'replaced')

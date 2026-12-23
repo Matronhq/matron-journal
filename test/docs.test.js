@@ -1,0 +1,318 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createAgent, createClientDevice, createUser } from '../src/auth.js'
+import { answerContact, getContactRaw, requestContact } from '../src/contacts.js'
+import { pinDevicePrivate } from '../src/db.js'
+import { snapshotPages } from '../src/federation-replica.js'
+import { answerGrant, shareMission } from '../src/grants.js'
+import { upsertConversation } from '../src/journal.js'
+import { createMission } from '../src/missions.js'
+import { makeWsClient, startTestServer } from './helpers.js'
+
+const notFound = { status: 404, json: { error: 'not_found' } }
+const draft = { title: 'Release notes', markdown: '# Draft\r\n\r\nChanges go here.', mutation_key: 'create' }
+
+async function setup(t) {
+  const s = await startTestServer()
+  t.after(() => s.close())
+  const owner = await createUser(s.db, 'alice', 'sample-password')
+  const other = await createUser(s.db, 'bob', 'sample-password')
+  const agent = createAgent(s.db, owner.id, 'box-a')
+  const peer = createAgent(s.db, owner.id, 'box-b')
+  const client = createClientDevice(s.db, owner.id, 'phone')
+  const stranger = createClientDevice(s.db, other.id, 'phone')
+  const chat = (id, fields = {}) => upsertConversation(s.db, {
+    id, ownerUserId: owner.id, agentDeviceId: agent.deviceId, agentKind: 'claude', ...fields,
+  })
+  chat('chat-a')
+  chat('chat-b', { agentDeviceId: peer.deviceId })
+  const mission = (convoId = 'chat-a') => createMission(s.db, {
+    userId: owner.id, deviceId: agent.deviceId, createdBy: 'user', convoId, title: 'Sample mission',
+  }).mission
+  const http = (path, method, body, who = client) => s.http(path, { method, token: who.token, body })
+  const agentDocs = (convo = 'chat-a') => `/conversations/${convo}/docs`
+  return { s, owner, other, agent, peer, client, stranger, chat, mission, http, agentDocs }
+}
+
+test('docs revisions, private conditional reads and retries', async (t) => {
+  const { s, http, agent, client, agentDocs } = await setup(t)
+  const create = await http(agentDocs(), 'POST', draft, agent)
+  assert.equal(create.status, 201)
+  const { doc } = create.json
+  assert.match(doc.id, /^doc_/)
+  assert.deepEqual(doc.home, { kind: 'chat', id: 'chat-a' })
+  assert.equal(doc.version, 1)
+  assert.equal(doc.bytes, Buffer.byteLength(draft.markdown.replaceAll('\r\n', '\n')))
+  assert.deepEqual(await http(agentDocs(), 'POST', draft, agent), create)
+  const path = `/docs/${doc.id}`
+  const read = await fetch(s.base + path, { headers: { authorization: `Bearer ${client.token}` } })
+  assert.match(read.headers.get('cache-control'), /private/)
+  const etag = read.headers.get('etag')
+  assert.ok(etag)
+  assert.deepEqual(await read.json(), { ...doc, markdown: draft.markdown.replaceAll('\r\n', '\n') })
+  assert.deepEqual(await s.http(path, { token: client.token, headers: { 'if-none-match': etag } }), { status: 304, json: null })
+  assert.deepEqual(await http('/docs?convo=chat-a'), { status: 200, json: { docs: [doc] } })
+
+  const target = `${agentDocs()}/${doc.id}`
+  const edit = { base_version: 1, markdown: 'Updated notes.', mutation_key: 'edit' }
+  const remove = { base_version: 1, mutation_key: 'delete' }
+  const edited = await http(target, 'PUT', edit, agent)
+  assert.equal(edited.status, 200)
+  assert.equal(edited.json.doc.version, 2)
+  assert.deepEqual(await http(path, 'DELETE', remove), {
+    status: 409, json: { error: 'stale_version', current_version: 2 },
+  })
+  assert.deepEqual(await http(agentDocs(), 'POST', draft, agent), create)
+  assert.deepEqual(await http(target, 'PUT', edit, agent), edited)
+  assert.deepEqual(await http(target, 'PUT', { ...edit, markdown: 'Different notes.' }, agent), {
+    status: 409, json: { error: 'mutation_key_reused' },
+  })
+  assert.deepEqual(await http(target, 'PUT', { ...edit, base_version: 2, mutation_key: 'noop' }, agent), edited)
+  const current = { ...remove, base_version: 2 }
+  assert.equal((await http(path, 'DELETE', current)).status, 204)
+  assert.equal((await http(path, 'DELETE', current)).status, 204)
+  assert.deepEqual(await s.http(path, { token: client.token, headers: { 'if-none-match': etag } }), notFound)
+  assert.deepEqual(await http(agentDocs(), 'POST', draft, agent), notFound)
+  assert.deepEqual(await http(target, 'PUT', edit, agent), notFound)
+  assert.deepEqual((await http('/docs?convo=chat-a')).json, { docs: [] })
+})
+
+test('docs authority follows recorded device, eligible chats and the current mission', async (t) => {
+  const { s, owner, other, agent, peer, client, stranger, chat, mission, http, agentDocs } = await setup(t)
+  const m = mission()
+  s.db.prepare('UPDATE conversations SET mission_id=? WHERE id=?').run(m.id, 'chat-b')
+  const body = { ...draft, scope: 'mission' }
+  const created = await http(agentDocs(), 'POST', body, agent)
+  assert.equal(created.status, 201)
+  const { doc } = created.json
+  const path = `/docs/${doc.id}`
+  assert.deepEqual(doc.home, { kind: 'mission', id: m.id })
+  assert.deepEqual((await http(`/docs?mission=${m.id}`)).json, { docs: [doc] })
+  assert.deepEqual((await http('/docs?convo=chat-a')).json, { docs: [doc] })
+  assert.deepEqual((await http(agentDocs('chat-b'), 'GET', null, peer)).json, { docs: [doc] })
+  for (const [url, method, input, who] of [
+    [path, 'GET', null, stranger],
+    [path, 'GET', null, agent],
+    [path, 'DELETE', { base_version: 1, mutation_key: 'delete' }, stranger],
+    [`/docs?mission=${m.id}`, 'GET', null, stranger],
+    [agentDocs(), 'POST', body, client],
+    [agentDocs(), 'POST', body, peer],
+    [`${agentDocs()}/${doc.id}`, 'GET', null, peer],
+  ]) assert.deepEqual(await http(url, method, input, who), notFound)
+
+  pinDevicePrivate(s.db, agent.deviceId, true)
+  assert.equal((await http(path)).status, 200)
+  assert.deepEqual((await http(agentDocs('chat-b'), 'GET', null, peer)).json, { docs: [] })
+  assert.deepEqual(await http(`${agentDocs('chat-b')}/${doc.id}`, 'GET', null, peer), notFound)
+  pinDevicePrivate(s.db, agent.deviceId, false)
+
+  s.db.prepare('UPDATE conversations SET mission_id=NULL WHERE id=?').run('chat-a')
+  assert.deepEqual(await http(agentDocs(), 'POST', body, agent), notFound)
+  const next = mission()
+  assert.notEqual(next.id, m.id)
+  assert.deepEqual(await http(agentDocs(), 'POST', body, agent), notFound)
+  s.db.prepare("UPDATE missions SET state='closed' WHERE id=?").run(next.id)
+  assert.deepEqual(await http(agentDocs(), 'POST', { ...body, mutation_key: 'closed' }, agent), notFound)
+
+  chat('child', { parentConvoId: 'chat-a' })
+  chat('chat-a:sub:sample')
+  chat('control')
+  chat('channel', { kind: 'channel' })
+  chat('inbound')
+  chat('unmanaged', { agentDeviceId: null })
+  const freshRoom = '00000000-0000-4000-8000-000000000001'
+  chat(freshRoom, { agentKind: null })
+  chat('agent-room')
+  chat('person-room')
+  chat('federated-room')
+  s.db.prepare(`INSERT INTO person_rooms(id,owner_user_id,owner_room_id,owner_device_id,guest_user_id,state,created_at,updated_at)
+    VALUES('sample-room',?,'person-room',?,?,'left',0,0)`).run(owner.id, agent.deviceId, other.id)
+  s.db.prepare(`INSERT INTO fed_rooms(id,user_id,role,contact_id,peer_host,peer_name,ref,room_id,state,created_at,updated_at)
+    VALUES('sample-link',?,'owner','sample-contact','example.com','bob','sample-ref','federated-room','left',0,0)`).run(owner.id)
+  s.db.prepare("UPDATE conversations SET system='inbound' WHERE id='inbound'").run()
+  s.db.prepare('INSERT INTO user_settings(user_id,coordinator_convo_id,updated_at) VALUES(?,?,?)').run(owner.id, 'control', 0)
+  s.db.prepare("INSERT INTO convo_agents(convo_id,agent_device_id,initiator_device_id,state,created_at) VALUES(?,?,?,'joined',0)")
+    .run('agent-room', peer.deviceId, agent.deviceId)
+  for (const id of ['child', 'chat-a:sub:sample', 'control', 'channel', 'inbound', 'agent-room', 'person-room', 'federated-room', freshRoom, 'missing']) {
+    assert.deepEqual(await http(agentDocs(id), 'POST', draft, agent), notFound, id)
+    assert.deepEqual(await http(`/docs?convo=${id}`), notFound, id)
+  }
+  assert.deepEqual(await http(agentDocs('unmanaged'), 'POST', draft, agent), notFound)
+  assert.deepEqual(await http(agentDocs('agent-room'), 'POST', draft, peer), notFound)
+})
+
+test('only capable owner clients receive docs invalidations', async (t) => {
+  const { s, http, agent, client, stranger, agentDocs } = await setup(t)
+  const connect = async (device, hello) => {
+    const ws = await makeWsClient(s.base, { token: device.token, cursor: null, hello })
+    t.after(() => ws.close())
+    assert.deepEqual((await ws.waitFor((f) => f.op === 'hello_ok')).features, { docs: true })
+    return ws
+  }
+  const capable = await connect(client, { features: ['docs'], sync: 'for_you' })
+  const old = await connect(client, {})
+  const malformed = await connect(client, { features: ['docs', 1] })
+  const bridge = await connect(agent, { features: ['docs'] })
+  const foreign = await connect(stranger, { features: ['docs'] })
+  const { doc } = (await http(agentDocs(), 'POST', draft, agent)).json
+  const changed = { kind: 'docs', op: 'changed', doc_id: doc.id, version: 1, home: doc.home }
+  assert.deepEqual(await capable.waitFor((f) => f.kind === 'docs'), changed)
+  assert.equal((await http(agentDocs(), 'POST', draft, agent)).status, 201)
+  assert.equal((await http(`${agentDocs()}/${doc.id}`, 'PUT', {
+    base_version: 1, markdown: draft.markdown, mutation_key: 'noop',
+  }, agent)).status, 200)
+  assert.equal((await http(`/docs/${doc.id}`, 'DELETE', { base_version: 1, mutation_key: 'delete' })).status, 204)
+  assert.deepEqual(await capable.waitFor((f) => f.kind === 'docs' && f.deleted), { ...changed, deleted: true })
+  assert.equal(capable.frames.filter((f) => f.kind === 'docs').length, 2)
+  for (const ws of [old, malformed, bridge, foreign]) assert.ok(ws.frames.every((f) => f.kind !== 'docs'))
+  assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM events').get().n, 0)
+})
+
+test('docs validation and caps refuse without consuming a mutation key', async (t) => {
+  const { http, agent, agentDocs } = await setup(t)
+  for (const body of [
+    { ...draft, title: ' ' }, { ...draft, markdown: 4 }, { ...draft, markdown: '\0' },
+    { ...draft, mutation_key: '' }, { ...draft, scope: 'project' }, { ...draft, home: 'chat-b' },
+  ]) {
+    const r = await http(agentDocs(), 'POST', body, agent)
+    assert.equal(r.status, 400)
+    assert.equal(typeof r.json.reason, 'string')
+  }
+  for (const [body, limit] of [
+    [{ ...draft, title: '😀'.repeat(121) }, 120],
+    [{ ...draft, markdown: '€'.repeat(16385) }, 48 * 1024],
+  ]) {
+    const r = await http(agentDocs(), 'POST', body, agent)
+    assert.equal(r.status, 413)
+    assert.equal(r.json.limit, limit)
+  }
+  assert.deepEqual((await http(agentDocs(), 'GET', null, agent)).json, { docs: [] })
+  const body = { ...draft, title: '😀'.repeat(120), markdown: '# Notes\n\n<script>sample</script>\n\n![Sample](https://example.com/image.png)' }
+  const first = await http(agentDocs(), 'POST', body, agent)
+  assert.equal(first.status, 201)
+  assert.equal((await http(`/docs/${first.json.doc.id}`)).json.markdown, body.markdown)
+  for (let i = 1; i < 20; i++) {
+    assert.equal((await http(agentDocs(), 'POST', { ...draft, mutation_key: `create-${i}` }, agent)).status, 201)
+  }
+  assert.deepEqual(await http(agentDocs(), 'POST', body, agent), first)
+  const capped = await http(agentDocs(), 'POST', { ...draft, mutation_key: 'next' }, agent)
+  assert.equal(capped.status, 413)
+  assert.equal(capped.json.limit, 20)
+  await http(`/docs/${first.json.doc.id}`, 'DELETE', { base_version: 1, mutation_key: 'delete' })
+  assert.equal((await http(agentDocs(), 'POST', { ...draft, mutation_key: 'next' }, agent)).status, 201)
+})
+
+test('edit and delete serialize at the same base version', async (t) => {
+  const { http, agent, agentDocs } = await setup(t)
+  for (const deleteFirst of [true, false]) {
+    const { doc } = (await http(agentDocs(), 'POST', { ...draft, mutation_key: `create-${deleteFirst}` }, agent)).json
+    const edit = () => http(`${agentDocs()}/${doc.id}`, 'PUT', {
+      base_version: 1, markdown: 'Edited draft', mutation_key: `edit-${deleteFirst}`,
+    }, agent)
+    const remove = () => http(`/docs/${doc.id}`, 'DELETE', { base_version: 1, mutation_key: `delete-${deleteFirst}` })
+    const requests = deleteFirst ? [remove, edit] : [edit, remove]
+    const results = await Promise.all(requests.map((send) => send()))
+    const [edited, deleted] = deleteFirst ? results.reverse() : results
+    assert.ok(
+      (edited.status === 404 && deleted.status === 204) ||
+      (edited.status === 200 && deleted.status === 409),
+      JSON.stringify(results),
+    )
+  }
+})
+
+test('docs stay out of shared mission views, feeds, exports and search', async (t) => {
+  const { s, owner, other, stranger, http, agentDocs, mission, agent } = await setup(t)
+  const m = mission()
+  requestContact(s.db, { userId: owner.id, peerName: other.name, by: 'user' })
+  answerContact(s.db, { userId: other.id, contactId: getContactRaw(s.db, other.id, owner.name).id, decision: 'approve' })
+  const { grant } = shareMission(s.db, {
+    ownerUserId: owner.id, missionId: m.id, contact: other.name, level: 'read', by: 'user',
+  })
+  answerGrant(s.db, { userId: other.id, grantId: grant.id, decision: 'approve' })
+  const views = () => Promise.all([
+    http(`/missions/${m.id}`),
+    http(`/missions/${m.id}`, 'GET', null, stranger),
+    http(`/projects/${m.project_id}/feed?kind=milestones`),
+    http('/snapshot'),
+    snapshotPages(s.db, grant, 'sample-snapshot'),
+  ])
+  const before = await views()
+  for (const view of before.slice(0, 4)) assert.equal(view.status, 200)
+  assert.ok(before[4]?.length)
+  const words = 'velvet turnip'
+  const created = await http(agentDocs(), 'POST', { ...draft, scope: 'mission', title: words, markdown: words }, agent)
+  assert.equal(created.status, 201)
+  assert.deepEqual(await views(), before)
+  assert.deepEqual(await http(`/docs?mission=${m.id}`, 'GET', null, stranger), notFound)
+  assert.deepEqual(await http(`/docs/${created.json.doc.id}`, 'GET', null, stranger), notFound)
+  const query = encodeURIComponent(words)
+  const search = await http(`/search?q=${query}`)
+  assert.equal(search.status, 200)
+  assert.deepEqual(search.json.hits, [])
+  const unified = await http(`/search/all?q=${query}`)
+  assert.equal(unified.status, 200)
+  assert.deepEqual(unified.json.results, [])
+})
+
+test('successful writes trim history by age, count and bytes, and delete clears it', async (t) => {
+  const { s, http, agent, agentDocs } = await setup(t)
+  const { doc } = (await http(agentDocs(), 'POST', draft, agent)).json
+  const path = `${agentDocs()}/${doc.id}`
+  const edit = (n, markdown) => http(path, 'PUT', { base_version: n, markdown, mutation_key: `edit-${n}` }, agent)
+  const versions = () => s.db.prepare('SELECT version FROM doc_versions WHERE doc_id=? ORDER BY version').pluck().all(doc.id)
+  s.db.prepare('UPDATE docs SET updated_at=0 WHERE id=?').run(doc.id)
+  assert.equal((await edit(1, 'Revision 2')).status, 200)
+  assert.deepEqual(versions(), [])
+  for (let n = 2; n <= 52; n++) assert.equal((await edit(n, `Revision ${n + 1}`)).status, 200)
+  assert.equal(versions().length, 50)
+  assert.equal(versions()[0], 3)
+  for (let n = 53; n <= 76; n++) assert.equal((await edit(n, 'x'.repeat(48 * 1024 - 2) + n)).status, 200)
+  assert.deepEqual(versions(), Array.from({ length: 21 }, (_, i) => 56 + i))
+  assert.equal((await http(`/docs/${doc.id}`, 'DELETE', { base_version: 77, mutation_key: 'delete' })).status, 204)
+  assert.deepEqual(versions(), [])
+  assert.equal(s.db.prepare('SELECT count(summary) FROM doc_mutations WHERE doc_id=?').pluck().get(doc.id), 0)
+})
+
+test('owner-wide caps and the bounded retry window apply across homes and devices', async (t) => {
+  const { s, owner, http, agent, peer, agentDocs } = await setup(t)
+  const first = await http(agentDocs(), 'POST', draft, agent)
+  assert.equal(first.status, 201)
+  const another = await http(agentDocs('chat-b'), 'POST', draft, peer)
+  assert.equal(another.status, 201, 'keys are scoped to a device')
+  const seedDocs = s.db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<997)
+    INSERT INTO docs(id, user_id, home_kind, home_id, origin_convo_id, title, markdown, bytes, version, updated_at, updated_convo_id, updated_device_id)
+    SELECT 'sample-'||n, ?, 'chat', 'sample-chat-'||(n / 20), 'sample-chat-'||(n / 20), 'Sample', '', 0, 1, 0, 'sample-chat-'||(n / 20), ? FROM seq`)
+  seedDocs.run(owner.id, agent.deviceId)
+  assert.deepEqual(await http(agentDocs(), 'POST', draft, agent), first)
+  assert.deepEqual(await http(agentDocs(), 'POST', { ...draft, mutation_key: 'new' }, agent), {
+    status: 413, json: { error: 'owner_doc_limit', limit: 1000 },
+  })
+  s.db.prepare('DELETE FROM docs WHERE id=?').run('sample-0')
+  const seedKeys = s.db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<5000)
+    INSERT INTO doc_mutations(user_id, device_id, mutation_key, request_hash, doc_id, home_kind, home_id, status, created_at)
+    SELECT ?, ?, 'sample-'||n, '', ?, 'chat', 'chat-a', 201, ? FROM seq`)
+  seedKeys.run(owner.id, agent.deviceId, first.json.doc.id, Date.now() - 1000)
+  s.db.prepare('UPDATE doc_mutations SET created_at=0 WHERE mutation_key=?').run(draft.mutation_key)
+  assert.equal((await http(agentDocs(), 'POST', draft, agent)).status, 201, 'expired keys no longer match')
+  assert.equal(s.db.prepare('SELECT count(*) FROM doc_mutations WHERE user_id=?').pluck().get(owner.id), 5000)
+  assert.equal(s.db.prepare('SELECT count(*) FROM doc_mutations WHERE user_id=? AND created_at=0').pluck().get(owner.id), 0)
+})
+
+test('mission doc privacy follows the chat that authored the current revision', async (t) => {
+  const { s, owner, agent, peer, chat, mission, http, agentDocs } = await setup(t)
+  const m = mission()
+  s.db.prepare('UPDATE conversations SET mission_id=? WHERE id=?').run(m.id, 'chat-b')
+  const { doc } = (await http(agentDocs(), 'POST', { ...draft, scope: 'mission' }, agent)).json
+  const edit = { base_version: 1, markdown: 'Reviewed release notes.', mutation_key: 'edit' }
+  const peerPath = `${agentDocs('chat-b')}/${doc.id}`
+  assert.equal((await http(peerPath, 'PUT', edit, peer)).status, 200)
+  const privateAgent = createAgent(s.db, owner.id, 'box-c')
+  pinDevicePrivate(s.db, privateAgent.deviceId, true)
+  chat('chat-b', { agentDeviceId: privateAgent.deviceId })
+  assert.deepEqual(await http(peerPath, 'PUT', edit, peer), notFound)
+  assert.deepEqual(await http(`${agentDocs()}/${doc.id}`, 'GET', null, agent), notFound)
+  assert.deepEqual((await http(agentDocs(), 'GET', null, agent)).json, { docs: [] })
+  assert.deepEqual(await http(agentDocs(), 'POST', { ...draft, scope: 'mission' }, agent), notFound)
+  assert.equal((await http(`/docs/${doc.id}`)).json.markdown, edit.markdown)
+})
