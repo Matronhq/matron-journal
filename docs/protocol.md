@@ -841,6 +841,10 @@ logs each line's length and how long Azure took, never the words.
 An agent can write a Markdown document in its managed chat or in the chat's
 current open mission. Its home is fixed at creation. The owner's clients can
 list, read and delete documents, including documents in closed missions.
+Chat eligibility changes do not affect the owner's access to existing
+documents. Chat lists still include the chat's own documents and those of
+its current mission, if any. If a home record is removed, its documents
+remain accessible to the owner by the same home ID or document ID.
 Mission shares, exports, feeds, search and notifications carry no document
 content or counts.
 
@@ -863,8 +867,9 @@ of the stored Markdown. Lists are newest edit first. A document read's
 `ETag` is private and must be revalidated. An authorized request with a
 matching `If-None-Match` returns `304`.
 
-An agent must name a top-level session with a recorded `agent_kind` and
-must be the session's recorded managing device. The Coordinator, child and
+To list, read, create or edit documents, an agent must name a top-level
+session with a recorded `agent_kind` and must be the session's recorded
+managing device. The Coordinator, child and
 subagent sessions, system conversations, inbound and integration feeds,
 channels, bridge control conversations and agent, person and federated
 rooms are ineligible. A mission must belong to the same owner. For an

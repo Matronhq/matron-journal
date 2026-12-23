@@ -19,9 +19,13 @@ const missing = { status: 404, body: { error: 'not_found' } }
 export const invalidDoc = (reason) => ({ status: 400, body: { error: 'invalid_document', reason } })
 export const docLimit = (error, limit) => ({ status: 413, body: { error, limit } })
 
-function eligibleChat(db, who, id) {
-  const c = db.prepare(`SELECT agent_device_id, agent_kind, parent_convo_id, system, kind, mission_id
+function ownedChat(db, who, id) {
+  return db.prepare(`SELECT agent_device_id, agent_kind, parent_convo_id, system, kind, mission_id
     FROM conversations WHERE id=? AND owner_user_id=?`).get(id, who.userId)
+}
+
+function eligibleChat(db, who, id) {
+  const c = ownedChat(db, who, id)
   // Bridges mark session upserts with agent_kind. A fresh room can have a
   // UUID and a managing device before the first membership row exists.
   if (!c || c.agent_kind == null || c.system != null || c.kind === 'channel' || c.parent_convo_id != null ||
@@ -42,7 +46,7 @@ function eligibleMission(db, who, id, excludePrivate) {
 }
 
 function chatHomes(db, who, convoId, excludePrivate) {
-  const chat = eligibleChat(db, who, convoId)
+  const chat = who.kind === 'agent' ? eligibleChat(db, who, convoId) : ownedChat(db, who, convoId)
   if (!chat) return null
   const homes = [{ kind: 'chat', id: convoId }]
   if (chat.mission_id && eligibleMission(db, who, chat.mission_id, excludePrivate)) {
@@ -53,9 +57,6 @@ function chatHomes(db, who, convoId, excludePrivate) {
 
 const homeOf = (row) => ({ kind: row.home_kind, id: row.home_id })
 const inHomes = (row, homes) => homes.some(({ kind, id }) => row.home_kind === kind && row.home_id === id)
-const ownerHome = (db, who, row) => row.home_kind === 'chat'
-  ? !!eligibleChat(db, who, row.home_id)
-  : eligibleMission(db, who, row.home_id, false)
 
 const DOC_PRIVACY_SIEVE = `AND NOT EXISTS (
   SELECT 1 FROM private_devices p WHERE p.id IN (
@@ -86,16 +87,19 @@ export function readDocs(db, who, { convoId, missionId, docId }) {
       missionId != null && eligibleMission(db, who, missionId, false) ? [{ kind: 'mission', id: missionId }] : null
     if (docId != null) {
       const row = docRow(db, who, docId, excludePrivate)
-      if (!row || (convoId != null ? !homes || !inHomes(row, homes) : !ownerHome(db, who, row))) return missing
+      if (!row || (who.kind === 'agent' && (!homes || !inHomes(row, homes)))) return missing
       return { status: 200, body: { ...summary(row), markdown: row.markdown } }
     }
-    if (!homes) return missing
+    // An owner's documents keep their home ID even if the home row is gone.
+    const requestedHome = convoId != null ? { kind: 'chat', id: convoId } :
+      missionId != null ? { kind: 'mission', id: missionId } : null
+    if (!homes && (who.kind !== 'client' || !requestedHome)) return missing
     const list = db.prepare(`SELECT ${DOC_FIELDS} FROM docs WHERE user_id=? AND home_kind=? AND home_id=?
       ${excludePrivate ? DOC_PRIVACY_SIEVE : ''}`)
-    const docs = homes.flatMap(({ kind, id }) => list.all(who.userId, kind, id))
+    const docs = (homes ?? [requestedHome]).flatMap(({ kind, id }) => list.all(who.userId, kind, id))
       .sort((a, b) => b.updated_at - a.updated_at || a.id.localeCompare(b.id))
       .map(summary)
-    return { status: 200, body: { docs } }
+    return homes || docs.length ? { status: 200, body: { docs } } : missing
   })()
 }
 
@@ -169,14 +173,14 @@ export function mutateDoc(db, who, { method, convoId, docId, body }) {
     if (method === 'POST' && body.scope === 'mission' && !home) return missing
 
     let row = docId == null ? null : docRow(db, who, docId, excludePrivate)
-    if (row && (homes ? !inHomes(row, homes) : !ownerHome(db, who, row))) return missing
+    if (row && who.kind === 'agent' && (!homes || !inHomes(row, homes))) return missing
 
     const key = body.mutation_key
     const prior = typeof key === 'string' && key.length <= IDEM_KEY_MAX && db.prepare(`SELECT * FROM doc_mutations
       WHERE user_id=? AND device_id=? AND mutation_key=? AND created_at>?`)
       .get(who.userId, who.deviceId, key, now - 7 * DAY_MS)
-    const deletedRetry = !row && method === 'DELETE' && prior?.status === 204 &&
-      prior.doc_id === docId && ownerHome(db, who, prior)
+    const deletedRetry = !row && who.kind === 'client' && method === 'DELETE' &&
+      prior?.status === 204 && prior.doc_id === docId
     if (docId != null && !row && !deletedRetry) return missing
 
     const fields = validate(method, body)
