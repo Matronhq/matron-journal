@@ -1316,8 +1316,27 @@ export function defaultCacheMb(totalMem = os.totalmem()) {
 // triggers live in the database, so they keep it right under that build
 // too.
 const PRIVATE_DEVICES_UNION = 'SELECT id FROM devices WHERE private = 1 UNION SELECT id FROM revoked_private_devices'
+const PRIVATE_DEVICES_TRIGGERS = ['private_devices_device_ai', 'private_devices_device_au', 'private_devices_device_ad',
+  'private_devices_revoked_ai', 'private_devices_revoked_au', 'private_devices_revoked_ad']
+// Reads only: true when private_devices is the table, every trigger is in
+// place and the table equals the union, so an ordinary open takes no lock.
+function privateDevicesInPlace(db) {
+  const kind = db.prepare("SELECT type FROM sqlite_master WHERE name='private_devices'").get()?.type
+  if (kind !== 'table') return false
+  const triggers = db.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name IN (SELECT value FROM json_each(?))`)
+    .get(JSON.stringify(PRIVATE_DEVICES_TRIGGERS)).n
+  if (triggers !== PRIVATE_DEVICES_TRIGGERS.length) return false
+  return !db.prepare(`SELECT 1 FROM (${PRIVATE_DEVICES_UNION}) u WHERE u.id NOT IN (SELECT id FROM private_devices)
+    UNION ALL SELECT 1 FROM private_devices p WHERE p.id NOT IN (${PRIVATE_DEVICES_UNION}) LIMIT 1`).get()
+}
+// The change itself runs under the write lock (an IMMEDIATE transaction),
+// re-checked there: another opener may have done it while this one waited,
+// and a deferred transaction that read first could fail with a busy
+// snapshot when it came to write instead of waiting.
 function ensurePrivateDevices(db) {
+  if (privateDevicesInPlace(db)) return
   db.transaction(() => {
+    if (privateDevicesInPlace(db)) return
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='private_devices'").get()) db.exec('DROP VIEW private_devices')
     db.exec(`CREATE TABLE IF NOT EXISTS private_devices(id INTEGER PRIMARY KEY);
       CREATE TRIGGER IF NOT EXISTS private_devices_device_ai AFTER INSERT ON devices WHEN NEW.private = 1 BEGIN
@@ -1351,7 +1370,7 @@ function ensurePrivateDevices(db) {
       db.exec('DELETE FROM private_devices')
       db.exec(`INSERT INTO private_devices(id) ${PRIVATE_DEVICES_UNION}`)
     }
-  })()
+  }).immediate()
 }
 
 export function openDb(path) {

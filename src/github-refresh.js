@@ -45,7 +45,7 @@ export function scheduleGithubRefresh(db, github, { intervalMs = GITHUB_REFRESH_
     running = true
     try { await runGithubRefresh(db, github, { log, box }) } catch (err) { console.error('github-refresh: run failed', err) } finally { running = false }
   }
-  run()
+  timed('github refresh', run)
   const interval = setInterval(() => timed('github refresh', run), intervalMs)
   interval.unref()
   return interval
