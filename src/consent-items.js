@@ -40,8 +40,11 @@ const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 // renderer. Three defences, by position: a backtick in a code span would
 // close it; markup characters in a name would bold, link or image-load
 // from inside the sentence around it; and the task goes in a fence, whose
-// closing marker uses a longer run of backticks than any run in the task.
-// The task can then be shown as the worker receives it.
+// closing marker must start a line of its own — the task is single-line
+// (sanitizePeerText), so nothing in it can end the fence early. The task
+// itself is never altered (it is what the user approves and the child
+// runs): a task carrying backtick runs simply gets a longer fence than
+// its longest run, which is the CommonMark rule for keeping it inside.
 export const codeSpan = (s) => `\`${String(s).replace(/`/g, '')}\``
 export const fenced = (s) => {
   const text = String(s)
@@ -54,11 +57,11 @@ const AGENT_NAMES = { claude: 'Claude', codex: 'Codex' }
 const fromBox = (source) => (source === 'box_default' ? ' (box default)' : '')
 
 // The item's writable fields, from the consent card's payload (already
-// bounded at the ws boundary).
+// sanitised at the ws boundary: single-line, capped peer text).
 export function spawnConsentItemFields(card) {
   const from = plain(card.from_name)
   const target = plain(card.target_name)
-  const tail = card.topic || cut(sanitizePeerText(card.task, Infinity), TITLE_TAIL_MAX)
+  const tail = card.topic || cut(card.task, TITLE_TAIL_MAX)
   const title = cut(`Approve spawn on ${target} — ${tail}`, TITLE_MAX)
   // A model the ask named wins over the fallback; a box-default one (Fable)
   // does not. A card from before model_source carried only named models.

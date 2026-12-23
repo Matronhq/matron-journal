@@ -326,14 +326,13 @@ function startsSent(db) {
 }
 // Marked from the moment `issue` hands the start over (synchronously, in
 // the same step as the state check before it) until its reply settles.
-async function withStartSent(db, row, issue) {
+async function withStartSent(db, id, issue) {
   const sent = startsSent(db)
-  const key = row.id
-  sent.add(key)
+  sent.add(id)
   try {
     return await issue()
   } finally {
-    sent.delete(key)
+    sent.delete(id)
   }
 }
 
@@ -685,13 +684,12 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     // went meanwhile failed the row (failApprovedSpawns), so a row no
     // longer approved is never started either.
     if (isPanicLocked(db, row.user_id)) return fail('account_locked')
-    const current = getSpawn(db, row.id)
-    if (current?.state !== 'approved') return 'failed'
+    if (getSpawn(db, row.id)?.state !== 'approved') return 'failed'
     if (!managedAutoStillAllowed(db, row)) return fail('continuation_blocked')
     if (!managedSpawnCanStart(db, row)) return fail('continuation_blocked')
     const requiredFeature = row.managed_mission_id ? managedStartFeature(hub.rpcTarget(row.user_id, row.target_device_id)?.features) : null
     if (row.managed_mission_id && !requiredFeature) return fail('agent_unreachable')
-    const r = await withStartSent(db, row, () => broker.issue(hub, row.user_id, row.target_device_id, row.managed_mission_id ? 'start_managed' : 'start',
+    const r = await withStartSent(db, row.id, () => broker.issue(hub, row.user_id, row.target_device_id, row.managed_mission_id ? 'start_managed' : 'start',
       {
         // spawn_id: the child's bridge names it on the opening turn's cause,
         // so the journal can follow the child's asks back to this spawn
