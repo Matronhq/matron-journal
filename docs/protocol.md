@@ -5945,6 +5945,12 @@ boxes, their names joined with `", "` in device id order).
 | chat invite or join request | `{op:'chat', ask:'<room_id>/<target_device_id>', box:<the box the invite goes to>, message_sha256:<sha256 of the justification>, decision:'approve'}` |
 | file transfer | `{op:'transfer', ask:<transfer_id>, box:<recipient box>, file_sha256:<the transfer's sha256>, size:<bytes>, decision:'approve'}` |
 
+For a managed spawn the signed subject also includes `params_sha256`.
+This is the SHA-256 of the UTF-8 bytes of compact JSON with the supplied
+nonempty fields in this order — `agent`, `effort`, `mission_num`, `model`,
+`room_id`. The mission number is a JSON number. The Bridge reconstructs
+this digest from the `start_managed` parameters.
+
 `ask` for a chat is the pending row's `id`, the pair the consent link
 `matron://consent/chat/<room>/<device>` and `POST /agent-chat/answer`
 carry: the room and the row's device (the invitee, or for a join the
@@ -5981,7 +5987,7 @@ checked one; every other request is byte for byte what it was before.
 
 | Ask | Where the box finds it |
 |---|---|
-| spawn | the journal's `start` RPC (`from_device_id: 0`): `params.approval`, beside `workdir, prompt, spawn_id, room_id?, from_name?, model?, mission_num?, effort?, agent?` |
+| spawn | the journal's `start` or `start_managed` RPC (`from_device_id: 0`): `params.approval`, beside `workdir, prompt, spawn_id, room_id?, from_name?, model?, mission_num?, effort?, agent?` |
 | chat | the delivered invite frame, top level: `{kind:'invite', event:'request', room_id, …, approval}` or `{kind:'invite', event:'join_request', room_id, from_device_id, from_name, justification, approved_by?, approval}`, delivered at once or on the box's next `hello` |
 | transfer | the `ready` frame's `transfer.approval`, and `approval` on the row in `GET /transfers?for=me` |
 
@@ -5994,8 +6000,8 @@ SHA-256 of `justification`; for a
 transfer `ask` = `transfer.id`, `file_sha256` = `transfer.sha256` (which the
 bytes it downloads must match), `size` = `transfer.size`; and in every case
 `box` is its own name. **Not covered** by the signature, so a box must not
-treat them as approved by the user: for a spawn `room_id`, `from_name`,
-`model`, `mission_num`, `effort` and `agent`; for a chat `topic`,
+treat them as approved by the user: for every spawn `from_name`, and for ordinary
+`start` only, `room_id`, `model`, `mission_num`, `effort` and `agent`; for a chat `topic`,
 `from_name`, `from_device_id` (but for its part in a join request's
 `ask`), `from_convo_id`, `target_convo_id`, `person` and `approved_by`;
 for a transfer `name`, `content_type`, `room_id`, `from_name`,
@@ -7694,13 +7700,18 @@ the user's own online box, neither device protected or user-only, and
 room in the shared hourly limit. Other requests, including unknown,
 expired, mixed, integration or peer origins, use the normal user card.
 Replay returns the same request and cannot promote a waiting card.
-The merge decision stays separate.
+A temporarily blocked manual approval returns HTTP 409 with
+`detail: "continuation_blocked"`. Keep the request answerable. The user
+may deny it or retry approval after the blocker clears. The merge
+decision stays separate. Withdrawing the tap or cancelling a merge question
+requires a fresh approval even if the question is reopened.
 
 The target must advertise `managed_start`. On `start_managed` it reserves
 the worker with `POST /missions/:id/join-spawn` and `{convo_id, spawn_id}`
 before opening the task turn. The Journal rechecks current assignment,
 Coordinator, ownership, privacy, readiness and automatic eligibility.
-A retry can confirm only the same child. A refused reservation stops the
+A retry rechecks those gates and can confirm only the same child.
+If protection now requires a signature, an unsigned answer cannot start work. A refused reservation stops the
 provisional worker. Only a matching start receipt confirms launch.
 If the receipt is lost the attempt remains recorded, preventing a second
 worker from opening. Reconcile from project detail before acting again.

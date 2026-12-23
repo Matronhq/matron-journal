@@ -281,8 +281,8 @@ function gateRow(db, userId, missionId) {
     WHERE mc.user_id=? AND m.user_id=mc.user_id AND p.user_id=mc.user_id AND m.id=?`).get(userId, missionId)
 }
 
-function blockersFor(db, userId, mission, visibleMissionIds) {
-  const edges = db.prepare(`SELECT edge.gate, m.id, m.num, m.project_id, i.num AS check_num,
+function blockersFor(db, userId, mission, visibleMissionIds, excludePrivateOwned = false) {
+  const edges = db.prepare(`SELECT edge.gate, m.id, m.num, m.project_id, i.num AS check_num, i.origin_convo_id AS check_owner,
       i.kind, i.state, i.resolution, i.mission_id AS check_mission_id,
       g.merged_at, g.merge_commit
     FROM mission_prerequisites edge
@@ -296,7 +296,8 @@ function blockersFor(db, userId, mission, visibleMissionIds) {
       blocked.push({ gate: edge.gate, reason: 'unavailable' })
     } else if (edge.gate === 'task_done') {
       if (edge.check_mission_id === edge.id && edge.kind === 'task' && edge.state === 'closed' && edge.resolution === 'done') continue
-      blocked.push({ gate: edge.gate, mission_num: edge.num, ...(edge.check_mission_id === edge.id ? { check_num: edge.check_num } : {}) })
+      const showCheck = edge.check_mission_id === edge.id && !(excludePrivateOwned && privateOwnedConvo(db, edge.check_owner))
+      blocked.push({ gate: edge.gate, mission_num: edge.num, ...(showCheck ? { check_num: edge.check_num } : {}) })
     } else if (!edge.merged_at || !edge.merge_commit) {
       blocked.push({ gate: edge.gate, mission_num: edge.num })
     }
@@ -310,7 +311,7 @@ export function managedPrerequisitesMet(db, userId, missionId) {
 }
 
 function stateFor(db, userId, mission, { ignoreSpawnId = null, ignoreWorkerConvoId = null, visibleMissionIds, excludePrivateOwned = false } = {}) {
-  const blockers = blockersFor(db, userId, mission, visibleMissionIds)
+  const blockers = blockersFor(db, userId, mission, visibleMissionIds, excludePrivateOwned)
   const state = (name, reason, extra) => ({ state: name, blockers, ...(reason ? { reason } : {}), ...extra })
   if (mission.state !== 'open' || mission.project_state !== 'open') return state('closed', 'closed')
   const worker = db.prepare(`SELECT c.id,c.session_state FROM mission_conversations mc JOIN conversations c ON c.id=mc.convo_id
@@ -351,17 +352,22 @@ export function managedDispatchGate(db, userId, missionId, opts) {
 }
 
 function activeMergeGate(db, missionId) {
-  return db.prepare(`SELECT g.*,i.num,i.state AS item_state,i.resolution,i.step_up FROM mission_merge_gates g JOIN items i ON i.id=g.item_id
+  return db.prepare(`SELECT g.*,i.num,i.origin_convo_id AS item_owner,i.state AS item_state,i.resolution,i.step_up FROM mission_merge_gates g JOIN items i ON i.id=g.item_id
     WHERE g.mission_id=? AND g.active=1`).get(missionId)
 }
 
 function approvalFor(db, userId, gate) {
   if (gate.item_state === 'closed' && gate.resolution !== 'answered') return { state: 'unavailable' }
-  const tap = db.prepare(`SELECT meta,approval,created_at,withdrawn_at FROM item_comments
-    WHERE user_id=? AND item_id=? AND author='user' AND kind='comment'
-      AND json_extract(meta,'$.reply_to') IS NULL AND json_extract(meta,'$.action') IN (?,?)
+  // Reopening, including by plain comment, clears the item's resolution.
+  // A cancellation remains a barrier until a new explicit decision.
+  const tap = db.prepare(`SELECT kind,meta,approval,created_at,withdrawn_at FROM item_comments
+    WHERE user_id=? AND item_id=? AND (
+      (author='user' AND kind='comment' AND json_extract(meta,'$.reply_to') IS NULL
+        AND json_extract(meta,'$.action') IN (?,?))
+      OR (kind='status' AND json_extract(meta,'$.to.state')='closed'
+        AND json_extract(meta,'$.to.resolution') IS NOT 'answered'))
     ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(userId, gate.item_id, APPROVE, DECLINE)
-  if (tap && tap.withdrawn_at == null) {
+  if (tap?.kind === 'comment' && tap.withdrawn_at == null) {
     if (JSON.parse(tap.meta).action === DECLINE) return { state: 'declined' }
     if (!hasActiveKey(db, userId) || tap.approval != null) return { state: 'approved', at: tap.created_at }
   }
@@ -385,7 +391,7 @@ export function projectContinuationDetail(db, userId, projectId, missions, { exc
     const mission = gateRow(db, userId, id)
     if (!mission) continue
     const gate = activeMergeGate(db, id)
-    const maySeeGate = gate && !(excludePrivateOwned && privateOwnedConvo(db, gate.owner_convo_id))
+    const maySeeGate = gate && !(excludePrivateOwned && (privateOwnedConvo(db, gate.owner_convo_id) || privateOwnedConvo(db, gate.item_owner)))
     const mergeRequired = !!db.prepare("SELECT 1 FROM mission_prerequisites WHERE prerequisite_mission_id=? AND gate='pr_merged'").get(id)
     managed.push({
       id, num, ...stateFor(db, userId, mission, { visibleMissionIds, excludePrivateOwned }),
@@ -437,6 +443,7 @@ function bindMergeGate(db, who, projectId, body) {
   if (!owned || !samePrivacy(db, mission.origin_convo_id, mergeOwner)) fail(404, 'not_found')
   if (!db.prepare("SELECT 1 FROM mission_prerequisites WHERE prerequisite_mission_id=? AND gate='pr_merged'").get(mission.id)) fail(409, 'no_merge_dependency')
   const gate = activeMergeGate(db, mission.id)
+  if (gate && !samePrivacy(db, gate.item_owner, convoId)) fail(404, 'not_found')
   const subject = boundedSubject({ op: 'merge', pr, head, base })
   if (gate && sameScope({ pr, head, base }, gate) && gate.owner_convo_id === mergeOwner && gate.owner_device_id === owned.id) {
     // An account can enroll a key while the question is open. Refresh its
@@ -474,6 +481,7 @@ function recordMerge(db, who, projectId, body) {
   requireConversation(db, who, convoId)
   const mission = ensureGateMission(db, who, projectId, body.mission, convoId)
   const gate = activeMergeGate(db, mission.id)
+  if (gate && !samePrivacy(db, gate.item_owner, convoId)) fail(404, 'not_found')
   if (!gate || gate.owner_convo_id !== convoId || gate.owner_device_id !== who.deviceId) fail(403, 'not_merge_owner')
   const scope = mergeScope(body)
   if (!sameScope(scope, gate)) fail(409, 'pr_scope_changed')

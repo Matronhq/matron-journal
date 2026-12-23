@@ -168,6 +168,14 @@ export function spawnConsentClosing({ outcome, errorCode, roomId, modelFallback 
   }
 }
 
+// A reservation can outlive a lost start receipt. Do not promise that
+// the worker never opened its task when all we know is that it joined.
+export function unconfirmedStartNote(row) {
+  return row?.managed_mission_id && row.child_convo_id
+    ? 'The worker start was not confirmed. Check the existing worker before assigning a replacement.'
+    : null
+}
+
 // What a spawn's outcome adds to an item its approval already closed: how
 // the start went. Null for an outcome that says nothing new (a decline or
 // an expiry closes the item itself, and one the user closed by hand first
@@ -251,6 +259,7 @@ export function closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCo
     const targetName = sanitizePeerText(db.prepare('SELECT name FROM devices WHERE id=?').get(row.target_device_id)?.name, PEER_NAME_CAP)
       || `box ${row.target_device_id}`
     const decidedBy = row.answered_by === 'coordinator' ? { reason: row.answer_reason } : null
+    const uncertain = outcome === 'failed' ? unconfirmedStartNote(row) : null
     const c = spawnConsentClosing({ outcome, errorCode, roomId, modelFallback }, { targetName, link: !!row.link, decidedBy })
     // The note's device: the tapping client for a user decision, the
     // Coordinator's box for its decision, the asking box otherwise.
@@ -265,11 +274,11 @@ export function closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCo
       else console.error(`consent item: asking device ${row.from_device_id} is gone; item ${row.item_id} ${action} without a live marker`)
     }
     const out = closeItem(db, {
-      userId: row.user_id, itemId: row.item_id, resolution: c.resolution, author: c.author, deviceId, comment: c.comment,
+      userId: row.user_id, itemId: row.item_id, resolution: c.resolution, author: c.author, deviceId, comment: uncertain ?? c.comment,
     })
     if (out) { mark(out.item, 'closed', out.comment, c.author); return true }
     // Already closed: the start's result is the one thing still to say.
-    const followUp = spawnConsentFollowUp({ outcome, errorCode, roomId, modelFallback }, { targetName, link: !!row.link })
+    const followUp = uncertain ?? spawnConsentFollowUp({ outcome, errorCode, roomId, modelFallback }, { targetName, link: !!row.link })
     if (!followUp) return false
     const note = addComment(db, { userId: row.user_id, itemId: row.item_id, author: 'agent', deviceId: row.from_device_id, body: followUp })
     if (!note) return false

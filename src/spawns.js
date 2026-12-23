@@ -12,14 +12,14 @@ import { recordJoined, recordOwnerConvo, participantIds, participantConvoIds } f
 import { sanitizePeerText, PEER_NAME_CAP } from './peer-text.js'
 import { isPrivateDevice } from './db.js'
 import { sessionShortFromTitle, sideTag, roomTitle } from './room-title.js'
-import { closeSpawnConsentItem } from './consent-items.js'
+import { closeSpawnConsentItem, unconfirmedStartNote } from './consent-items.js'
 import { getMission, joinMission, CONVOS_MAX } from './missions.js'
 import { topLevelActiveCount } from './mission-links.js'
 import { MISSION_EVENT_TYPE, missionMarkerPayload } from './missions-marker.js'
 import { markerTitleAllowed, privateOwnedConvo } from './privacy.js'
 import { startReplyFallback } from './spawn-model.js'
 import { recordSpawnStart } from './cause-hops.js'
-import { storedApproval, approvalColumn } from './consent-subject.js'
+import { consentStepUp, storedApproval, approvalColumn } from './consent-subject.js'
 import { isPanicLocked } from './panic.js'
 import { getCoordinatorConvoId } from './coordinator.js'
 import { managedDispatchGate, markProjectContinuation, projectAutoRoot } from './project-continuation.js'
@@ -37,8 +37,12 @@ export function managedAutoRoot(db, row, { admission = true } = {}) {
   return projectAutoRoot(db, row, { admission })
 }
 
-function managedAutoStillAllowed(db, row) {
-  return !row.managed_mission_id || row.answered_by !== 'coordinator' || row.answer_reason !== AUTO_APPROVE_REASON
+function managedApprovalStillAllowed(db, row) {
+  if (!row.managed_mission_id) return true
+  // Protection or key enrollment can change after an unsigned tap.
+  // A signed approval was already verified and its nonce spent at claim.
+  if (!storedApproval(row.approval).approval && consentStepUp(db, row.user_id, 'spawn', row)) return false
+  return row.answered_by !== 'coordinator' || row.answer_reason !== AUTO_APPROVE_REASON
     || !!managedAutoRoot(db, row, { admission: false })
 }
 
@@ -150,6 +154,9 @@ export function prepareManagedSpawn(db, { userId, deviceId, missionId, convoId, 
       .get(convoId, userId, deviceId)
     if (!child) throw new Error('no_convo')
     if (row.state !== 'approved' || isPanicLocked(db, userId)) throw new Error('continuation_blocked')
+    // A replay can be the first acknowledgement the Bridge receives.
+    // Recheck before either response permits the opening turn.
+    if (!managedSpawnCanStart(db, row, convoId) || !managedApprovalStillAllowed(db, row)) throw new Error('continuation_blocked')
     if (row.child_convo_id) {
       // The first reservation fixes the worker. A retry of that reservation
       // does not acquire a second assignment.
@@ -158,7 +165,6 @@ export function prepareManagedSpawn(db, { userId, deviceId, missionId, convoId, 
       if (!mission) throw new Error('no_mission')
       return { mission }
     }
-    if (!managedSpawnCanStart(db, row, convoId) || !managedAutoStillAllowed(db, row)) throw new Error('continuation_blocked')
     const joined = joinMission(db, { userId, missionId, convoId, how: 'spawned', excludePrivateOwned })
     // The opening turn can ask for more work before the start receipt.
     // Record its non-transferable lineage in the reservation transaction.
@@ -573,6 +579,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     // missing code.
     const safeCode = sanitizePeerText(code, 64) || 'unknown'
     if (!markFailed(db, row.id, Date.now(), childConvoId)) return 'failed'
+    const failed = row.managed_mission_id ? getSpawn(db, row.id) : null
     // Best-effort epitaph for a linked row: normally the room already
     // exists (both users can see it, so it gets the same epitaph a dead
     // chat room gets) — but a throw from THIS call's own try block can land
@@ -588,18 +595,18 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
           userId: row.user_id, convoId: roomId, sender: 'journal', type: 'text',
           payload: { body: code === 'started_unattached'
             ? 'A worker reported starting, but its mission could not be attached. Check the worker before assigning a replacement.'
-            : `❌ spawn failed — ${safeCode}. This room's child session never started.` },
+            : unconfirmedStartNote(failed) ?? `❌ spawn failed — ${safeCode}. This room's child session never started.` },
         })
       } catch (err) {
         console.error('approveSpawn: epitaph write failed (room likely never created)', err)
       }
     }
-    const knownChild = row.managed_mission_id ? getSpawn(db, row.id)?.child_convo_id : childConvoId
+    const knownChild = row.managed_mission_id ? failed?.child_convo_id : childConvoId
     emitSpawnOutcome(db, hub, { userId: row.user_id, fromDeviceId: row.from_device_id, fromConvoId: row.from_convo_id, requestId: row.id, outcome: 'failed', errorCode: safeCode, childConvoId: knownChild, answeredByDeviceId })
     return 'failed'
   }
   try {
-    if (!managedAutoStillAllowed(db, row)) return fail('continuation_blocked')
+    if (!managedApprovalStillAllowed(db, row)) return fail('continuation_blocked')
     if (!managedSpawnCanStart(db, row)) return fail('continuation_blocked')
     // The mission was open when the ask was parked; the tap can come hours
     // later. Re-checked through the ASKER's sieve (as at request time)
@@ -685,7 +692,7 @@ export async function approveSpawn({ db, hub, broker, startTimeoutMs, roomId: ro
     // longer approved is never started either.
     if (isPanicLocked(db, row.user_id)) return fail('account_locked')
     if (getSpawn(db, row.id)?.state !== 'approved') return 'failed'
-    if (!managedAutoStillAllowed(db, row)) return fail('continuation_blocked')
+    if (!managedApprovalStillAllowed(db, row)) return fail('continuation_blocked')
     if (!managedSpawnCanStart(db, row)) return fail('continuation_blocked')
     const requiredFeature = row.managed_mission_id ? managedStartFeature(hub.rpcTarget(row.user_id, row.target_device_id)?.features) : null
     if (row.managed_mission_id && !requiredFeature) return fail('agent_unreachable')

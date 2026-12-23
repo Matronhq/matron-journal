@@ -13,7 +13,7 @@ import { participantIds, participantConvoIds, joinedAgentIds, answerInvite, leav
 import { sanitizePeerText, sanitizeConsentText, PEER_NAME_CAP } from './peer-text.js'
 import { deliverPendingInvites } from './invite-delivery.js'
 import { countPendingAsks, createSpawnRequest, inheritedSpawnMission, getManagedSpawn, expireSpawns, expireApproved, sanitizeSpawnActivity, sanitizeSpawnLimits, sanitizeSpawnDisk, sanitizeBoxVitals, sanitizeBoxStatus, sanitizeBoxDefaults, emitSpawnOutcome, refreshSpawnRoomTitle, getSpawn, managedStartFeature, managedAutoRoot } from './spawns.js'
-import { fileSpawnConsentItem, persistSpawnConsentItem, publishSpawnConsentItem, fileChatConsentItem, closeChatConsentItem, reconcileConsentItems } from './consent-items.js'
+import { unconfirmedStartNote, fileSpawnConsentItem, persistSpawnConsentItem, publishSpawnConsentItem, fileChatConsentItem, closeChatConsentItem, reconcileConsentItems } from './consent-items.js'
 import { standingChatApproval, STANDING_CHAT_REASON, STANDING_CHAT_REF } from './standing-chat-targets.js'
 import { holdConsentCard, releaseConsentHolds } from './consent-hold.js'
 import { nudgeCoordinator, chatAskId, isUserOnlySpawn, isUserOnlyChat, coordinatorAutoAllowed, AUTO_APPROVE_REASON } from './consent.js'
@@ -558,7 +558,7 @@ export function attachWs({
           try {
             appendAndBroadcast(db, hub, {
               userId: row.user_id, convoId: row.room_id, sender: 'journal', type: 'text',
-              payload: { body: '❌ spawn failed — orphaned. This room\'s child session never started.' },
+              payload: { body: unconfirmedStartNote(getSpawn(db, row.id)) ?? '❌ spawn failed — orphaned. This room\'s child session never started.' },
             })
           } catch (err) {
             console.error('orphan sweep: epitaph write failed', err)

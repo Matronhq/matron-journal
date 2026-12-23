@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { withdrawComment } from '../src/withdrawn-comments.js'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -209,6 +210,51 @@ test('scoped merge and exact task resolution control only dependent outcomes', a
   assert.equal((await p.detail()).missions.find(({ id }) => id === c.id).blockers[0].gate, 'task_done', 'following whole-project merge preserves the dependency')
 })
 
+for (const reopen of ['explicit reopen', 'user comment', 'withdrawal']) {
+  test(`a merge tap cannot be revived by ${reopen}`, async (t) => {
+    const f = await fleet(t)
+    const p = await setupPlan(f)
+    const item = (await p.bind()).json.approval_item
+    const approved = await tap(f, item, { action: APPROVE })
+    assert.equal(approved.status, 201)
+    if (reopen === 'withdrawal') {
+      const commentId = approved.json.comment.id
+      assert.equal(withdrawComment(f.s.db, { userId: f.alice.id, itemId: item.id, commentId }), commentId)
+    } else {
+      assert.equal((await finishItem(f, item, 'cancelled')).status, 200)
+      if (reopen === 'explicit reopen') assert.equal((await POST(f.s, `/items/${item.id}/reopen`, f.client, {})).status, 200)
+      else assert.equal((await tap(f, item, { body: 'Please wait.' })).status, 201)
+    }
+    assert.equal((await p.record(OBSERVATION(SCOPE))).json.error, 'merge_approval_required')
+    assert.equal((await tap(f, item, { action: APPROVE })).status, 201)
+    assert.equal((await finishItem(f, item, 'answered')).status, 200)
+    assert.equal((await p.record(OBSERVATION(SCOPE))).status, 200)
+  })
+}
+
+test('a private item owner hides check and merge evidence from ordinary agents', async (t) => {
+  const f = await fleet(t)
+  const p = await setupPlan(f)
+  const [a, , c] = p.outcomes
+  const approval = (await p.bind()).json.approval_item
+  const check = a.checks[0]
+  assert.equal((await tap(f, approval, { action: APPROVE })).status, 201)
+  // Simulate handover to another box, followed by that box becoming private.
+  const owner = createAgent(f.s.db, f.alice.id, 'handover')
+  upsertConversation(f.s.db, { id: 'new-owner', ownerUserId: f.alice.id, agentDeviceId: owner.deviceId })
+  f.s.db.prepare("UPDATE items SET origin_convo_id='new-owner' WHERE id IN (?,?)").run(check.id, approval.id)
+  pinDevicePrivate(f.s.db, owner.deviceId, true)
+  const detail = await p.detail()
+  assert.equal(detail.missions.find(m => m.id === a.id).merge, undefined)
+  assert.equal(detail.missions.find(m => m.id === c.id).blockers.some(b => b.check_num != null), false)
+  assert.equal((await p.bind()).status, 404)
+  assert.equal((await p.record(OBSERVATION(SCOPE))).status, 404)
+  const user = (await f.s.http(`/projects/${p.project.id}`, { token: f.client })).json.continuation
+  assert.equal(user.missions.find(m => m.id === a.id).merge.approval_item.id, approval.id)
+  assert.equal(user.missions.find(m => m.id === c.id).blockers.some(b => b.check_num === check.num), true)
+  assert.equal(ready(detail, c), 'blocked')
+})
+
 test('a signed tap is bound to the exact operation, PR, head and base', async (t) => {
   const keyed = await startWithKey(t)
   const f = await fleet(t, keyed)
@@ -287,6 +333,17 @@ test('existing workers and effective visibility changes wake an acknowledged pro
   assert.ok((await detail()).generation > current)
 })
 
+function assertUnconfirmed(db, id) {
+  const row = getSpawn(db, id)
+  assert.ok(row.child_convo_id && row.room_id)
+  const note = db.prepare("SELECT payload FROM events WHERE convo_id=? AND type='text' AND sender='journal' ORDER BY seq DESC LIMIT 1").get(row.room_id)
+  assert.match(JSON.parse(note.payload).body, /start was not confirmed/i)
+  if (row.item_id) {
+    const followUp = db.prepare("SELECT body FROM item_comments WHERE item_id=? ORDER BY rowid DESC LIMIT 1").get(row.item_id)
+    assert.match(followUp.body, /start was not confirmed/i)
+  }
+}
+
 test('managed attachment reserves the approved ask and still needs a start receipt', async (t) => {
   const s = await startTestServer({ continuationWake: false, spawnStartTimeoutMs: 2000 })
   t.after(() => s.close())
@@ -300,7 +357,7 @@ test('managed attachment reserves the approved ask and still needs a start recei
   await target.waitFor((frame) => frame.op === 'hello_ok')
   const ask = { op: 'project_spawn_request', from_convo_id: 'coordinator', target_device_id: f.owner.deviceId,
     mission_num: mission.num, dispatch_attempt: 1, workdir: '/work', task: 'Update the guide',
-    causes: [{ kind: 'integration' }] }
+    link: true, causes: [{ kind: 'integration' }] }
   coord.send({ ...ask, request_id: 'ask-guide' })
   const pending = await coord.waitFor((frame) => frame.kind === 'spawn' && frame.request_id === 'ask-guide')
   const { spawn_id } = pending
@@ -333,6 +390,7 @@ test('managed attachment reserves the approved ask and still needs a start recei
   // a turn. The attached conversation is evidence of preparation only.
   const failed = await coord.waitFor((frame) => frame.kind === 'spawn' && frame.event === 'outcome' && frame.request_id === spawn_id, 4000)
   assert.equal(failed.outcome, 'failed')
+  assertUnconfirmed(s.db, spawn_id)
   const settled = (await p.detail()).missions.find(({ id }) => id === mission.id)
   assert.equal(settled.state, 'stopped')
   assert.equal(settled.reason, 'launch_unconfirmed')
@@ -425,6 +483,23 @@ function enableAuto(f) {
 }
 
 const approvals = (f) => f.s.db.prepare("SELECT * FROM consent_decisions WHERE user_id=? AND reason=? ORDER BY created_at").all(f.alice.id, AUTO_APPROVE_REASON)
+
+test('a newly protected box refuses a previously unsigned manual launch', async (t) => {
+  const keyed = await startWithKey(t)
+  const f = await fleet(t, keyed)
+  const { p, coord, target } = await launchFleet(t, { f })
+  const [mission] = p.outcomes
+  const { spawn_id: id } = await askLaunch(coord, launchScope(f, mission), 'protect-after-answer')
+  assert.equal((await approveManually(f, id)).status, 200)
+  const rpc = await startFor(target, id)
+  setDeviceProtected(f.s.db, f.owner.deviceId, true)
+  childOn(f, 'unsigned')
+  const result = await reserve(f, mission, id, 'unsigned')
+  target.send({ op: 'agent_response', request_id: rpc.request_id, to_device_id: 0, ok: false, error: { code: 'continuation_blocked' } })
+  assert.equal(result.status, 409)
+  assert.equal((await launchOutcome(coord, id)).outcome, 'failed')
+  assert.equal(getSpawn(f.s.db, id).child_convo_id, null)
+})
 
 test('a protected target uses the ordinary signed approval even with Coordinator auto-approval enabled', async (t) => {
   const keyed = await startWithKey(t)
@@ -687,7 +762,7 @@ test('a Journal restart preserves the project source and reserved attempt withou
   }
   const coord = await launchSocket(t, f.s, f.coord.token)
   const target = await launchSocket(t, f.s, f.owner.token, { features: ['managed_start'] })
-  const scope = launchScope(f, mission, { causes: [wakeCause] })
+  const scope = launchScope(f, mission, { link: true, causes: [wakeCause] })
   const { spawn_id: id } = await askLaunch(coord, scope, 'reserve-before-crash')
   const rpc = await startFor(target, id)
   assert.equal((await reserve(f, mission, id, 'crash-reservation-child')).status, 200)
@@ -708,6 +783,7 @@ test('a Journal restart preserves the project source and reserved attempt withou
   startReceipt(replayTarget, rpc, 'crash-reservation-child')
   const outcome = await launchOutcome(replayCoord, id)
   assert.equal(outcome.outcome, 'failed')
+  assertUnconfirmed(restarted.db, id)
   const again = await askLaunch(replayCoord, scope, 'replay-after-orphan')
   assert.equal(again.spawn_id, id)
   assert.equal(again.spawn_state, 'failed')
@@ -735,6 +811,36 @@ test('acknowledging a dispatched pending generation does not deny its one reserv
   assert.equal(approvals(f).length, 1)
   assert.equal(rpcStarts(target).length, 1)
 })
+
+for (const change of ['opt-out', 'user-only target', 'reopened prerequisite']) {
+  test(`a lost reservation acknowledgement rechecks ${change} before opening`, async (t) => {
+    const f = await fleet(t)
+    enableAuto(f)
+    const plan = { project: { title: 'Recheck on retry' }, outcomes: [
+      { key: 'a', title: 'First', checks: [{ key: 'check', title: 'Check' }] },
+      { key: 'b', title: 'Second', depends_on: [{ outcome: 'a', gate: 'task_done', check: 'check' }] },
+    ] }
+    const { p, coord, target } = await launchFleet(t, { f, plan })
+    const [a, b] = p.outcomes
+    assert.equal((await finishItem(f, a.checks[0], 'done')).status, 200)
+    const { spawn_id: id } = await askLaunch(coord, launchScope(f, b, { causes: [wakeCause] }), 'retry')
+    const rpc = await startFor(target, id)
+    childOn(f, 'reserved')
+    assert.equal((await reserve(f, b, id, 'reserved')).status, 200)
+    if (change === 'opt-out') setAutoApproveCoordinatorSpawns(f.s.db, f.alice.id, false)
+    if (change === 'user-only target') setDeviceConsentUserOnly(f.s.db, f.owner.deviceId, true)
+    if (change === 'reopened prerequisite') {
+      assert.equal((await POST(f.s, `/items/${a.checks[0].id}/reopen`, f.client, {})).status, 200)
+    }
+    const retry = await reserve(f, b, id, 'reserved')
+    target.send({ op: 'agent_response', request_id: rpc.request_id, to_device_id: 0, ok: false, error: { code: 'continuation_blocked' } })
+    assert.equal(retry.status, 409)
+    assert.equal((await launchOutcome(coord, id)).outcome, 'failed')
+    assert.equal(getSpawn(f.s.db, id).child_convo_id, 'reserved')
+    assert.equal(approvals(f).length, 1)
+    assert.equal(rpcStarts(target).length, 1)
+  })
+}
 
 test('a parked manual request remains manual when policy changes or dependencies reopen', async (t) => {
   const f = await fleet(t)
