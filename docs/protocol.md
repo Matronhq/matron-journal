@@ -913,7 +913,12 @@ opted-in client can receive
 `{kind:"docs",op:"changed",doc_id,version,home,deleted?:true}`. For a deletion
 the frame carries the deleted head's version. The frame is live only and
 carries only invalidation metadata. Clients refetch open document views
-after receiving it and on reconnect.
+after receiving it and on reconnect. If hello replay yields between
+batches, the journal sends the opted-in client one
+`{kind:"docs",op:"refresh"}` after live registration to cover changes
+that may have committed during replay. The hint carries no document
+metadata or content. On receiving it, clients refetch the document lists
+and documents they currently show.
 
 ## Journal search
 

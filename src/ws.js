@@ -743,9 +743,8 @@ export function attachWs({
           // decide for devices that have no socket.
           if (who.kind === 'client') setDeviceSyncScope(db, who.deviceId, conn.syncScope)
           conn.username = db.prepare('SELECT name FROM users WHERE id=?').get(who.userId).name
-          // Set when the replay below yields: a pin change made meanwhile sent
-          // its `pins` frame to registered sockets only, and pins are not
-          // journal events, so replay cannot carry it — resend after register.
+          // Changes outside the journal can reach only registered sockets.
+          // If replay yields, catch up on those changes after registration.
           let yielded = false
           const head = db.prepare('SELECT seq FROM user_seq WHERE user_id=?').get(who.userId)
           const headSeq = head ? head.seq : 0
@@ -974,7 +973,10 @@ export function attachWs({
               return
             }
           }
-          if (yielded && who.kind === 'client') ws.send(JSON.stringify({ kind: 'pins', pins: listPins(db, who.userId) }))
+          if (yielded && who.kind === 'client') {
+            if (conn.docs) ws.send(JSON.stringify({ kind: 'docs', op: 'refresh' }))
+            ws.send(JSON.stringify({ kind: 'pins', pins: listPins(db, who.userId) }))
+          }
           if (yielded && conn.archiveAt != null) {
             const missed = archiveChanges(db, who.userId, conn.archiveAt)
             if (missed.changes.length) ws.send(JSON.stringify({ kind: 'archive', ...missed }))

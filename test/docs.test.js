@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import WebSocket from 'ws'
 import { createAgent, createClientDevice, createUser } from '../src/auth.js'
 import { answerContact, getContactRaw, requestContact } from '../src/contacts.js'
 import { pinDevicePrivate } from '../src/db.js'
 import { readDocs } from '../src/docs.js'
 import { snapshotPages } from '../src/federation-replica.js'
 import { answerGrant, shareMission } from '../src/grants.js'
-import { upsertConversation } from '../src/journal.js'
+import { append, upsertConversation } from '../src/journal.js'
 import { createMission } from '../src/missions.js'
 import { claimApprove, createSpawnRequest, markStarted } from '../src/spawns.js'
 import { makeWsClient, startTestServer } from './helpers.js'
@@ -264,6 +265,55 @@ test('only capable owner clients receive docs invalidations', async (t) => {
   assert.equal(capable.frames.filter((f) => f.kind === 'docs').length, 2)
   for (const ws of [old, malformed, oldBridge, bridge, foreign]) assert.ok(ws.frames.every((f) => f.kind !== 'docs'))
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM events').get().n, 0)
+})
+
+test('a Docs client gets one refresh after a change commits during hello replay', async (t) => {
+  const { s, owner, agent, client, http, agentDocs } = await setup(t)
+  const connect = async (cursor, hello = {}) => {
+    const ws = await makeWsClient(s.base, { token: client.token, cursor, hello })
+    t.after(() => ws.close())
+    return ws
+  }
+  const hello = { features: ['docs'] }
+  const live = await connect(null, hello)
+  await live.waitFor((f) => f.op === 'hello_ok', 5000)
+  s.db.transaction(() => {
+    for (let i = 0; i < 1000; i++) {
+      append(s.db, { userId: owner.id, convoId: 'chat-a', sender: 'journal', type: 'text', payload: { body: `Event ${i}` } })
+    }
+  })()
+
+  // Hold the replay at its first backpressure wait until the HTTP write commits.
+  const bufferedAmount = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'bufferedAmount').get
+  let paused = true
+  t.mock.getter(WebSocket.prototype, 'bufferedAmount', function () {
+    return paused ? Infinity : bufferedAmount.call(this)
+  })
+  const replay = await connect(0, hello)
+  let doc
+  try {
+    await replay.waitFor((f) => f.kind === 'journal' && f.seq === 500, 5000)
+    assert.equal(s.hub.connsOf(owner.id).length, 1)
+    const created = await http(agentDocs(), 'POST', draft, agent)
+    assert.equal(created.status, 201)
+    doc = created.json.doc
+    assert.deepEqual(await live.waitFor((f) => f.kind === 'docs', 5000), {
+      kind: 'docs', op: 'changed', doc_id: doc.id, version: 1, home: doc.home,
+    })
+    assert.equal(s.hub.connsOf(owner.id).length, 1)
+  } finally {
+    paused = false
+  }
+
+  const legacy = await connect(0)
+  for (const ws of [replay, legacy]) await ws.waitFor((f) => f.kind === 'pins', 5000)
+  assert.equal(s.hub.connsOf(owner.id).length, 3)
+  assert.equal(replay.journal().length, 1000)
+  const docs = (ws) => ws.frames.filter((f) => f.kind === 'docs')
+  assert.deepEqual(docs(replay), [{ kind: 'docs', op: 'refresh' }])
+  assert.deepEqual(docs(legacy), [])
+  assert.deepEqual(docs(live).map((f) => f.op), ['changed'])
+  assert.deepEqual(await http('/docs?convo=chat-a'), { status: 200, json: { docs: [doc] } })
 })
 
 test('docs validation and caps refuse without consuming a mutation key', async (t) => {
