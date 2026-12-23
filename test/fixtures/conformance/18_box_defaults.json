@@ -18,7 +18,7 @@
 
     { "kind": "ws_open", "role": "agent", "conn": "agent" },
     { "kind": "ws_send", "role": "agent", "conn": "agent", "frame": { "op": "hello", "token": { "$ref": "bridge.token" }, "cursor": null } },
-    { "kind": "ws_expect", "role": "agent", "conn": "agent", "frame": { "kind": "control", "op": "hello_ok", "settings": { "notices": true, "auto_approve_coordinator_spawns": false, "auto_archive_days": 30, "display_mode": "quiet" }, "box_defaults": { "default_agent": null, "default_model": null, "default_effort": null }, "coordinator_convo_id": null, "seq": 0, "device_id": { "$ref": "bridge.device_id" }, "name": "opal" } },
+    { "kind": "ws_expect", "role": "agent", "conn": "agent", "frame": { "kind": "control", "op": "hello_ok", "features": { "docs": true }, "settings": { "notices": true, "auto_approve_coordinator_spawns": false, "auto_archive_days": 30, "display_mode": "quiet" }, "box_defaults": { "default_agent": null, "default_model": null, "default_effort": null }, "coordinator_convo_id": null, "seq": 0, "device_id": { "$ref": "bridge.device_id" }, "name": "opal" } },
     { "kind": "ws_open", "role": "client", "conn": "client" },
     { "kind": "ws_send", "role": "client", "conn": "client", "frame": { "op": "hello", "token": { "$ref": "alice_token" }, "cursor": 0 } },
     { "kind": "ws_expect", "role": "client", "conn": "client", "frame": { "kind": "control", "op": "hello_ok", "settings": { "notices": true, "auto_approve_coordinator_spawns": false, "auto_archive_days": 30, "display_mode": "quiet" }, "coordinator_convo_id": null, "pins": [], "seq": 0, "device_id": { "$type": "integer" }, "name": "mac" } },
@@ -40,6 +40,6 @@
 
     { "kind": "ws_open", "role": "agent", "conn": "agent2" },
     { "kind": "ws_send", "role": "agent", "conn": "agent2", "frame": { "op": "hello", "token": { "$ref": "bridge.token" }, "cursor": null } },
-    { "kind": "ws_expect", "role": "agent", "conn": "agent2", "frame": { "kind": "control", "op": "hello_ok", "settings": { "notices": true, "auto_approve_coordinator_spawns": false, "auto_archive_days": 30, "display_mode": "quiet" }, "box_defaults": { "default_agent": "claude", "default_model": null, "default_effort": "high" }, "coordinator_convo_id": null, "seq": 0, "device_id": { "$ref": "bridge.device_id" }, "name": "opal" } }
+    { "kind": "ws_expect", "role": "agent", "conn": "agent2", "frame": { "kind": "control", "op": "hello_ok", "features": { "docs": true }, "settings": { "notices": true, "auto_approve_coordinator_spawns": false, "auto_archive_days": 30, "display_mode": "quiet" }, "box_defaults": { "default_agent": "claude", "default_model": null, "default_effort": "high" }, "coordinator_convo_id": null, "seq": 0, "device_id": { "$ref": "bridge.device_id" }, "name": "opal" } }
   ]
 }

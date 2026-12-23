@@ -26,6 +26,9 @@
       "frame": {
         "kind": "control",
         "op": "hello_ok",
+        "features": {
+          "docs": true
+        },
         "settings": {
           "notices": true,
           "auto_approve_coordinator_spawns": false,
@@ -84,6 +87,9 @@
       "frame": {
         "kind": "control",
         "op": "hello_ok",
+        "features": {
+          "docs": true
+        },
         "settings": {
           "notices": true,
           "auto_approve_coordinator_spawns": false,
@@ -178,6 +184,9 @@
       "frame": {
         "kind": "control",
         "op": "hello_ok",
+        "features": {
+          "docs": true
+        },
         "settings": {
           "notices": true,
           "auto_approve_coordinator_spawns": false,
@@ -236,6 +245,9 @@
       "frame": {
         "kind": "control",
         "op": "hello_ok",
+        "features": {
+          "docs": true
+        },
         "settings": {
           "notices": true,
           "auto_approve_coordinator_spawns": false,
@@ -276,6 +288,9 @@
       "frame": {
         "kind": "control",
         "op": "hello_ok",
+        "features": {
+          "docs": true
+        },
         "settings": {
           "notices": true,
           "auto_approve_coordinator_spawns": false,
@@ -334,6 +349,9 @@
       "frame": {
         "kind": "control",
         "op": "hello_ok",
+        "features": {
+          "docs": true
+        },
         "settings": {
           "notices": true,
           "auto_approve_coordinator_spawns": false,

@@ -143,17 +143,18 @@ test('docs authority follows recorded device, eligible chats and the current mis
 
 test('only capable owner clients receive docs invalidations', async (t) => {
   const { s, http, agent, client, stranger, agentDocs } = await setup(t)
-  const connect = async (device, hello) => {
+  const connect = async (device, hello, docs = false) => {
     const ws = await makeWsClient(s.base, { token: device.token, cursor: null, hello })
     t.after(() => ws.close())
-    assert.deepEqual((await ws.waitFor((f) => f.op === 'hello_ok')).features, { docs: true })
+    const features = (await ws.waitFor((f) => f.op === 'hello_ok')).features
+    assert.deepEqual(features, docs ? { docs: true } : undefined)
     return ws
   }
-  const capable = await connect(client, { features: ['docs'], sync: 'for_you' })
+  const capable = await connect(client, { features: ['docs'], sync: 'for_you' }, true)
   const old = await connect(client, {})
   const malformed = await connect(client, { features: ['docs', 1] })
-  const bridge = await connect(agent, { features: ['docs'] })
-  const foreign = await connect(stranger, { features: ['docs'] })
+  const bridge = await connect(agent, {}, true)
+  const foreign = await connect(stranger, { features: ['docs'] }, true)
   const { doc } = (await http(agentDocs(), 'POST', draft, agent)).json
   const changed = { kind: 'docs', op: 'changed', doc_id: doc.id, version: 1, home: doc.home }
   assert.deepEqual(await capable.waitFor((f) => f.kind === 'docs'), changed)

@@ -901,8 +901,9 @@ the newest 50, 1 MiB of title and Markdown, and 90 days. Successful mutation
 outcomes are retained for seven days, up to 5,000 per owner, and trimmed on
 write.
 
-The journal advertises `features.docs: true` in `hello_ok`. An owner's
-client that includes `"docs"` in its `hello.features` array can receive
+The journal advertises `features.docs: true` in `hello_ok` to bridges and
+to clients that include `"docs"` in their `hello.features` array. The owner's
+opted-in client can receive
 `{kind:"docs",op:"changed",doc_id,version,home,deleted?:true}`. For a deletion
 the frame carries the deleted head's version. The frame is live only and
 carries only invalidation metadata. Clients refetch open document views
@@ -1140,7 +1141,7 @@ Rows from before the stamp carry neither, and don't count.
   `docs/integration-identities.md`. A client can include `"docs"` in the
   same array format to get live document invalidations on that socket.
   `hello_ok.features` is the journal's feature object and advertises
-  `{docs:true}` to clients and bridges. See [Documents](#documents).
+  `{docs:true}` to bridges and clients that opt in. See [Documents](#documents).
   An agent's `hello` may carry `approval_kinds`: an array naming the kinds
   of approval key whose signatures the bridge can check (`"enclave"`,
   `"passkey"`; unknown names are dropped). Unlike `features` it is never

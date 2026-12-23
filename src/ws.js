@@ -790,7 +790,7 @@ export function attachWs({
           ws.send(JSON.stringify({
             kind: 'control', op: 'hello_ok', seq: headSeq, device_id: who.deviceId, name: who.name, coordinator_convo_id: coordinator,
             settings: settingsView(db, who.userId),
-            features: DOCS_FEATURES,
+            ...(who.kind === 'agent' || conn.docs ? { features: DOCS_FEATURES } : {}),
             ...(who.kind === 'client' ? { pins: listPins(db, who.userId) } : {}),
             // sync: the scope this socket got, for a client that named one, so
             // an app can tell a journal that honours `hello.sync` from one
