@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto'
 import { getCoordinatorConvoId } from './coordinator.js'
-import { isPrivateDevice } from './db.js'
 import { IDEM_KEY_MAX } from './http-who.js'
 import { newId } from './items.js'
 import { ORIGIN_SIEVE } from './missions.js'
 import { hasParticipants } from './participants.js'
-import { filteredAgent, privateOwnedConvo } from './privacy.js'
+import { filteredAgent } from './privacy.js'
 
 const MARKDOWN_MAX = 48 * 1024
 const TITLE_MAX = 120
@@ -58,13 +57,13 @@ const ownerHome = (db, who, row) => row.home_kind === 'chat'
   ? !!eligibleChat(db, who, row.home_id)
   : eligibleMission(db, who, row.home_id, false)
 
-function visibleDoc(db, row, excludePrivate) {
-  return !excludePrivate || (
-    !privateOwnedConvo(db, row.origin_convo_id) &&
-    !privateOwnedConvo(db, row.updated_convo_id) &&
-    !isPrivateDevice(db, row.updated_device_id)
+const DOC_PRIVACY_SIEVE = `AND NOT EXISTS (
+  SELECT 1 FROM private_devices p WHERE p.id IN (
+    docs.updated_device_id,
+    (SELECT agent_device_id FROM conversations WHERE id=docs.origin_convo_id),
+    (SELECT agent_device_id FROM conversations WHERE id=docs.updated_convo_id)
   )
-}
+)`
 
 function summary(row) {
   return {
@@ -73,8 +72,9 @@ function summary(row) {
   }
 }
 
-const DOC_FIELDS = 'id, title, home_kind, home_id, version, updated_at, updated_convo_id, updated_device_id, origin_convo_id, bytes'
-const docRow = (db, who, id) => db.prepare(`SELECT ${DOC_FIELDS}, markdown FROM docs WHERE user_id=? AND id=?`).get(who.userId, id)
+const DOC_FIELDS = 'id, title, home_kind, home_id, version, updated_at, bytes'
+const docRow = (db, who, id, excludePrivate) => db.prepare(`SELECT ${DOC_FIELDS}, markdown FROM docs
+  WHERE user_id=? AND id=? ${excludePrivate ? DOC_PRIVACY_SIEVE : ''}`).get(who.userId, id)
 const deviceExists = (db, who) => db.prepare('SELECT 1 FROM devices WHERE id=? AND user_id=? AND kind=?')
   .get(who.deviceId, who.userId, who.kind)
 
@@ -85,15 +85,14 @@ export function readDocs(db, who, { convoId, missionId, docId }) {
     const homes = convoId != null ? chatHomes(db, who, convoId, excludePrivate) :
       missionId != null && eligibleMission(db, who, missionId, false) ? [{ kind: 'mission', id: missionId }] : null
     if (docId != null) {
-      const row = docRow(db, who, docId)
-      if (!row || (convoId != null ? !homes || !inHomes(row, homes) : !ownerHome(db, who, row)) ||
-          !visibleDoc(db, row, excludePrivate)) return missing
+      const row = docRow(db, who, docId, excludePrivate)
+      if (!row || (convoId != null ? !homes || !inHomes(row, homes) : !ownerHome(db, who, row))) return missing
       return { status: 200, body: { ...summary(row), markdown: row.markdown } }
     }
     if (!homes) return missing
-    const list = db.prepare(`SELECT ${DOC_FIELDS} FROM docs WHERE user_id=? AND home_kind=? AND home_id=?`)
+    const list = db.prepare(`SELECT ${DOC_FIELDS} FROM docs WHERE user_id=? AND home_kind=? AND home_id=?
+      ${excludePrivate ? DOC_PRIVACY_SIEVE : ''}`)
     const docs = homes.flatMap(({ kind, id }) => list.all(who.userId, kind, id))
-      .filter((row) => visibleDoc(db, row, excludePrivate))
       .sort((a, b) => b.updated_at - a.updated_at || a.id.localeCompare(b.id))
       .map(summary)
     return { status: 200, body: { docs } }
@@ -169,9 +168,8 @@ export function mutateDoc(db, who, { method, convoId, docId, body }) {
     const home = method === 'POST' ? homes.find(({ kind }) => kind === (body.scope ?? 'chat')) : null
     if (method === 'POST' && body.scope === 'mission' && !home) return missing
 
-    let row = docId == null ? null : docRow(db, who, docId)
+    let row = docId == null ? null : docRow(db, who, docId, excludePrivate)
     if (row && (homes ? !inHomes(row, homes) : !ownerHome(db, who, row))) return missing
-    if (row && !visibleDoc(db, row, excludePrivate)) return missing
 
     const key = body.mutation_key
     const prior = typeof key === 'string' && key.length <= IDEM_KEY_MAX && db.prepare(`SELECT * FROM doc_mutations
@@ -191,8 +189,8 @@ export function mutateDoc(db, who, { method, convoId, docId, body }) {
       if (prior.request_hash !== hash) return { status: 409, body: { error: 'mutation_key_reused' } }
       if (deletedRetry) return { status: 204 }
       if (method === 'POST') {
-        row = docRow(db, who, prior.doc_id)
-        if (!row || row.home_kind !== home.kind || row.home_id !== home.id || !visibleDoc(db, row, excludePrivate)) return missing
+        row = docRow(db, who, prior.doc_id, excludePrivate)
+        if (!row || row.home_kind !== home.kind || row.home_id !== home.id) return missing
       }
       return { status: prior.status, body: { doc: JSON.parse(prior.summary) } }
     }

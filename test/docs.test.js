@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createAgent, createClientDevice, createUser } from '../src/auth.js'
 import { answerContact, getContactRaw, requestContact } from '../src/contacts.js'
 import { pinDevicePrivate } from '../src/db.js'
+import { readDocs } from '../src/docs.js'
 import { snapshotPages } from '../src/federation-replica.js'
 import { answerGrant, shareMission } from '../src/grants.js'
 import { upsertConversation } from '../src/journal.js'
@@ -229,6 +230,44 @@ test('edit and delete serialize at the same base version', async (t) => {
   }
 })
 
+test('concurrent retries converge and competing edits advance only one version', async (t) => {
+  const { s, http, agent, agentDocs } = await setup(t)
+  const create = () => http(agentDocs(), 'POST', draft, agent)
+  const [a, b] = await Promise.all([create(), create()])
+  assert.equal(a.status, 201)
+  assert.deepEqual(b, a)
+  const { doc } = a.json
+  const path = `${agentDocs()}/${doc.id}`
+  const edit = (body) => http(path, 'PUT', body, agent)
+  const revision = { base_version: 1, markdown: 'Version two', mutation_key: 'edit' }
+  const edits = await Promise.all([edit(revision), edit(revision)])
+  assert.deepEqual(edits.map((r) => r.status), [200, 200])
+  assert.deepEqual(edits[0], edits[1])
+  const competing = await Promise.all(['One', 'Two'].map((title) =>
+    edit({ base_version: 2, title, mutation_key: title })))
+  assert.deepEqual(competing.map((r) => r.status).sort(), [200, 409])
+  assert.deepEqual(competing.find((r) => r.status === 409).json, { error: 'stale_version', current_version: 3 })
+  assert.deepEqual(s.db.prepare('SELECT version FROM doc_versions WHERE doc_id=? ORDER BY version').pluck().all(doc.id), [1, 2])
+})
+
+test('raw body limit and nested values are refused before accepting a boundary-size document', async (t) => {
+  const { s, http, agent, agentDocs } = await setup(t)
+  const post = (body) => fetch(s.base + agentDocs(), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${agent.token}`, 'content-type': 'application/json' },
+    body,
+  })
+  const nested = await post(`{"title":"Draft","mutation_key":"create","markdown":${'['.repeat(5000)}0${']'.repeat(5000)}}`)
+  assert.equal(nested.status, 400)
+  assert.equal((await nested.json()).error, 'invalid_document')
+  const oversized = await post(JSON.stringify({ ...draft, markdown: '€'.repeat(340000) }))
+  assert.equal(oversized.status, 413)
+  assert.deepEqual(await oversized.json(), { error: 'request_too_large', limit: 1e6 })
+  const accepted = await http(agentDocs(), 'POST', { ...draft, markdown: '€'.repeat(16 * 1024) }, agent)
+  assert.equal(accepted.status, 201)
+  assert.equal(accepted.json.doc.bytes, 48 * 1024)
+})
+
 test('a title-only edit preserves Markdown and a repeated title is a no-op', async (t) => {
   const { http, agent, agentDocs } = await setup(t)
   const { doc } = (await http(agentDocs(), 'POST', draft, agent)).json
@@ -243,6 +282,31 @@ test('a title-only edit preserves Markdown and a repeated title is a no-op', asy
   assert.deepEqual(await http(path, 'PUT', rename, agent), edited)
   assert.deepEqual(await http(path, 'PUT', { ...rename, base_version: 2, mutation_key: 'same-title' }, agent), edited)
   assert.equal((await http(path, 'PUT', { base_version: 2, mutation_key: 'empty-edit' }, agent)).status, 400)
+})
+
+test('ordinary-agent list prepares a fixed number of SQL statements', async (t) => {
+  const { s, owner, agent, http, agentDocs } = await setup(t)
+  const who = { kind: 'agent', userId: owner.id, deviceId: agent.deviceId }
+  const list = () => {
+    let queries = 0
+    const prepare = s.db.prepare
+    s.db.prepare = function (...args) {
+      queries++
+      return prepare.apply(this, args)
+    }
+    try {
+      const { body } = readDocs(s.db, who, { convoId: 'chat-a' })
+      return { queries, docs: body.docs.length }
+    } finally {
+      s.db.prepare = prepare
+    }
+  }
+  const empty = list()
+  assert.equal(empty.docs, 0)
+  for (let i = 0; i < 20; i++) {
+    assert.equal((await http(agentDocs(), 'POST', { ...draft, mutation_key: `list-${i}` }, agent)).status, 201)
+  }
+  assert.deepEqual(list(), { queries: empty.queries, docs: 20 })
 })
 
 test('docs stay out of shared mission views, feeds, exports and search', async (t) => {
