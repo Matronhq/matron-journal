@@ -18,10 +18,10 @@ function sendDocs(res, req, out, read) {
     const tag = `"${out.body.id}-${out.body.version}"`
     res.setHeader('Cache-Control', 'private, no-cache')
     res.setHeader('ETag', tag)
-    if (req.headers['if-none-match']?.split(',').some((value) => {
-      const match = value.trim().replace(/^W\//, '')
-      return match === '*' || match === tag
-    })) {
+    // Match whole quoted tags, which may contain commas. GET uses weak
+    // comparison, so the optional W/ prefix does not affect the match.
+    const tags = req.headers['if-none-match']?.trim()
+    if (tags === '*' || tags?.match(/"[^"]*"/g)?.includes(tag)) {
       res.writeHead(304).end()
       return true
     }

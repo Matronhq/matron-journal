@@ -51,6 +51,9 @@ test('docs revisions, private conditional reads and retries', async (t) => {
   assert.ok(etag)
   assert.deepEqual(await read.json(), { ...doc, markdown: draft.markdown.replaceAll('\r\n', '\n') })
   assert.deepEqual(await s.http(path, { token: client.token, headers: { 'if-none-match': etag } }), { status: 304, json: null })
+  assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': `"sample", W/${etag}` } })).status, 304)
+  assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': '*' } })).status, 304)
+  assert.equal((await s.http(path, { token: client.token, headers: { 'if-none-match': '"sample,*,tag"' } })).status, 200)
   assert.deepEqual(await http('/docs?convo=chat-a'), { status: 200, json: { docs: [doc] } })
 
   const target = `${agentDocs()}/${doc.id}`
