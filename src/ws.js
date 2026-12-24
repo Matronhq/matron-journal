@@ -4,19 +4,19 @@ import { timed } from './stall-log.js'
 import { authToken, touchDevice, authorizeAgentWrite } from './auth.js'
 import { getBoxDefaults, boxDefaultsByDevice, effectiveBoxDefaults, normaliseAgent } from './box-defaults.js'
 import { coordinatorBoxSaidHello, deliverReleased } from './integration-owner.js'
-import { applyBridgePrivate, isPrivateDevice, upsertDeviceStatus, mergeDeviceStatus, getDeviceStatus, deviceStatuses, setDeviceSyncScope, parseLocked, parseFeatures, setDeviceFeatures, setDeviceLocked, deviceLocked } from './db.js'
+import { applyBridgePrivate, isPrivateDevice, upsertDeviceStatus, mergeDeviceStatus, getDeviceStatus, deviceStatuses, setDeviceSyncScope, parseLocked, parseFeatures, setDeviceFeatures, deviceFeatures, setDeviceLocked, deviceLocked } from './db.js'
 import { parseSyncScope } from './sync-scope.js'
-import { settingsView, getAutoApproveCoordinatorSpawns } from './settings.js'
+import { settingsView } from './settings.js'
 import { eventsAfter, scopedEventsAfter, scopedReplayCount, append, appendAndBroadcast, markRead, upsertConversation, toEventShape, isClientOnlyEvent, agentTargetsFor, CONVO_ID_MAX_CHARS } from './journal.js'
 import { parseRepo, REPO_MAX } from './repo-identity.js'
 import { participantIds, participantConvoIds, joinedAgentIds, answerInvite, leaveConvo, leaveAllParticipants, hasParticipants, getParticipant, isKnownParticipant, expireInvites, parkInvite, expireAwaiting } from './participants.js'
 import { sanitizePeerText, sanitizeConsentText, PEER_NAME_CAP } from './peer-text.js'
 import { deliverPendingInvites } from './invite-delivery.js'
-import { countPendingAsks, createSpawnRequest, inheritedSpawnMission, discardSpawnRequest, expireSpawns, expireApproved, sanitizeSpawnActivity, sanitizeSpawnLimits, sanitizeSpawnDisk, sanitizeBoxVitals, sanitizeBoxStatus, sanitizeBoxDefaults, emitSpawnOutcome, refreshSpawnRoomTitle, getSpawn } from './spawns.js'
-import { fileSpawnConsentItem, fileChatConsentItem, closeChatConsentItem, reconcileConsentItems } from './consent-items.js'
+import { countPendingAsks, createSpawnRequest, inheritedSpawnMission, getManagedSpawn, expireSpawns, expireApproved, sanitizeSpawnActivity, sanitizeSpawnLimits, sanitizeSpawnDisk, sanitizeBoxVitals, sanitizeBoxStatus, sanitizeBoxDefaults, emitSpawnOutcome, refreshSpawnRoomTitle, getSpawn, managedStartFeature, managedAutoRoot } from './spawns.js'
+import { unconfirmedStartNote, fileSpawnConsentItem, persistSpawnConsentItem, publishSpawnConsentItem, fileChatConsentItem, closeChatConsentItem, reconcileConsentItems } from './consent-items.js'
 import { standingChatApproval, STANDING_CHAT_REASON, STANDING_CHAT_REF } from './standing-chat-targets.js'
 import { holdConsentCard, releaseConsentHolds } from './consent-hold.js'
-import { nudgeCoordinator, chatAskId, getConsentEnabled, isUserOnlySpawn, isUserOnlyChat, autoApprovalsSince, AUTO_APPROVE_REASON, AUTO_APPROVE_WINDOW_MS, AUTO_APPROVE_HOURLY_CAP } from './consent.js'
+import { nudgeCoordinator, chatAskId, isUserOnlySpawn, isUserOnlyChat, coordinatorAutoAllowed, AUTO_APPROVE_REASON } from './consent.js'
 import { isProtectedDevice, consentSubject } from './consent-subject.js'
 import { hasActiveKey, requireApproval, approvalKeyIdOfDevice, refuse, ApprovalRefused } from './approval-keys.js'
 import { securityLogFor, boxTarget, convoTarget } from './security-log.js'
@@ -48,10 +48,12 @@ import { coordinatorFor, getCoordinatorConvoId } from './coordinator.js'
 import { forwardPeopleMessage, isPeopleConvo } from './people-replies.js'
 import { forwardInboundMessage, isInboundConvo } from './inbound-replies.js'
 import { emitMarker } from './items-http.js'
-import { takeTurnRequest } from './items.js'
+import { getItem, takeTurnRequest } from './items.js'
 import { withdrawForQueuedCancel } from './withdrawn-comments.js'
 import { getMission } from './missions.js'
-import { sanitizeConvoStatus, upsertConvoStatus } from './convo-status.js'
+import { managedDispatchGate } from './project-continuation.js'
+import { boxCapacityImproved, expediteCapacityWait, noteContinuationReconnect, noteManagedWorkerTransition } from './project-continuation-wake.js'
+import { convoStatus, sanitizeConvoStatus, upsertConvoStatus } from './convo-status.js'
 import { recordBoxUsage, recordSessionUsage } from './usage-history.js'
 import { validateSessionControl, authorizeSessionControl, sessionControlResultFrame, carryOnUserOnlyRefused, WHY_CARRY_ON_USER_ONLY } from './session-control.js'
 import { validRanges, addSeenRanges, markDeviceUsesRanges, legacyReadAsSeen, markItemSeen } from './seen.js'
@@ -556,7 +558,7 @@ export function attachWs({
           try {
             appendAndBroadcast(db, hub, {
               userId: row.user_id, convoId: row.room_id, sender: 'journal', type: 'text',
-              payload: { body: '❌ spawn failed — orphaned. This room\'s child session never started.' },
+              payload: { body: unconfirmedStartNote(getSpawn(db, row.id)) ?? '❌ spawn failed — orphaned. This room\'s child session never started.' },
             })
           } catch (err) {
             console.error('orphan sweep: epitaph write failed', err)
@@ -702,7 +704,8 @@ export function attachWs({
           // Feature flags an agent announces (`features`, src/db.js
           // parseFeatures): stored as the device's current list, replaced on
           // every hello and cleared when absent or unusable. Clients ignore it.
-          if (who.kind === 'agent') setDeviceFeatures(db, who.deviceId, parseFeatures(msg.features))
+          const features = who.kind === 'agent' ? parseFeatures(msg.features) : null
+          if (who.kind === 'agent') setDeviceFeatures(db, who.deviceId, features)
           // The kinds of approval key this bridge can verify
           // (`approval_kinds`, src/approval-present.js): held for this
           // socket only and dropped when it closes, so it is never
@@ -726,7 +729,7 @@ export function attachWs({
           // for every op handled today: any journal append it triggers gets a seq greater
           // than the in-flight cursor, so it's picked up by a later replay batch rather
           // than lost. Revisit this assumption if a future op has other side effects.
-          conn = { ws, ...who, viewingConvoIds: new Set(), syncScope: who.kind === 'client' ? syncScope : null }
+          conn = { ws, ...who, features, viewingConvoIds: new Set(), syncScope: who.kind === 'client' ? syncScope : null }
           // A client's socket is as dead as its token: once an unlock has
           // replaced the device's token, or a panic lock of the account has
           // ended since this hello, it is closed as a revoked one (checked
@@ -937,6 +940,7 @@ export function attachWs({
           // reach this socket live, after its replay
           // (src/integration-owner.js).
           if (who.kind === 'agent') {
+            noteContinuationReconnect(db, who.userId, who.deviceId)
             try {
               deliverReleased({ db, hub, waker }, coordinatorBoxSaidHello(db, who.userId, who.deviceId))
             } catch (err) {
@@ -1093,12 +1097,7 @@ export function notifyStale(db, hub, entry, reason = 'stale') {
 // items. A routine-fire root (envelope + verifier + routine cap) and an
 // unverified or absent cause both fall through to the filed card.
 function coordinatorAutoRoot(db, conn, { fromConvoId, causes, userOnly, row }) {
-  if (!fromConvoId) return null
-  if (!getAutoApproveCoordinatorSpawns(db, conn.userId)
-    || !getConsentEnabled(db, conn.userId)
-    || getCoordinatorConvoId(db, conn.userId) !== fromConvoId
-    || userOnly()
-    || autoApprovalsSince(db, conn.userId, Date.now() - AUTO_APPROVE_WINDOW_MS) >= AUTO_APPROVE_HOURLY_CAP) return null
+  if (!coordinatorAutoAllowed(db, conn.userId, { fromConvoId, userOnly })) return null
   const ask = row()
   if (!ask) return null
   if (integrationInLineage(db, { userId: conn.userId, causes: causes ?? [], createdAt: ask.created_at, convoId: fromConvoId })) return null
@@ -1605,7 +1604,9 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         })
         break
       }
-      case 'spawn_request': {
+      case 'spawn_request':
+      case 'project_spawn_request': {
+        const managedRequest = msg.op === 'project_spawn_request'
         if (conn.kind !== 'agent') return fail('forbidden')
         if (!conn.registered) return fail('not_ready')
         const rid = msg.request_id
@@ -1669,11 +1670,33 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         let missionNum = null
         let missionTitle = ''
         let missionInherited = false
+        let managedMission = null
+        const attempt = msg.dispatch_attempt
+        if (managedRequest ? (!Number.isSafeInteger(attempt) || attempt < 1) : attempt != null) return fail('bad_request', 'bad dispatch_attempt')
         if (msg.mission_num != null) {
           if (!Number.isInteger(msg.mission_num) || msg.mission_num < 1) return fail('bad_request', 'bad mission_num')
           const excludePrivateOwned = !isPrivateDevice(db, conn.deviceId) || !isPrivateDevice(db, msg.target_device_id)
           const mission = getMission(db, conn.userId, msg.mission_num, { excludePrivateOwned })
           if (!mission) return fail('no_mission', `mission #${msg.mission_num} not found`)
+          const gate = managedDispatchGate(db, conn.userId, mission.id)
+          if (gate) {
+            if (getCoordinatorConvoId(db, conn.userId) !== msg.from_convo_id) return fail('forbidden')
+            if (!managedRequest) return fail('bad_request', 'managed mission needs project_spawn_request')
+            const existing = getManagedSpawn(db, conn.userId, mission.id, attempt)
+            if (existing) {
+              conn.ws.send(JSON.stringify({
+                kind: 'spawn', event: 'pending', request_id: rid, spawn_id: existing.id,
+                mission_num: mission.num, spawn_state: existing.state, replayed: true,
+              }))
+              break
+            }
+            if (!gate.ok || gate.attempt !== attempt) return fail('conflict', 'continuation_blocked')
+            const socket = hub.rpcTarget(conn.userId, msg.target_device_id)
+            if (!managedStartFeature(socket ? socket.features : deviceFeatures(db, msg.target_device_id))) {
+              return fail('conflict', 'Upgrade the target Bridge or select another box before launching this mission.')
+            }
+            managedMission = mission
+          }
           if (mission.state !== 'open') return fail('mission_closed', `mission #${msg.mission_num} is closed`)
           missionNum = mission.num
           // Shown on the client-only card (agents never receive it), so the
@@ -1699,6 +1722,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // woken (no MATRON_WAKE_CMD, or the wake refused) is still refused
         // BEFORE any card is published, so the user's tap is never spent on
         // an ask that cannot work. Same liveness rule as hub.sendRpcRequest.
+        if (managedRequest && !managedMission) return fail('bad_request', 'project_spawn_request needs a managed mission')
         const online = hub.connsOf(conn.userId).some((c) => c.deviceId === msg.target_device_id && c.ws.readyState === 1)
         const targetWaking = !online && wakeIfOffline(msg.target_device_id)
         if (!online && !targetWaking) return fail('agent_unreachable')
@@ -1714,25 +1738,9 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           return fail('conflict', 'too many requests awaiting user approval')
         }
         const spawnId = randomUUID()
-        createSpawnRequest(db, {
-          id: spawnId, userId: conn.userId, fromDeviceId: conn.deviceId,
-          fromConvoId: msg.from_convo_id, targetDeviceId: msg.target_device_id,
-          workdir, task, topic, model, effort, agent, link, missionNum, missionInherited, causes,
-        })
-        // Client-only card (isClientOnlyEvent covers kind:'agent_spawn'),
-        // published into the PARENT's own conversation — where the user is
-        // already talking to the agent that is asking. The row was inserted
-        // FIRST (the card must carry a real request_id) — so an append
-        // failure must take the row back out, or a phantom awaiting_user
-        // row squats on the shared pending cap for 24h with no card the
-        // user could ever answer. Append and broadcast are deliberately
-        // SPLIT here (not appendAndFan): the durable append is the commit
-        // point that decides row-vs-discard — discarding after a mere
-        // broadcast failure would orphan an already-journaled card whose
-        // request_id no longer resolves. A broadcast failure after the
-        // append is a delivery concern only (same stance as fanOut's own
-        // push tail): row and card both exist, clients catch up at their
-        // next snapshot.
+        // The request and its client card become durable together. Delivery
+        // happens after commit; a restart or replay cannot strand a request
+        // with no card or create a second managed attempt.
         const cardSender = `agent:${conn.name}`
         const cardPayload = {
           kind: 'agent_spawn', request_id: spawnId,
@@ -1760,20 +1768,41 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           ...(missionNum ? { mission_num: missionNum } : {}),
           ...(missionNum && missionTitle ? { mission_title: missionTitle } : {}),
         }
+        const mirror = { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, fromConvoId: msg.from_convo_id, spawnId, card: cardPayload }
         // Held for the Coordinator when it may decide the ask
         // (src/consent-hold.js): decided before the card is journaled, so
         // the card's push waits as long. The card is the user's either way.
-        const spawnHeld = holdConsentCard({ db, hub, waker }, 'spawn', { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, fromConvoId: msg.from_convo_id, spawnId, card: cardPayload }, { holdMs: consentCardHoldMs })
+        let spawnHeld = false
         let cardAppend
-        const cardHinted = pinHintBeforeAppend(db, conn.userId, msg.from_convo_id, 'permission_request')
+        let cardHinted
+        let consentItem
         try {
-          cardAppend = append(db, { userId: conn.userId, convoId: msg.from_convo_id, sender: cardSender, type: 'permission_request', payload: cardPayload })
+          cardAppend = db.transaction(() => {
+            if (managedMission) {
+              const gate = managedDispatchGate(db, conn.userId, managedMission.id)
+              if (!gate?.ok || gate.attempt !== attempt) return null
+            }
+            createSpawnRequest(db, {
+              id: spawnId, userId: conn.userId, fromDeviceId: conn.deviceId,
+              fromConvoId: msg.from_convo_id, targetDeviceId: msg.target_device_id,
+              workdir, task, topic, model, effort, agent, link, missionNum, missionInherited,
+              causes,
+              managedMissionId: managedMission?.id ?? null, dispatchAttempt: attempt ?? null,
+            })
+            if (managedMission) {
+              consentItem = persistSpawnConsentItem(db, mirror)
+            } else {
+              spawnHeld = holdConsentCard({ db, hub, waker }, 'spawn', mirror, { holdMs: consentCardHoldMs })
+            }
+            cardHinted = pinHintBeforeAppend(db, conn.userId, msg.from_convo_id, 'permission_request')
+            return append(db, { userId: conn.userId, convoId: msg.from_convo_id, sender: cardSender, type: 'permission_request', payload: cardPayload })
+          })()
         } catch (err) {
-          console.error('spawn_request: card append failed, discarding row', err)
-          discardSpawnRequest(db, spawnId)
+          console.error('spawn_request: request and card rolled back', err)
           return fail('internal', 'card publish failed')
         }
-        if (!cardAppend.duplicate) {
+        if (!cardAppend) return fail('conflict', 'continuation_blocked')
+        if (cardAppend && !cardAppend.duplicate) {
           try {
             fanOut(journalFrame({
               seq: cardAppend.seq, convo_id: msg.from_convo_id, ts: cardAppend.ts,
@@ -1784,12 +1813,15 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           }
           if (cardHinted) sendPinsFrame(db, hub, conn.userId)
         }
-        // The card's mirror in the tracker (spec: 2026-09-22 consent-items):
-        // a question item on the parent conversation, closed by the spawn's
-        // outcome. After the card and before the ack: the card is the
-        // commit point above; the item is best-effort and its own failure
-        // never costs the ask (the row's item_id simply stays NULL).
-        if (!spawnHeld) fileSpawnConsentItem({ db, hub }, { userId: conn.userId, fromDeviceId: conn.deviceId, fromName: conn.name, fromConvoId: msg.from_convo_id, spawnId, card: cardPayload })
+        // A managed ask's tracker mirror is saved before live delivery, so
+        // a crash after the commit still leaves the decision in For you.
+        // Ordinary spawns keep their existing best-effort mirror.
+        if (consentItem) {
+          try { publishSpawnConsentItem({ db, hub }, { ...mirror, item: consentItem }) }
+          catch (err) { console.error('spawn_request: consent item broadcast failed', err) }
+        } else if (!managedMission && !spawnHeld) {
+          fileSpawnConsentItem({ db, hub }, mirror)
+        }
         // Opt-in auto-approval (user_settings.auto_approve_coordinator_spawns).
         // Hourly ceiling so a looping Coordinator cannot start sessions without
         // bound: the pending-ask cap never trips once a row is answered at once.
@@ -1799,22 +1831,29 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // conversation's items. A routine-fire root (envelope + verifier +
         // routine cap) and an unverified or absent cause both fall through to
         // the filed card, for the user or the checked POST /consent/answer.
-        const autoRoot = online && coordinatorAutoRoot(db, conn, {
+        const autoRoot = online && (managedMission ? managedAutoRoot(db, getSpawn(db, spawnId)) : coordinatorAutoRoot(db, conn, {
           fromConvoId: msg.from_convo_id, causes,
           userOnly: () => isUserOnlySpawn(db, conn.userId, { from_device_id: conn.deviceId, target_device_id: msg.target_device_id }),
           row: () => getSpawn(db, spawnId),
-        })
+        }))
         // target_waking: the box was asleep and is being started; the parent's
         // tool copy can tell its user the session begins once the box is up
         // AND the card is answered. Omitted (never false) when it was online.
         // mission_num: the mission the child will join, named or inherited
         // (mission_inherited: true for the latter) — omitted when none.
-        conn.ws.send(JSON.stringify({
-          kind: 'spawn', event: 'pending', request_id: rid, spawn_id: spawnId,
-          ...(targetWaking ? { target_waking: true } : {}),
-          ...(missionNum ? { mission_num: missionNum } : {}),
-          ...(missionInherited ? { mission_inherited: true } : {}),
-        }))
+        let acknowledged = false
+        const acknowledge = (state) => {
+          if (acknowledged) return
+          acknowledged = true
+          conn.ws.send(JSON.stringify({
+            kind: 'spawn', event: 'pending', request_id: rid, spawn_id: spawnId,
+            ...(targetWaking ? { target_waking: true } : {}),
+            ...(missionNum ? { mission_num: missionNum } : {}),
+            ...(managedMission ? { spawn_state: state } : {}),
+            ...(missionInherited ? { mission_inherited: true } : {}),
+          }))
+        }
+        if (!managedMission || !autoRoot) acknowledge('awaiting_user')
         let autoApproved = false
         if (autoRoot) {
           // Keeps the shared answer path for claiming, audit and closing the
@@ -1822,6 +1861,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           try {
             const result = answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, spawnWakeWaitMs, journalHost, securityLog }, {
               userId: conn.userId, requestId: spawnId, decision: 'approve',
+              ...(managedMission && { onApproved: () => acknowledge('approved') }),
               decidedBy: { kind: 'coordinator', deviceId: conn.deviceId, convoId: msg.from_convo_id, reason: AUTO_APPROVE_REASON, automatic: true, causeKind: autoRoot.kind, causeRef: autoRoot.ref },
             })
             autoApproved = result.status === 200
@@ -1829,6 +1869,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
             console.error('spawn_request: auto-approval failed; card remains available', err)
           }
         }
+        if (!acknowledged) acknowledge(getSpawn(db, spawnId).state)
         if (!autoApproved) nudgeCoordinator({ db, hub, waker }, conn.userId, { kind: 'spawn', id: spawnId }, { askerConvoId: msg.from_convo_id })
         break
       }
@@ -2725,17 +2766,26 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
             return fail('forbidden', 'only the room owner may upsert a room')
           }
         }
-        const convo = upsertConversation(db, {
-          id: msg.convo_id, ownerUserId: conn.userId,
-          title: msg.title, sessionState: msg.session_state,
-          agentDeviceId: conn.deviceId,
-          parentConvoId: msg.parent_convo_id ?? null,
-          sessionOutcome: msg.session_outcome ?? null,
-          summary: msg.summary ?? null,
-          agentKind: msg.agent_kind ?? null,
-          kind: msg.kind,
-          repo: msg.repo,
-        })
+        const convo = db.transaction(() => {
+          const updated = upsertConversation(db, {
+            id: msg.convo_id, ownerUserId: conn.userId,
+            title: msg.title, sessionState: msg.session_state,
+            agentDeviceId: conn.deviceId,
+            parentConvoId: msg.parent_convo_id ?? null,
+            sessionOutcome: msg.session_outcome ?? null,
+            summary: msg.summary ?? null,
+            agentKind: msg.agent_kind ?? null,
+            kind: msg.kind,
+            repo: msg.repo,
+          })
+          const previous = updated.prevSessionState
+          if (previous != null && msg.session_state != null && previous !== msg.session_state) {
+            if (previous === 'running' || previous === 'done' || msg.session_state === 'done') {
+              noteManagedWorkerTransition(db, conn.userId, msg.convo_id)
+            }
+          }
+          return updated
+        })()
         // A framing box taking over the user's Coordinator conversation (a
         // re-paired bridge reclaiming it) makes it live without a hello of
         // its own after: the integration items waiting for one go to it now
@@ -2880,7 +2930,12 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // republished release runs it again, a no-op once it is done.
         if (msg.type === 'prompt_reply') {
           try {
-            const withdrawn = withdrawForQueuedCancel(db, { userId: conn.userId, deviceId: conn.deviceId, convoId: msg.convo_id, sender: publishArgs.sender, payload: msg.payload })
+            const withdrawn = withdrawForQueuedCancel(db, {
+              userId: conn.userId, deviceId: conn.deviceId, convoId: msg.convo_id, sender: publishArgs.sender, payload: msg.payload,
+              onMergeRestored: (id) => emitMarker({ db, hub, pushPipeline, waker }, conn, {
+                item: getItem(db, conn.userId, id), action: 'updated', fallback: false,
+              }),
+            })
             // A shared mission's grantees lose its words too.
             const it = withdrawn && db.prepare('SELECT i.id, i.mission_id, i.consent, i.private FROM item_comments c JOIN items i ON i.id = c.item_id WHERE c.id=?').get(withdrawn)
             if (it?.mission_id && it.consent == null && !it.private) notifyGrantees({ db, hub }, it.mission_id, 'item', it.id)
@@ -2998,12 +3053,17 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // sampled_at_ms, so older limits do not look freshly reported); the
         // clients get the merged row, since they replace the whole box row on
         // each box_status frame. Any other report replaces the row as before.
-        let fan = { reported_at: reportedAt, ...status }
-        if (Object.keys(status).every((k) => k === 'vitals')) {
+        const fan = db.transaction(() => {
           const prior = getDeviceStatus(db, conn.userId, conn.deviceId)
-          mergeDeviceStatus(db, { userId: conn.userId, deviceId: conn.deviceId, status, reportedAt: prior ? prior.reported_at : reportedAt })
-          fan = getDeviceStatus(db, conn.userId, conn.deviceId) || fan
-        } else upsertDeviceStatus(db, { userId: conn.userId, deviceId: conn.deviceId, status, reportedAt })
+          if (Object.keys(status).every((key) => key === 'vitals')) {
+            mergeDeviceStatus(db, { userId: conn.userId, deviceId: conn.deviceId, status, reportedAt: prior?.reported_at ?? reportedAt })
+            if (boxCapacityImproved(prior, status)) expediteCapacityWait(db, conn.userId, conn.deviceId)
+            return getDeviceStatus(db, conn.userId, conn.deviceId) || { reported_at: reportedAt, ...status }
+          }
+          upsertDeviceStatus(db, { userId: conn.userId, deviceId: conn.deviceId, status, reportedAt })
+          if (boxCapacityImproved(prior, status)) expediteCapacityWait(db, conn.userId, conn.deviceId)
+          return { reported_at: reportedAt, ...status }
+        })()
         // The same reading, filed in the usage history (best effort: a
         // failed write must not cost the live report).
         try { recordBoxUsage(db, { userId: conn.userId, deviceId: conn.deviceId, status, now: reportedAt }) }
@@ -3121,8 +3181,13 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         const reportedAt = Date.now()
         const persisted = sanitizeConvoStatus(msg.status, reportedAt)
         if (persisted) {
-          try { upsertConvoStatus(db, { userId: conn.userId, convoId: msg.convo_id, status: persisted, reportedAt }) }
-          catch (e) { console.warn(`status: persist failed for ${msg.convo_id}: ${e.message}`) }
+          try {
+            db.transaction(() => {
+              const prior = convoStatus(db, conn.userId, msg.convo_id)
+              upsertConvoStatus(db, { userId: conn.userId, convoId: msg.convo_id, status: persisted, reportedAt })
+              if (prior?.stall && !persisted.stall) noteManagedWorkerTransition(db, conn.userId, msg.convo_id)
+            })()
+          } catch (e) { console.warn(`status: persist failed for ${msg.convo_id}: ${e.message}`) }
           // Codex's weekly meters, for a box whose box_status carries none
           // (older bridges): see recordSessionUsage.
           try { recordSessionUsage(db, { userId: conn.userId, deviceId: conn.deviceId, status: persisted, now: reportedAt }) }

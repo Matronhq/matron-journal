@@ -485,6 +485,58 @@ CREATE TABLE IF NOT EXISTS projects(
   UNIQUE(user_id, idem_key)
 );
 CREATE INDEX IF NOT EXISTS idx_projects_user_state ON projects(user_id, state);
+-- Opt-in project continuation. The generation stays pending until the
+-- Coordinator acknowledges reconciliation, even if delivery was accepted.
+CREATE TABLE IF NOT EXISTS project_continuation(
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  generation INTEGER NOT NULL DEFAULT 0,
+  ack_generation INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL DEFAULT 0,
+  waiting_capacity INTEGER NOT NULL DEFAULT 0 CHECK(waiting_capacity IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS idx_continuation_due ON project_continuation(next_attempt_at) WHERE generation > ack_generation;
+-- Visibility and Coordinator changes invalidate the old reconciliation
+-- scope. Re-evaluate only their account's managed projects.
+CREATE TRIGGER IF NOT EXISTS continuation_privacy_changed AFTER UPDATE OF private ON devices
+  WHEN OLD.private <> NEW.private
+BEGIN
+  UPDATE project_continuation SET generation=generation+1, next_attempt_at=0, waiting_capacity=0
+    WHERE user_id=NEW.user_id;
+END;
+CREATE TABLE IF NOT EXISTS project_intakes(
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  source_convo_id TEXT NOT NULL,
+  source_seq INTEGER NOT NULL,
+  plan_hash TEXT NOT NULL,
+  result TEXT NOT NULL,
+  PRIMARY KEY(user_id, source_convo_id, source_seq)
+);
+CREATE TABLE IF NOT EXISTS mission_continuation(
+  mission_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS mission_prerequisites(
+  mission_id TEXT NOT NULL REFERENCES mission_continuation(mission_id) ON DELETE CASCADE,
+  prerequisite_mission_id TEXT NOT NULL REFERENCES mission_continuation(mission_id),
+  gate TEXT NOT NULL CHECK(gate IN ('task_done','pr_merged')),
+  check_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+  UNIQUE(mission_id, prerequisite_mission_id, gate, check_item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_prerequisite_item ON mission_prerequisites(check_item_id);
+CREATE TABLE IF NOT EXISTS mission_merge_gates(
+  item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  mission_id TEXT NOT NULL REFERENCES mission_continuation(mission_id) ON DELETE CASCADE,
+  pr TEXT NOT NULL,
+  head TEXT NOT NULL,
+  base TEXT NOT NULL,
+  owner_convo_id TEXT NOT NULL,
+  owner_device_id INTEGER NOT NULL,
+  active INTEGER NOT NULL CHECK(active IN (0,1)),
+  merged_at TEXT,
+  merge_commit TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_active_merge_gate ON mission_merge_gates(mission_id) WHERE active=1;
 -- Read state (spec 2026-09-30 read state). What the user has actually SEEN,
 -- as reported by their client apps: separate from read_marker/unread_count,
 -- which stay the badge's business. Seq ranges per conversation, coalesced on
@@ -1421,6 +1473,18 @@ export function openDb(path) {
     const hadBoxLogins = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='box_logins'").get()
     db.exec(SCHEMA)
     if (!hadBoxLogins) seedBoxLogins(db)
+    const spawnCols = db.prepare('PRAGMA table_info(agent_spawn_requests)').all()
+    if (!spawnCols.some((c) => c.name === 'managed_mission_id')) {
+      db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN managed_mission_id TEXT')
+    }
+    if (!spawnCols.some((c) => c.name === 'dispatch_attempt')) {
+      db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN dispatch_attempt INTEGER')
+    }
+    if (!spawnCols.some((c) => c.name === 'pre_start_bad_workdir')) {
+      db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN pre_start_bad_workdir INTEGER NOT NULL DEFAULT 0')
+    }
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_spawn_managed_attempt
+      ON agent_spawn_requests(user_id, managed_mission_id, dispatch_attempt) WHERE managed_mission_id IS NOT NULL`)
     if (!hadPlainFts) db.exec("INSERT INTO search_fts_plain(search_fts_plain) VALUES('rebuild')")
     // search_messages.is_diff (spec 2026-10-12 unified search): a
     // pre-existing table predates the column and needs the ALTER; SCHEMA's
@@ -2820,6 +2884,57 @@ export function openDb(path) {
   // came through, so the owner's replies reach them (src/federation-contribute.js).
   addCols('items', [['contributor_grant_id', 'TEXT']])
   addCols('fed_replica_items', [['attachments', "TEXT NOT NULL DEFAULT '[]'"]])
+  // The citation covers a single, intact intake. Any material edit, even
+  // one later undone, severs that link but leaves the replay receipt intact.
+  // Install after the migrations for missions.name and project_id.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_sources(
+      project_id TEXT PRIMARY KEY REFERENCES project_continuation(project_id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL,
+      source_convo_id TEXT NOT NULL,
+      source_seq INTEGER NOT NULL,
+      FOREIGN KEY(user_id,source_convo_id,source_seq) REFERENCES project_intakes(user_id,source_convo_id,source_seq)
+    );
+    CREATE TABLE IF NOT EXISTS mission_planned_checks(
+      item_id TEXT PRIMARY KEY,
+      mission_id TEXT NOT NULL REFERENCES mission_continuation(mission_id) ON DELETE CASCADE
+    );
+    CREATE TRIGGER IF NOT EXISTS source_project_edit AFTER UPDATE OF title,body,merged_into ON projects
+    WHEN OLD.title IS NOT NEW.title OR OLD.body IS NOT NEW.body OR OLD.merged_into IS NOT NEW.merged_into BEGIN
+      DELETE FROM project_sources WHERE project_id IN (NEW.id,NEW.merged_into);
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_mission_added AFTER INSERT ON missions BEGIN
+      DELETE FROM project_sources WHERE project_id=NEW.project_id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_mission_removed AFTER DELETE ON missions BEGIN
+      DELETE FROM project_sources WHERE project_id=OLD.project_id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_mission_edit AFTER UPDATE OF title,body,name,project_id ON missions
+    WHEN OLD.title IS NOT NEW.title OR OLD.body IS NOT NEW.body OR OLD.name IS NOT NEW.name OR OLD.project_id IS NOT NEW.project_id BEGIN
+      DELETE FROM project_sources WHERE project_id IN (OLD.project_id,NEW.project_id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_check_edit AFTER UPDATE OF title,body,mission_id,kind ON items
+    WHEN OLD.title IS NOT NEW.title OR OLD.body IS NOT NEW.body OR OLD.mission_id IS NOT NEW.mission_id OR OLD.kind IS NOT NEW.kind BEGIN
+      DELETE FROM project_sources WHERE project_id IN (
+        SELECT m.project_id FROM missions m JOIN mission_planned_checks c ON c.mission_id=m.id WHERE c.item_id=OLD.id
+      );
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_check_removed AFTER DELETE ON items BEGIN
+      DELETE FROM project_sources WHERE project_id IN (
+        SELECT m.project_id FROM missions m JOIN mission_planned_checks c ON c.mission_id=m.id WHERE c.item_id=OLD.id
+      );
+      DELETE FROM mission_planned_checks WHERE item_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_edge_added AFTER INSERT ON mission_prerequisites BEGIN
+      DELETE FROM project_sources WHERE project_id=(SELECT project_id FROM missions WHERE id=NEW.mission_id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_edge_edit AFTER UPDATE ON mission_prerequisites BEGIN
+      DELETE FROM project_sources WHERE project_id IN (SELECT project_id FROM missions WHERE id IN (OLD.mission_id,NEW.mission_id));
+    END;
+    CREATE TRIGGER IF NOT EXISTS source_edge_removed AFTER DELETE ON mission_prerequisites BEGIN
+      DELETE FROM project_sources WHERE project_id=(SELECT project_id FROM missions WHERE id=OLD.mission_id);
+    END;
+  `)
   // Unified search's tracker mirror (spec 2026-10-12 unified search §1).
   // Must stay LAST: it reads columns added by every migration above (e.g.
   // missions.name), and its triggers must be reinstalled after any table

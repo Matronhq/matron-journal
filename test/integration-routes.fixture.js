@@ -194,14 +194,18 @@ export const ROUTES = [
   gated('GET', '/missions/:id', TEXT),
   gated('PATCH', '/missions/:id', TEXT),
   gated('POST', '/missions/:id/join'),
+  gated('POST', '/missions/:id/join-spawn'),
   gated('POST', '/missions/:id/leave'),
   gated('POST', '/missions/:id/close', { ...TEXT, note: 'a 409 lists the open items\' titles' }),
 
   // ---- gated: projects (projects-http.js) ----------------------------------
   gated('GET', '/projects', { ...TEXT, note: 'card fields: waiting_on title' }),
   gated('POST', '/projects'),
+  gated('POST', '/projects/intakes'),
+  gated('GET', '/projects/continuation'),
   gated('GET', '/projects/:id', { ...TEXT, note: 'needs_you titles' }),
   gated('PATCH', '/projects/:id'),
+  gated('POST', '/projects/:id/continuation'),
   gated('POST', '/projects/:id/close'),
   gated('POST', '/projects/:id/merge'),
   gated('GET', '/projects/:id/feed', { ...TEXT, note: 'decisions: title and answer; files' }),

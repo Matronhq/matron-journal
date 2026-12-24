@@ -2172,7 +2172,7 @@ The card sits in one conversation's timeline and is easy to lose; the Decisions 
 
 **The item is the user's alone — invisible to every agent, in every state.** Its body carries the very text the card withholds from agents (`isClientOnlyEvent`), so `isConsentMirror` (`src/items.js`: `items.consent` is `'spawn'` or `'chat'`, set at creation and carried on the item itself — never derived from the row pointing at it, which a renewed chat ask re-points and a device revoke cascades away) makes it a 404 for agent callers on `GET /items/:id` and on every mutation route, and absent from `GET /items` (`excludeConsent`), private agents included. Its `created`/`closed` markers carry `consent: 'spawn'` and are therefore client-only too (`isClientOnlyEvent` covers `item` markers with a `consent` key): no agent hears of the item live, on replay, or through message reads. The asking agent, if prompt-injected, can neither rewrite the task the user reads there nor close it out of the open list. A client's hand-close is still the user's own call.
 
-**Answering on the item.** A tap on the item's Approve or Decline (`POST /items/:id/comments` with `action`, from a client) is the same answer as the card's: `consentItemTapAnswer` (`src/consent-answer.js`) finds the ask from the row whose `item_id` is this item — never from the item's agent-written link — and calls `answerSpawnAsk` or `answerChatAsk` with `decidedBy: {kind: 'user', deviceId}`, exactly as `POST /agent-spawn/answer` and `POST /agent-chat/answer` do. Same claim, same orchestration, same item close and markers (a chat close carries `consent_ask` and `consent_outcome`, so every app settles the card), same frame to the asker. The response is `{item, ok, delivered?}`. A tap on an ask that is no longer waiting — answered on the card, on another device or by the Coordinator, expired, or lost to a racing answer — is `409 {error: 'conflict', reason: 'already_answered', message}`, where `message` is a sentence an app shows as it is: `Already answered: this request was approved.`, `Already answered: this request was declined.`, `This request expired before it was answered.` or `This request is no longer waiting for an answer.` A file transfer's card answers the same way, with the file in place of the request. A label other than Approve or Decline on a waiting ask is `400 unknown_action`. Items filed before the buttons existed get them (`offerConsentActions`, run with the reconcile sweep below) while their ask still waits, with `updated_at` moved so an app's next sync picks them up.
+**Answering on the item.** A tap on the item's Approve or Decline (`POST /items/:id/comments` with `action`, from a client) is the same answer as the card's: `consentItemTapAnswer` (`src/consent-answer.js`) finds the ask from the row whose `item_id` is this item — never from the item's agent-written link — and calls `answerSpawnAsk` or `answerChatAsk` with `decidedBy: {kind: 'user', deviceId}`, exactly as `POST /agent-spawn/answer` and `POST /agent-chat/answer` do. Same claim, same orchestration, same item close and markers (a chat close carries `consent_ask` and `consent_outcome`, so every app settles the card), same frame to the asker. The response is `{item, ok, delivered?}`. A tap on an ask that is no longer waiting — answered on the card, on another device or by the Coordinator, expired, or lost to a racing answer — is `409 {error: 'conflict', reason: 'already_answered', message}`, where `message` is a sentence an app shows as it is: `Already answered: this request was approved.`, `Already answered: this request was declined.`, `This request expired before it was answered.` or `This request is no longer waiting for an answer.` A temporarily blocked managed spawn tap returns HTTP 422 with `detail:'continuation_blocked'` and keeps the item answerable. A file transfer's card answers the same way, with the file in place of the request. A label other than Approve or Decline on a waiting ask is `400 unknown_action`. Items filed before the buttons existed get them (`offerConsentActions`, run with the reconcile sweep below) while their ask still waits, with `updated_at` moved so an app's next sync picks them up.
 
 **The item is a mirror, never a second source of truth.** Answering happens on the card (`POST /agent-spawn/answer`) or on the item's own buttons, through the same path; the row's state machine decides what the item says. The one invariant: **the item is open exactly while the row is `awaiting_user`.** An approval takes the row out of that state at the answer, while its outcome can be minutes away (wake-before-spawn waits for a sleeping box), so the item is settled in two steps, both through `closeSpawnConsentItem`:
 
@@ -2198,7 +2198,7 @@ Because items are user-wide, the parent's task text is readable through `GET /it
 
 ### Answering
 
-**`POST /agent-spawn/answer`** `{request_id, decision: "approve"|"deny", approval?}` — client-only (`403` for agent tokens). A spawn onto a **protected** box is the user's alone to approve and, once the account has an approval key, needs `approval`: a `consent` statement over the subject published on the ask's tracker item (`403 approval_required`, `400 approval_invalid`; see *Approval keys (step-up)* → *Protected boxes*). A decline never needs one. `request_id` must resolve to a **row belonging to the caller's own user**; an unknown row and one owned by another user are indistinguishable (`404 {error:'not_found'}`, never `403` — anti-enumeration). The row must be `state='awaiting_user'` or the call is `409 {error:'conflict'}` (already answered, or never parked). A body carrying `always_allow` at all — any value — is `400 {error:'bad_request'}`.
+**`POST /agent-spawn/answer`** `{request_id, decision: "approve"|"deny", approval?}` — client-only (`403` for agent tokens). A spawn onto a **protected** box is the user's alone to approve and, once the account has an approval key, needs `approval`: a `consent` statement over the subject published on the ask's tracker item (`403 approval_required`, `400 approval_invalid`; see *Approval keys (step-up)* → *Protected boxes*). A decline never needs one. `request_id` must resolve to a **row belonging to the caller's own user**; an unknown row and one owned by another user are indistinguishable (`404 {error:'not_found'}`, never `403` — anti-enumeration). The row must be `state='awaiting_user'` or the call is `409 {error:'conflict'}` (already answered, or never parked). A still-pending managed approval that is temporarily blocked returns HTTP 422 with `{error: 'continuation_blocked', detail: 'continuation_blocked'}`; its consent remains answerable for retry or denial. A body carrying `always_allow` at all — any value — is `400 {error:'bad_request'}`.
 
 - **`deny`** flips the row to `denied` and sends the parent `{kind:'spawn', event:'outcome', request_id, outcome:'declined'}` (if reachable).
 - **`approve`** flips the row to `approved` and then, **for a linked row only** (`link` was `true` on the ask), creates a new `conversations` row owned by the parent and joins the target as a participant — room-first, same ordering rule as agent-chat, so a room-creation failure never leaves a live agent spawned on another box with no channel and no provenance. The room is titled the way a bridge titles its own agent-chat rooms (`D:ab ↔️ E:cd — topic`, see matron-bridge `lib/agent-chat.js` and this repo's `src/room-title.js`): each side is the box letter derived from the parent-visible roster (tag_char honoured) plus the session short the owning bridge baked into that session's title, and a side with no short yet falls back to the device name. At creation the child has no title, so its side is the bare target name; when the child's bridge later publishes a title (`convo_upsert` with `title`), the journal retitles the room with the child's tag and fans a `convo_meta` (`refreshSpawnRoomTitle`, `src/spawns.js`). That short is learned once and frozen on the row (`child_short`), so a later child rename — even one carrying a different short, or none — changes nothing, the same way a bridge room freezes its peer short at creation. Before the `start` RPC is issued, `session_status` and `convo_meta` journal events are broadcast into the new room — the same two frames `convo_upsert` fans for a fresh conversation — so live clients learn the room exists immediately, and they fan to the target agent too, since it is already a joined participant by this point. A **detached row** (the default) mints no room and writes no epitaph on failure: the outcome frame is its whole story. Only then does the journal issue the `start` RPC to the target with `params: {prompt: <task>, workdir: <workdir>, room_id?: <new room id, linked rows only>, from_name?: <parent device's sanitised name>, model?: <the requested model>}`. `from_name` gives the target's opening turn the parent's identity without a separate lookup; it is omitted rather than sent empty if the parent device row is gone by approval time. `model` follows the same omit-when-absent rule — a row that named no model, including any row written before the column existed, sends no key at all. The parent hears one of: `outcome:'started'` (with `child_convo_id`, plus `room_id` for a linked row), `outcome:'failed'` (with `error_code`), or times out to `failed/timeout` if the target never answers.
@@ -5946,6 +5946,12 @@ boxes, their names joined with `", "` in device id order).
 | chat invite or join request | `{op:'chat', ask:'<room_id>/<target_device_id>', box:<the box the invite goes to>, message_sha256:<sha256 of the justification>, decision:'approve'}` |
 | file transfer | `{op:'transfer', ask:<transfer_id>, box:<recipient box>, file_sha256:<the transfer's sha256>, size:<bytes>, decision:'approve'}` |
 
+For a managed spawn the signed subject also includes `params_sha256`.
+This is the SHA-256 of the UTF-8 bytes of compact JSON with the supplied
+nonempty fields in this order — `agent`, `effort`, `mission_num`, `model`,
+`room_id`. The mission number is a JSON number. The Bridge reconstructs
+this digest from the `start_managed` parameters.
+
 `ask` for a chat is the pending row's `id`, the pair the consent link
 `matron://consent/chat/<room>/<device>` and `POST /agent-chat/answer`
 carry: the room and the row's device (the invitee, or for a join the
@@ -5982,7 +5988,7 @@ checked one; every other request is byte for byte what it was before.
 
 | Ask | Where the box finds it |
 |---|---|
-| spawn | the journal's `start` RPC (`from_device_id: 0`): `params.approval`, beside `workdir, prompt, spawn_id, room_id?, from_name?, model?, mission_num?, effort?, agent?` |
+| spawn | the journal's `start` or `start_managed` RPC (`from_device_id: 0`): `params.approval`, beside `workdir, prompt, spawn_id, room_id?, from_name?, model?, mission_num?, effort?, agent?` |
 | chat | the delivered invite frame, top level: `{kind:'invite', event:'request', room_id, …, approval}` or `{kind:'invite', event:'join_request', room_id, from_device_id, from_name, justification, approved_by?, approval}`, delivered at once or on the box's next `hello` |
 | transfer | the `ready` frame's `transfer.approval`, and `approval` on the row in `GET /transfers?for=me` |
 
@@ -5995,8 +6001,8 @@ SHA-256 of `justification`; for a
 transfer `ask` = `transfer.id`, `file_sha256` = `transfer.sha256` (which the
 bytes it downloads must match), `size` = `transfer.size`; and in every case
 `box` is its own name. **Not covered** by the signature, so a box must not
-treat them as approved by the user: for a spawn `room_id`, `from_name`,
-`model`, `mission_num`, `effort` and `agent`; for a chat `topic`,
+treat them as approved by the user: for every spawn `from_name`, and for ordinary
+`start` only, `room_id`, `model`, `mission_num`, `effort` and `agent`; for a chat `topic`,
 `from_name`, `from_device_id` (but for its part in a join request's
 `ask`), `from_convo_id`, `target_convo_id`, `person` and `approved_by`;
 for a transfer `name`, `content_type`, `room_id`, `from_name`,
@@ -7042,7 +7048,8 @@ approved automatically. Spawns and chat invites share one hourly ceiling.
 The ask's causes must resolve through the existing own-ask rules to a verified
 non-routine root: the user's words or an item comment/tap. Missing, unverified
 and routine causes retain the normal approval flow; routine envelopes,
-verification and routine caps are not waived.
+verification and routine caps are not waived. Managed worker spawns share this same setting,
+audit history and hourly ceiling. See Project continuation below.
 
 This opt-in loosens the daily approval policy: automatic approvals bypass the
 rolling daily cap and instead have a ceiling of 60 per user per rolling hour
@@ -7604,6 +7611,117 @@ plus the rollup fields on every route that returns one. `idem_key` and
 
 There is no project marker: the apps refresh `GET /projects` on any
 `mission` marker and while the Projects tab is open.
+
+**Project continuation.** `POST /projects/intakes` lets the current Coordinator file every known outcome
+before assigning work. The calling agent device owns `convo_id`, and
+`source_seq` points to the user's verified input in that conversation. The
+Journal writes the project, unassigned missions, task checks, and prerequisites
+in one transaction. A 201 response includes `project: {id, num}` and
+`outcomes: [{key, id, num, checks: [{key, id, num}]}]`. A replay of the same
+normalized plan returns the same IDs with 200 and `duplicate: true`. Changing
+the plan for that input gives `409 intake_conflict`. A request may name an
+existing open project by number. An unknown or inaccessible project is 404.
+
+```json
+{
+  "convo_id": "coordinator",
+  "source_seq": 12,
+  "causes": [{ "kind": "user_message", "ref": "coordinator:12" }],
+  "project": { "title": "Release a feature" },
+  "outcomes": [
+    { "key": "implementation", "title": "Prepare a pull request",
+      "checks": [{ "key": "verified", "title": "Verify the change" }] },
+    { "key": "guide", "title": "Update the guide" },
+    { "key": "follow-up", "title": "Ship the follow-up", "depends_on": [
+      { "outcome": "implementation", "gate": "task_done", "check": "verified" },
+      { "outcome": "implementation", "gate": "pr_merged" }
+    ] }
+  ]
+}
+```
+
+Outcome and check keys are lowercase slugs up to 40 characters. An intake
+allows 1–24 outcomes, up to 24 checks and 24 prerequisites per outcome, and
+up to 96 checks and 96 prerequisites in total. Prerequisites refer to exact
+keys within the intake. Invalid keys, missing references, duplicate edges,
+and cycles fail before any writes. `task_done` needs the named task closed
+with `resolution: 'done'`. A cancelled, moved, reopened, or missing task
+does not satisfy the gate. Managed missions and prerequisite tasks cannot
+move individually. An allowed whole-project merge preserves the gates.
+
+`GET /projects/:id` adds `continuation: {generation, ack_generation, missions}`
+for visible managed work. Each continuation mission has `id`, `num`, `state`,
+and `blockers`. Its state is `ready`, `blocked`, `assigned`, `awaiting_user`,
+`launching`, `stopped`, or `closed`. It can include a `reason`, `attempt`,
+`spawn_id`, `worker_convo_id`, `worker_state`, `unattached_convo_id`,
+`merge_required`, or `merge`. An open question
+awaiting the user blocks dispatch of its own mission. Idle or reaped workers
+with an active mission link remain assigned. Ordinary projects keep their
+existing detail response.
+
+`POST /projects/:id/continuation` uses one of these operations.
+
+| `op` | Caller | Body fields and result |
+|---|---|---|
+| `bind_pr` | Current Coordinator | `{convo_id, mission, pr, head, base, merge_owner_convo_id}`. `mission` is the upstream mission number. `pr` is a canonical GitHub pull request URL, `head` its commit, and `base` its branch. The response includes `approval_item: {id, num}`. Repeating the active binding returns the original item. A changed scope or owner retires the previous approval. Returning to a retired scope needs a new tap. |
+| `record_merge` | Designated merge owner's conversation and device | `{convo_id, mission, pr, head, base, state: 'MERGED', merged_at, merge_commit}`. The owner checks GitHub and supplies its UTC merge timestamp and commit. Exact replay returns `duplicate: true`. Wrong scope, missing approval, or conflicting evidence is refused. |
+| `ack` | Current Coordinator | `{convo_id, generation, capacity_wait?}`. Returns `{generation, ack_generation, waiting_capacity}`. The Journal acknowledges the current generation after ready work has a persisted dispatch or blocker. A stale ACK leaves newer work pending. `capacity_wait: true` defers retry and leaves the generation pending. |
+
+The user approves only the bound operation and PR/head/base by tapping
+`Approve merge` on its tracker question. Use normal item tap signing when
+the account has approval keys. A typed reply, draft, closed-unmerged PR,
+other head, or mission closure cannot satisfy `pr_merged`. A merge approval
+cannot grant spawn or unrelated consent. A merge time with fractions must be
+at or after the exact tap. GitHub observations in whole seconds can establish
+the same second as the tap, where the subsecond order is unavailable.
+
+The Coordinator reads `GET /projects/continuation?convo_id=…` for pending
+visible projects as `{projects: [{id, num, generation}]}`. Project wakes are
+journal-originated scheduling alerts. They grant no consent and leave the
+generation pending until reconciliation is acknowledged.
+
+**Continuing a project.** The Bridge includes the intake turn's actual
+`causes`. Only a new project filed in one intake with a single matching,
+Journal-verified user input (including a prompt reply) can supply its cause
+to later worker requests. A citation alone does not establish this. Adding
+or moving missions, merging projects, changing project or mission content,
+editing a planned check or changing dependencies permanently breaks the
+association. Task completion and status updates leave it intact.
+
+The Coordinator sends `project_spawn_request` with the usual spawn fields,
+`mission_num`, the displayed `dispatch_attempt` and the dispatch turn's
+causes. The original user turn, or a Projects wake (`alert` with ref
+`project_continuation`) while reconciliation is pending, can use the intake
+cause. The Journal checks the original input against its current clock.
+The 48-hour window runs from the user's action. A restart, wake, capacity
+delay or retry never extends it.
+
+Automatic answers require the existing Coordinator opt-in and consent,
+the user's own online box, neither device protected or user-only, and
+room in the shared hourly limit. Other requests, including unknown,
+expired, mixed, integration or peer origins, use the normal user card.
+Replay returns the same request and cannot promote a waiting card.
+A temporarily blocked manual approval returns HTTP 422 with
+`{error: 'continuation_blocked', detail: 'continuation_blocked'}`. Keep the request answerable. The user
+may deny it or retry approval after the blocker clears. The merge
+decision stays separate. Withdrawing the tap or cancelling a merge question
+requires a fresh approval even if the question is reopened.
+
+The target must advertise `managed_start`. On `start_managed` it reserves
+the worker with `POST /missions/:id/join-spawn` and `{convo_id, spawn_id}`
+before opening the task turn. The Journal rechecks current assignment,
+Coordinator, ownership, privacy, readiness and automatic eligibility.
+A retry rechecks those gates and can confirm only the same child.
+If protection now requires a signature, an unsigned answer cannot start work. A refused reservation stops the
+provisional worker. Only a matching start receipt confirms launch.
+If the receipt is lost the attempt remains recorded, preventing a second
+worker from opening. Reconcile from project detail before acting again.
+A confirmed `bad_workdir` response before any reservation can expose the
+next sequential dispatch attempt as ready, with reason `bad_workdir`.
+Correct the invalid folder before sending a fresh request with that
+displayed attempt. Earlier attempts replay their original outcome. The
+fresh request undergoes the ordinary policy, approval and readiness checks.
+Denied, expired, uncertain or reserved attempts do not permit this recovery.
 
 **Timeline.** `src/timeline-http.js` (reads) and `src/week-stories.js`
 (the Coordinator's write), with one project's page and history in

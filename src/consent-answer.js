@@ -11,7 +11,7 @@
 import { answerParkedInvite, getParticipant } from './participants.js'
 import { closeChatConsentItem, closeSpawnConsentItem, CONSENT_ACTIONS } from './consent-items.js'
 import { deliverPendingInvites } from './invite-delivery.js'
-import { getSpawn, denySpawn, claimApprove, approveSpawn, emitSpawnOutcome } from './spawns.js'
+import { getSpawn, denySpawn, claimApprove, approveSpawn, emitSpawnOutcome, managedSpawnCanStart, managedStartFeature, managedAutoRoot } from './spawns.js'
 import { wakeIfOffline } from './wake.js'
 import { appendAndBroadcast } from './journal.js'
 import { recordConsentDecision, CONSENT_DECISION_EVENT_TYPE } from './consent.js'
@@ -30,6 +30,9 @@ import { integrationAskRefusal } from './cause-hops.js'
 // applied, else the {status, body} to answer. Exported for the transfer
 // kind (src/transfer-consent.js).
 export const CONFLICT = Object.freeze({ ok: false, status: 409, body: { error: 'conflict' } })
+const CONTINUATION_BLOCKED = Object.freeze({
+  ok: false, status: 422, body: { error: 'continuation_blocked', detail: 'continuation_blocked' },
+})
 export function guardedApprove(db, check, apply) {
   try {
     db.transaction(() => {
@@ -164,7 +167,7 @@ export function answerChatAsk({ db, hub, waker, journalHost = null, securityLog 
   return { status: 200, body: { ok: true, delivered } }
 }
 
-export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, spawnWakeWaitMs, journalHost = null, securityLog }, { userId, requestId, decision, decidedBy, approval = null }) {
+export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, spawnWakeWaitMs, journalHost = null, securityLog }, { userId, requestId, decision, decidedBy, approval = null, onApproved = null }) {
   const row = getSpawn(db, requestId)
   // Unknown id and another user's row are indistinguishable.
   if (!row || row.user_id !== userId) return { status: 404, body: { error: 'not_found' } }
@@ -200,6 +203,20 @@ export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, sp
         const r = integrationAskRefusal(db, { userId, causes: now.causes, createdAt: now.created_at, convoId: now.from_convo_id, askerDeviceId: now.from_device_id })
         if (r) return r
       }
+      if (now.managed_mission_id && decidedBy?.kind !== 'user') {
+        // Only the Journal's automatic path can inherit project provenance.
+        const root = automatic && managedAutoRoot(db, now)
+        if (!root || root.kind !== decidedBy.causeKind || root.ref !== decidedBy.causeRef) {
+          return { ok: false, status: 403, body: { error: 'forbidden', detail: 'managed_spawn_requires_user' } }
+        }
+      }
+      if (!managedSpawnCanStart(db, now)) return CONTINUATION_BLOCKED
+      // A sleeping box can return on an older Bridge. Leave the card and
+      // signature unspent until the live target can reserve the worker.
+      if (now.managed_mission_id && !managedStartFeature(hub.rpcTarget(userId, now.target_device_id)?.features)) {
+        wakeIfOffline({ db, hub, waker }, userId, now.target_device_id)
+        return CONTINUATION_BLOCKED
+      }
       return consentApproval({ db, journalHost }, userId, decidedBy, 'spawn', now, approval)
     },
     (signed) => {
@@ -212,6 +229,11 @@ export function answerSpawnAsk({ db, hub, broker, waker, spawnStartTimeoutMs, sp
     })
   if (refused) return refused
   if (automatic) decidedBy = { ...decidedBy, recorded: true }
+  // The managing Bridge needs the committed state before any worker outcome,
+  // even when a start fails synchronously.
+  if (onApproved) {
+    try { onApproved() } catch (err) { console.error('spawn approval acknowledgement failed', err) }
+  }
   recordApproved({ db, securityLog }, userId, 'spawn_approved', decidedBy, boxTarget(db, row.target_device_id))
   // The ask stopped waiting at the claim, so its tracker item closes now —
   // not at the outcome, which can be minutes away when the target box has
@@ -271,5 +293,12 @@ const staleTap = (state) => ({ status: 409, body: { error: 'conflict', reason: '
 // The answer lost a race (another device, the card or the Coordinator got
 // there first): the same 409, saying how the ask ended.
 function withStaleMessage(r, stateNow) {
+  if (r.status === 422 && r.body?.detail === 'continuation_blocked') return {
+    status: r.status,
+    body: {
+      ...r.body, reason: 'continuation_blocked',
+      message: 'This launch cannot start right now. Review the project before trying again.',
+    },
+  }
   return r.status === 409 ? staleTap(stateNow()) : r
 }

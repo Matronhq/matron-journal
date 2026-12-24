@@ -168,6 +168,14 @@ export function spawnConsentClosing({ outcome, errorCode, roomId, modelFallback 
   }
 }
 
+// A reservation can outlive a lost start receipt. Do not promise that
+// the worker never opened its task when all we know is that it joined.
+export function unconfirmedStartNote(row) {
+  return row?.managed_mission_id && row.child_convo_id
+    ? 'The worker start was not confirmed. Check the existing worker before assigning a replacement.'
+    : null
+}
+
 // What a spawn's outcome adds to an item its approval already closed: how
 // the start went. Null for an outcome that says nothing new (a decline or
 // an expiry closes the item itself, and one the user closed by hand first
@@ -192,46 +200,42 @@ export function spawnConsentFollowUp({ outcome, errorCode, roomId, modelFallback
 // second unread for one ask.
 const quietPush = { onAppend() {} }
 
-// File the mirror of a freshly parked spawn ask. Best-effort by contract —
-// the card is already journaled and the row parked, so a tracker failure
-// is logged and the ask proceeds without an item (the row's item_id stays
-// NULL and every outcome path tolerates that). `card` is the consent
-// card's payload, already sanitised; `fromName` is the connection's name,
-// the card's own sender. Returns the item, or null.
-export function fileSpawnConsentItem({ db, hub }, { userId, fromDeviceId, fromName, fromConvoId, spawnId, card }) {
+// Persist the tracker mirror and its ask link together. A managed spawn
+// includes both in the same transaction as the client consent card.
+export function persistSpawnConsentItem(db, { userId, fromDeviceId, fromConvoId, spawnId, card }) {
+  const fields = spawnConsentItemFields(card)
+  return db.transaction(() => {
+    const su = consentStepUp(db, userId, 'spawn', db.prepare('SELECT * FROM agent_spawn_requests WHERE id=?').get(spawnId))
+    const { item } = createItem(db, {
+      userId, kind: 'question', ...fields, actions: [...CONSENT_ACTIONS], awaiting: 'user',
+      stepUp: !!su, subject: su?.subject ?? null,
+      // A time-limited ask belongs at the top of the list.
+      position: 'top',
+      originConvoId: fromConvoId, originDeviceId: fromDeviceId, createdBy: 'agent', consent: 'spawn',
+      // HTTP idempotency keys include their device prefix.
+      idemKey: `consent:spawn:${spawnId}`,
+    })
+    const linked = db.prepare('UPDATE agent_spawn_requests SET item_id=? WHERE id=? AND item_id IS NULL').run(item.id, spawnId).changes
+    if (!linked) throw new Error(`spawn row ${spawnId} is gone or already has an item`)
+    return item
+  })()
+}
+
+// An ordinary spawn still files its mirror best-effort after the card.
+export function fileSpawnConsentItem({ db, hub }, fields) {
   try {
-    const fields = spawnConsentItemFields(card)
-    // Create and link as ONE transaction (createItem's own nests as a
-    // savepoint): an item without its row pointer would be an open
-    // question nothing ever closes. The marker stays outside, as every
-    // item write keeps it (items-http.js: never advertise a write that
-    // then rolls back).
-    const item = db.transaction(() => {
-      // Aimed at a protected box (src/consent-subject.js): the item says
-      // the approval needs a signature, and over what.
-      const su = consentStepUp(db, userId, 'spawn', db.prepare('SELECT * FROM agent_spawn_requests WHERE id=?').get(spawnId))
-      const { item } = createItem(db, {
-        userId, kind: 'question', ...fields, actions: [...CONSENT_ACTIONS], awaiting: 'user',
-        stepUp: !!su, subject: su?.subject ?? null,
-        // A time-limited ask belongs at the top of the list, not under
-        // everything the user has been putting off.
-        position: 'top',
-        originConvoId: fromConvoId, originDeviceId: fromDeviceId, createdBy: 'agent', consent: 'spawn',
-        // Namespaced apart from HTTP idempotency keys, which are always
-        // `<device id>:<key>` (http-who.js idemKeyOf).
-        idemKey: `consent:spawn:${spawnId}`,
-      })
-      const linked = db.prepare('UPDATE agent_spawn_requests SET item_id=? WHERE id=? AND item_id IS NULL').run(item.id, spawnId).changes
-      if (!linked) throw new Error(`spawn row ${spawnId} is gone or already has an item`)
-      return item
-    })()
-    const who = { kind: 'agent', userId, deviceId: fromDeviceId, name: fromName }
-    emitMarker({ db, hub, pushPipeline: quietPush, waker: null }, who, { item, action: 'created', by: 'agent', fallback: false, extra: { consent: 'spawn' } })
+    const item = persistSpawnConsentItem(db, fields)
+    publishSpawnConsentItem({ db, hub }, { ...fields, item })
     return item
   } catch (err) {
     console.error('consent item: filing failed (the card and the spawn row stand)', err)
     return null
   }
+}
+
+export function publishSpawnConsentItem({ db, hub }, { userId, fromDeviceId, fromName, item }) {
+  const who = { kind: 'agent', userId, deviceId: fromDeviceId, name: fromName }
+  emitMarker({ db, hub, pushPipeline: quietPush, waker: null }, who, { item, action: 'created', by: 'agent', fallback: false, extra: { consent: 'spawn' } })
 }
 
 // Settle the mirror from the spawn row's progress. Called with 'approved'
@@ -255,6 +259,7 @@ export function closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCo
     const targetName = sanitizePeerText(db.prepare('SELECT name FROM devices WHERE id=?').get(row.target_device_id)?.name, PEER_NAME_CAP)
       || `box ${row.target_device_id}`
     const decidedBy = row.answered_by === 'coordinator' ? { reason: row.answer_reason } : null
+    const uncertain = outcome === 'failed' ? unconfirmedStartNote(row) : null
     const c = spawnConsentClosing({ outcome, errorCode, roomId, modelFallback }, { targetName, link: !!row.link, decidedBy })
     // The note's device: the tapping client for a user decision, the
     // Coordinator's box for its decision, the asking box otherwise.
@@ -268,10 +273,12 @@ export function closeSpawnConsentItem({ db, hub }, requestId, { outcome, errorCo
       if (name) emitMarker({ db, hub, pushPipeline: quietPush, waker: null }, { kind: 'agent', userId: row.user_id, deviceId: row.from_device_id, name }, { item, action, comment, by, fallback: false, extra: { consent: 'spawn' } })
       else console.error(`consent item: asking device ${row.from_device_id} is gone; item ${row.item_id} ${action} without a live marker`)
     }
-    const out = closeItem(db, { userId: row.user_id, itemId: row.item_id, resolution: c.resolution, author: c.author, deviceId, comment: c.comment })
+    const out = closeItem(db, {
+      userId: row.user_id, itemId: row.item_id, resolution: c.resolution, author: c.author, deviceId, comment: uncertain ?? c.comment,
+    })
     if (out) { mark(out.item, 'closed', out.comment, c.author); return true }
     // Already closed: the start's result is the one thing still to say.
-    const followUp = spawnConsentFollowUp({ outcome, errorCode, roomId, modelFallback }, { targetName, link: !!row.link })
+    const followUp = uncertain ?? spawnConsentFollowUp({ outcome, errorCode, roomId, modelFallback }, { targetName, link: !!row.link })
     if (!followUp) return false
     const note = addComment(db, { userId: row.user_id, itemId: row.item_id, author: 'agent', deviceId: row.from_device_id, body: followUp })
     if (!note) return false

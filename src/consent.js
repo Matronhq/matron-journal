@@ -15,6 +15,7 @@ import { isPrivateDevice } from './db.js'
 import { privateOwnedConvo } from './privacy.js'
 import { transferRecipients, parseFindings } from './transfers.js'
 import { consentStepUp, chatAskRow } from './consent-subject.js'
+import { getAutoApproveCoordinatorSpawns } from './settings.js'
 
 export const CONSENT_REASON_MAX = 200
 export const CONSENT_DAILY_CAP_DEFAULT = 20
@@ -202,7 +203,7 @@ export function transferAskInvolvesPrivate(db, userId, row) {
 // device takes part in, for an ordinary Coordinator.
 export function listPendingAsks({ db, hub, waker }, userId, { excludePrivate = false } = {}) {
   const spawns = db.prepare(`
-    SELECT r.id, r.from_device_id, r.from_convo_id, r.target_device_id, r.workdir, r.task, r.topic, r.model, r.effort, r.agent, r.link, r.mission_num, r.causes, r.created_at,
+    SELECT r.id, r.from_device_id, r.from_convo_id, r.target_device_id, r.workdir, r.task, r.topic, r.model, r.effort, r.agent, r.link, r.mission_num, r.managed_mission_id, r.room_id, r.causes, r.created_at,
            fd.name AS from_name, td.name AS target_name, fc.title AS from_convo_title, i.num AS item_num
     FROM agent_spawn_requests r
     LEFT JOIN devices fd ON fd.id = r.from_device_id
@@ -300,6 +301,16 @@ export const AUTO_APPROVE_WINDOW_MS = 60 * 60 * 1000
 export const AUTO_APPROVE_HOURLY_CAP = 60
 export function autoApprovalsSince(db, userId, since) {
   return db.prepare("SELECT COUNT(*) c FROM consent_decisions WHERE user_id=? AND kind IN ('spawn','chat') AND decision='approve' AND reason=? AND created_at>?").get(userId, AUTO_APPROVE_REASON, since).c
+}
+
+// Shared policy for ordinary and managed Coordinator asks. After a durable
+// approval, recheck settings and device restrictions without counting the
+// approval against its own already-debited hourly allowance.
+export function coordinatorAutoAllowed(db, userId, { fromConvoId, userOnly, admission = true }) {
+  return !!fromConvoId && getAutoApproveCoordinatorSpawns(db, userId)
+    && getConsentEnabled(db, userId) && getCoordinatorConvoId(db, userId) === fromConvoId
+    && !userOnly()
+    && (!admission || autoApprovalsSince(db, userId, Date.now() - AUTO_APPROVE_WINDOW_MS) < AUTO_APPROVE_HOURLY_CAP)
 }
 
 export function coordinatorApprovalsSince(db, userId, since, { kind = null } = {}) {

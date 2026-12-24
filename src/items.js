@@ -7,6 +7,7 @@ import { sharedConvoSql, grantedMissionSql } from './visibility.js'
 import { blobImageDims, isPrivateDevice } from './db.js'
 import { yieldTurn } from './background.js'
 import { presentWithdrawn } from './withdrawn-comments.js'
+import { assertContinuationItemTap, assertContinuationItemUpdate, markContinuationItem, markContinuationQuestion } from './project-continuation.js'
 import { listReplicaItems } from './federation-replica.js'
 import { validSubject } from './approvals.js'
 import { hasActiveKey } from './approval-keys.js'
@@ -582,7 +583,9 @@ export function createItem(db, {
     // voice notes for transcription exactly like a comment's (null without
     // attachments, and on a duplicate — a replay queues nothing).
     const bodyComment = bodyCommentId ? commentById(db, bodyCommentId) : null
-    return { item: getItem(db, userId, id), bodyComment, duplicate: false }
+    const item = getItem(db, userId, id)
+    if (item.awaiting === 'user') markContinuationQuestion(db, userId, item)
+    return { item, bodyComment, duplicate: false }
   })()
 }
 
@@ -1034,6 +1037,7 @@ export function addComment(db, { userId, itemId, author, deviceId, convoId = nul
       if (!asked) throw new Error('unknown_action')
     }
     const answered = asked ?? row
+    assertContinuationItemTap(db, row, action, asked)
     if (action != null || selected != null) {
       const offered = parseJson(answered.actions, [])
       if (selected != null) {
@@ -1110,7 +1114,12 @@ export function addComment(db, { userId, itemId, author, deviceId, convoId = nul
       if (asked) db.prepare('UPDATE item_comments SET chosen_action=?, chosen_actions=? WHERE id=?').run(action, chosen, asked.id)
       else if (!keepStatus) db.prepare('UPDATE items SET chosen_action=?, chosen_actions=? WHERE id=?').run(action, chosen, itemId)
     }
-    return { item: getItem(db, userId, itemId), comment, duplicate: false }
+    if (author === 'user' && !keepStatus && ((action != null && !asked) || row.state === 'closed')) {
+      markContinuationItem(db, userId, itemId, { action: asked ? null : action, wasReopened: row.state === 'closed' })
+    }
+    const item = getItem(db, userId, itemId)
+    if (item.kind !== row.kind || item.awaiting !== row.awaiting || item.state !== row.state) markContinuationQuestion(db, userId, item)
+    return { item, comment, duplicate: false }
   })()
 }
 
@@ -1168,6 +1177,8 @@ export function closeItem(db, { userId, itemId, resolution, author, deviceId, co
     if (!row || row.state === 'closed') return null
     const to = { state: 'closed', resolution, awaiting: null }
     db.prepare("UPDATE items SET state='closed', resolution=?, awaiting=NULL, closed_at=?, updated_at=? WHERE id=?").run(resolution, now, now, itemId)
+    markContinuationItem(db, userId, itemId)
+    markContinuationQuestion(db, userId, row)
     const c = insertComment(db, { itemId, userId, author, deviceId, convoId, kind: 'status', body: comment, attachments: [], meta: { ...meta, from: statusOf(row), to }, idemKey: null, sourceDeviceId, now })
     return { item: getItem(db, userId, itemId), comment: c }
   })()
@@ -1180,6 +1191,8 @@ export function reopenItem(db, { userId, itemId, author, deviceId, convoId = nul
     const awaiting = row.kind === 'decision' ? null : defaultAwaiting(row.kind)
     const to = { state: 'open', resolution: null, awaiting }
     db.prepare("UPDATE items SET state='open', resolution=NULL, awaiting=?, closed_at=NULL, updated_at=? WHERE id=?").run(awaiting, now, itemId)
+    markContinuationItem(db, userId, itemId)
+    markContinuationQuestion(db, userId, row)
     // A reopened notice is unread again: its Seen button goes back live.
     if (row.kind === 'notice') db.prepare('UPDATE items SET chosen_action=NULL, chosen_actions=NULL WHERE id=?').run(itemId)
     const c = insertComment(db, { itemId, userId, author, deviceId, convoId, kind: 'status', body: comment, attachments: [], meta: { ...meta, from: statusOf(row), to }, idemKey: null, sourceDeviceId, now })
@@ -1196,6 +1209,7 @@ export function updateItem(db, { userId, itemId, fields, missionId, now = Date.n
   return db.transaction(() => {
     const row = ownedRow(db, userId, itemId)
     if (!row) return null
+    assertContinuationItemUpdate(db, row, fields, missionId)
     const sets = ['updated_at=?']
     const args = [now]
     if (missionId !== undefined) { sets.push('mission_id=?'); args.push(missionId) }
@@ -1245,7 +1259,10 @@ export function updateItem(db, { userId, itemId, fields, missionId, now = Date.n
     }
     if (fields.step_up !== false && fields.subject !== undefined) { sets.push('subject=?'); args.push(JSON.stringify(fields.subject)) }
     db.prepare(`UPDATE items SET ${sets.join(', ')} WHERE id=?`).run(...args, itemId)
-    return getItem(db, userId, itemId)
+    const item = getItem(db, userId, itemId)
+    if (item.mission_id !== row.mission_id) markContinuationQuestion(db, userId, row)
+    if (item.mission_id !== row.mission_id || item.awaiting !== row.awaiting) markContinuationQuestion(db, userId, item)
+    return item
   })()
 }
 

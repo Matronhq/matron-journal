@@ -10,6 +10,7 @@ import { MESSAGE_TYPES_SQL } from './message-types.js'
 import { insertDefaultProject } from './default-project.js'
 import { MISSION_NAME_MAX, recomputeConvoTitle, recomputeMissionTitles } from './convo-title.js'
 import { activateLink, endLink, hasActiveLink, linkRow, nextCurrent, topLevelActiveCount } from './mission-links.js'
+import { managedDispatchGate, managedMission, managedPrerequisitesMet, markMissionContinuation } from './project-continuation.js'
 import { INTEGRATION_META, notIntegrationFiledSql, feedSieveSql } from './integration-text.js'
 
 export const MILESTONE_KINDS = ['user_input', 'progress']
@@ -485,13 +486,14 @@ export function conversationMissions(db, userId, convoId, { excludePrivateOwned 
 // the return value stays the mission row every caller already reads.
 export function updateMission(db, { userId, missionId, fields, statusWriter = null, excludePrivateOwned = false, onRetitled = null }) {
   return db.transaction(() => {
-    const cur = db.prepare('SELECT state FROM missions WHERE id=? AND user_id=?').get(missionId, userId)
+    const cur = db.prepare('SELECT state,project_id FROM missions WHERE id=? AND user_id=?').get(missionId, userId)
     if (!cur) return null
     // Refiling (spec 2026-09-30 §4.2) stays legal on a closed mission — a
     // finished mission must stay correctable, like an item's move target —
     // but nothing else about it changes.
     const onlyProject = Object.keys(fields).length > 0 && Object.keys(fields).every((k) => k === 'projectId')
     if (cur.state === 'closed' && !onlyProject) throw new Error('closed')
+    if (fields.projectId !== undefined && fields.projectId !== cur.project_id && managedMission(db, userId, missionId)) throw new Error('continuation_managed')
     const ts = now()
     const sets = []; const args = []
     if (fields.title !== undefined) { sets.push('title=?'); args.push(fields.title) }
@@ -542,9 +544,15 @@ export function joinMission(db, { userId, missionId, convoId, how = 'joined', ex
       const renamed = role === undefined ? null : recomputeConvoTitle(db, convoId)
       return { mission: getMission(db, userId, m.id, { excludePrivateOwned }), action: null, retitled: renamed ? [renamed] : [], role: linkRow(db, m.id, convoId)?.role ?? null }
     }
+    if (!active && convo.parent_convo_id == null) {
+      if (!managedPrerequisitesMet(db, userId, m.id)) throw new Error('continuation_blocked')
+      const gate = how === 'joined' ? managedDispatchGate(db, userId, m.id) : null
+      if (gate && !gate.ok) throw new Error('continuation_blocked')
+    }
     if (!active && convo.parent_convo_id == null && topLevelActiveCount(db, m.id) >= CONVOS_MAX) throw new Error('too_many_convos')
     const ts = now()
     activateLink(db, { missionId: m.id, convoId, userId, how, ts })
+    if (!active && convo.parent_convo_id == null) markMissionContinuation(db, userId, m.id)
     setRole()
     db.prepare('UPDATE conversations SET mission_id=? WHERE id=? AND owner_user_id=?').run(m.id, convoId, userId)
     const repointed = repointItems(db, userId, convoId, m.id, ts)
@@ -573,6 +581,7 @@ export function leaveMission(db, { userId, missionId, convoId, excludePrivateOwn
     }
     const ts = now()
     endLink(db, { missionId: m.id, convoId, ts })
+    markMissionContinuation(db, userId, m.id)
     let current = convo.mission_id ?? null
     const wasCurrent = current === m.id
     if (wasCurrent) {
@@ -627,6 +636,7 @@ export function closeMission(db, { userId, missionId, by, summary, closedConvoId
     const ts = now()
     db.prepare(`UPDATE missions SET state='closed', close_summary=?, closed_by=?, closed_convo_id=?, closed_over_open_items=?, closed_at=?, updated_at=?
       WHERE id=?`).run(summary, by, closedConvoId, open.length, ts, ts, m.id)
+    markMissionContinuation(db, userId, m.id)
     return { mission: getMission(db, userId, m.id, { excludePrivateOwned }), openItemNums: open.map((i) => i.num) }
   })()
 }

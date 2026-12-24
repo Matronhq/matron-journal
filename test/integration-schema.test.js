@@ -254,12 +254,20 @@ test('cleanDisplayName: collapse, trim, alphabet and the 80 limit', () => {
 test('two openers migrating the same old database at once both succeed', async (t) => {
   const { spawn } = await import('node:child_process')
   const dbPath = tmpDb(t)
+  const rewind = (db) => {
+    makeLegacy(db)
+    db.exec(`
+      DROP INDEX idx_spawn_managed_attempt;
+      ALTER TABLE agent_spawn_requests DROP COLUMN managed_mission_id;
+      ALTER TABLE agent_spawn_requests DROP COLUMN dispatch_attempt;
+    `)
+  }
   let db = openDb(dbPath)
   const alice = await createUser(db, 'alice', 'pw')
   const boxA = createAgent(db, alice.id, 'box-a')
   upsertConversation(db, { id: 'ca', ownerUserId: alice.id, title: 'A', agentDeviceId: boxA.deviceId })
   const id = createItem(db, { userId: alice.id, kind: 'task', title: 'T', originConvoId: 'ca', originDeviceId: boxA.deviceId, createdBy: 'agent' }).item.id
-  makeLegacy(db)
+  rewind(db)
   db.close()
 
   const dbUrl = new URL('../src/db.js', import.meta.url).href
@@ -276,7 +284,7 @@ test('two openers migrating the same old database at once both succeed', async (
   for (let round = 0; round < 2; round++) {
     if (round > 0) {
       db = openDb(dbPath)
-      makeLegacy(db)
+      rewind(db)
       db.close()
     }
     const at = Date.now() + 1500
@@ -286,6 +294,9 @@ test('two openers migrating the same old database at once both succeed', async (
     assert.ok(devicesSql(db).includes(NEW_CHECK))
     assert.ok(cols(db, 'items').includes('pending_owner'))
     assert.ok(cols(db, 'item_comments').includes('source_device_id'))
+    assert.ok(cols(db, 'agent_spawn_requests').includes('managed_mission_id'))
+    assert.ok(cols(db, 'agent_spawn_requests').includes('dispatch_attempt'))
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name='idx_spawn_managed_attempt'").get())
     assert.equal(db.prepare('SELECT filed_by_device_id AS d FROM items WHERE id=?').get(id).d, boxA.deviceId)
     // The backfill fills only NULLs: a later change sticks.
     db.prepare('UPDATE items SET filed_by_device_id=4242 WHERE id=?').run(id)
