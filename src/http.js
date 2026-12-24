@@ -23,6 +23,7 @@ import { wakeIfOffline, isWakeableAgent, nameClashesForWake } from './wake.js'
 import { handleItemsRoute } from './items-http.js'
 import { restampConsentItems } from './consent-subject.js'
 import { handleMissionsRoute } from './missions-http.js'
+import { handleDocsRoute } from './docs-http.js'
 import { ORIGIN_SIEVE } from './missions.js'
 import { handleSharingRoute } from './sharing-http.js'
 import { handleFederationRoute } from './federation-http.js'
@@ -507,6 +508,7 @@ export function makeHttpHandler({ db, searchReader = null, rateLimiter, loginGua
       // Ahead of the missions routes: /missions/:id/shares is its own surface.
       if (await handleSharingRoute({ db, hub, pushPipeline, waker, broker, spawnStartTimeoutMs, spawnWakeWaitMs, federationContacts, federationGrants }, req, res, url, who)) return
       if (await handlePersonRoomRoute({ db, hub, pushPipeline, waker, broker, spawnStartTimeoutMs, spawnWakeWaitMs }, req, res, url, who)) return
+      if (await handleDocsRoute({ db, hub }, req, res, url, who, { rejectEarly })) return
       if (await handleMissionsRoute({ db, hub, pushPipeline, waker, federationContribute }, req, res, url, who)) return
       if (await handleProjectsRoute({ db, hub }, req, res, url, who)) return
       if (await handleTimelineRoute({ db }, req, res, url, who)) return
