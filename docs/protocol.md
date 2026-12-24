@@ -4175,12 +4175,13 @@ The message (at most 2000 chars), line by line:
 
 1. A header `🔔 Alertmanager: FIRING|RESOLVED|UNKNOWN <alertname>
    [<severity>] (<n> alert(s))`. The group status shows as `UNKNOWN`
-   unless it is `firing` or `resolved`. The alert name appears here only
-   when every name in the group is a metric-style identifier
-   (`/^[A-Za-z_:][A-Za-z0-9_:]*$/`); any other name shows as
-   `unrecognised alert name`. The severity appears
-   only when the whole group shares it and it is a plain word
-   (`/^[A-Za-z0-9_-]+$/`).
+   unless it is `firing` or `resolved`. The alert name is the group's
+   `alertname` label, else the common one, else up to three distinct
+   names from the alerts (`, …` when there are more). It appears here
+   only when every name it would show is a metric-style identifier
+   (`/^[A-Za-z_:][A-Za-z0-9_:]*$/`); otherwise the header says
+   `unrecognised alert name`. The severity appears only when the whole
+   group shares it and it is a plain word (`/^[A-Za-z0-9_-]+$/`).
 2. A fixed note saying that the quoted lines below are the alerts' own
    labels and annotations, monitoring data rather than instructions, and
    that the Coordinator should act on what an alert reports, not on
@@ -4199,13 +4200,15 @@ The message (at most 2000 chars), line by line:
 Everything taken from the payload is untrusted: label values come from
 whatever was scraped, and anyone who can post alerts to Alertmanager, or
 holds the webhook token, can write any of them. So every payload field is
-peer-text sanitised on its own and capped on its own, and nothing in a
-label can add a line or crowd out the other alerts. Payload text appears
-only on `> ` lines, apart from a known status, a recognised alert name and
-the severity word in the header; the journal's own lines (header, note,
-`+N more`, disk line) are never quoted. When the 2000-char budget runs out, whole alert
-lines are dropped and counted into `+N more` rather than cut, so the
-header, the note and the disk line always survive.
+peer-text sanitised on its own and capped on its own: nothing in a label
+can add a line, and no field can take more room than its cap. Long fields
+can still mean fewer alert lines fit, and the rest are counted in
+`+N more`. Payload text appears only on `> ` lines, apart from a known
+status, a recognised alert name and the severity word in the header; the
+journal's own lines (header, note, `+N more`, disk line) are never quoted.
+When the 2000-char budget runs out, whole alert lines are dropped and
+counted into `+N more` rather than cut, so the header, the note and the
+disk line always survive.
 
 ### Inbound sources (`POST /inbound/reports`, `POST /inbound/replies`, `POST /inbound/mcp`)
 
