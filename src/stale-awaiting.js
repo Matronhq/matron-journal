@@ -71,11 +71,13 @@ export const STALE_AWAITING_MAX_AGE_MS = 14 * 86400000
 // overrides it; 0 means at once.
 export const STALE_AWAITING_OFFLINE_MS = 24 * 3600000
 // An item is kept for a box expected back only if the wait ends at least this
-// long before the item's age limit. A day, not a sweep or two: the cap below
-// lets only a few items through per pass, so a backlog needs many passes.
+// long before the item's age limit, and an item this close to the limit is not
+// held up by the cap below: one sweep in its last day is enough. A day, not a
+// sweep or two, so a journal that is down for a while still gets that sweep.
 export const STALE_AWAITING_SPARE_MS = 24 * 3600000
 // At most this many items go back to one user per pass, newest first, so a
-// backlog comes back a few at a time.
+// backlog comes back a few at a time. Items within STALE_AWAITING_SPARE_MS of
+// the age limit go back on top of these.
 export const STALE_AWAITING_PER_USER_CAP = 5
 // After a journal restart the bridges take a moment to reconnect; until then
 // every box looks offline. The first pass waits this long.
@@ -285,7 +287,11 @@ export function runStaleAwaiting({ db, hub, waker = null, holdLabels = [], maxAg
   for (const row of rows) {
     // One item's failure must not cost the others.
     try {
-      if ((perUser.get(row.user_id) ?? 0) >= perUserCap) continue
+      // Close to the age limit, waiting for a later pass could mean never,
+      // so the cap does not hold such an item up. Newest first, these come
+      // after all the others and take none of their places.
+      const lastDay = row.last_activity + maxAgeMs - now <= STALE_AWAITING_SPARE_MS
+      if (!lastDay && (perUser.get(row.user_id) ?? 0) >= perUserCap) continue
       if (heldByLabels(row.labels, holdLabels, now)) continue
       const reason = notRunningReason(hub, row)
       if (!reason) continue

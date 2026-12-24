@@ -4895,9 +4895,12 @@ can't be reached.
 **The Coordinator takes it over** when the user has a Coordinator
 conversation the journal can reach: it exists, is not archived or finished,
 runs on one of the user's agent boxes, and that box is connected, asleep but
-wakeable, or paused on a usage limit. The item's owner moves to it exactly as
-on an accepted handover: `origin_convo_id`, `origin_device_id`,
-`filed_convo_id` (first move only), `awaiting` stays `'agent'`. The journal
+wakeable, or paused on a usage limit. A box that is only "expected back"
+(above) doesn't count as reachable here: while the Coordinator's box is off
+like that, items whose owner is gone for good go back to the user. The item's
+owner moves to the Coordinator exactly as on an accepted handover:
+`origin_convo_id`, `origin_device_id`, `filed_convo_id` (first move only),
+`awaiting` stays `'agent'`. The journal
 writes a status line, `author: agent`, `device_id: 0`: "**Handed over** to
 <Coordinator>, your Coordinator: <old owner> can't be reached (<why>).
 Replies now go to <Coordinator>." Its meta is `{handover: {id: null, stage:
@@ -4934,7 +4937,9 @@ The sweep never moves an item this way when:
   moves work across that line.
 
 Such items go back to the user. At most 5 items per user are acted on per
-pass, newest first, whichever way they go.
+pass, newest first, whichever way they go. Items within a day of the 14-day
+limit are acted on as well, on top of those 5, so none is left behind because
+its turn didn't come in time.
 
 ## Two-factor sign-in
 
