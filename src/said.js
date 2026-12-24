@@ -171,14 +171,17 @@ function voiceNoteForCopy(db, userId, userSender, copy) {
   // together (journal.js append is the only writer and stamps both in one
   // step), so every event after the first older one is older too. A clock
   // stepped back could end the walk early, which only refuses a copy.
+  // The walk reads no payloads; only the user's own files, up to
+  // COPY_SEARCH_LIMIT, are read in full.
   const since = copy.ts - COPY_MAX_GAP_MS
-  const walk = db.prepare(`SELECT * FROM events WHERE convo_id=? AND seq<? AND type IN ('image','file') ORDER BY seq DESC`)
+  const walk = db.prepare(`SELECT seq, ts, sender, type FROM events WHERE convo_id=? AND seq<? AND type IN ('image','file') ORDER BY seq DESC`)
+  const full = db.prepare('SELECT * FROM events WHERE convo_id=? AND seq=?')
   let tried = 0
   for (const r of walk.iterate(copy.convo_id, copy.seq)) {
     if (r.ts < since) break
     if (r.type !== 'file' || r.sender !== userSender) continue
     if (++tried > COPY_SEARCH_LIMIT) break
-    const ev = parse(r)
+    const ev = parse(full.get(copy.convo_id, r.seq))
     if (!isAudio(ev.payload.content_type)) continue
     if (journalTranscript(db, userId, ev) === copied) return ev
   }
