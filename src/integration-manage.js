@@ -42,7 +42,7 @@ import {
   INTEGRATION_SCOPES, cleanDisplayName, insertIntegration, integrationSystem,
   newIntegrationToken, hashIntegrationToken,
 } from './integrations.js'
-import { integrationsEnabled, INTEGRATION_LIMIT_MAX, writesToday, utcDate, utcDayStart } from './integration-api.js'
+import { integrationsEnabled, INTEGRATION_LIMIT_MAX, writesToday, utcDate, utcDayStart, dailyCapsFor } from './integration-api.js'
 import { checkApproval, boundedSubject } from './approval-keys.js'
 import { panicLock } from './panic.js'
 
@@ -283,6 +283,14 @@ function securityEvent(ctx, userId, event, actor, row, { strict = true } = {}) {
 // INTEGRATION_SCOPES order, comma-separated.
 export const createSubject = (slug, scopes) => boundedSubject({ op: 'integration_create', slug, scopes: scopes.join(',') })
 export const scopesSubject = (deviceId, scopes) => boundedSubject({ op: 'integration_scopes', integration: String(deviceId), scopes: scopes.join(',') })
+// A change that raises the push level or a daily cap: everything it ends
+// with, scopes included, so one statement also covers scopes added in the
+// same PATCH. `caps` is the integration's own caps in CAP_KEYS order
+// ("questions=40,notices=50"), empty for the journal's.
+export const limitsSubject = (deviceId, scopes, pushLevel, caps) => boundedSubject({
+  op: 'integration_limits', integration: String(deviceId), scopes: scopes.join(','), push_level: pushLevel,
+  caps: caps == null ? '' : CAP_KEYS.filter((k) => k in caps).map((k) => `${k}=${caps[k]}`).join(','),
+})
 export const rotateSubject = (deviceId) => ({ op: 'integration_rotate', integration: String(deviceId) })
 export const confirmSubject = (deviceId) => ({ op: 'integration_confirm', integration: String(deviceId) })
 
@@ -392,11 +400,24 @@ export function createIntegration(ctx, userId, input, actor, now = Date.now(), {
 
 const PATCH_FIELDS = new Set(['display_name', 'scopes', 'push_level', 'caps'])
 
+// Whether a change gives the integration more reach than it has: the push
+// level from quiet to normal, or a daily cap above the one in force now
+// (its own, else the journal's — clearing a cap lower than the journal's
+// raises it).
+function limitsRaised(db, cur, pushLevel, oldCaps, caps) {
+  if (cur.push_level === 'quiet' && pushLevel === 'normal') return true
+  const was = dailyCapsFor(db, oldCaps)
+  const now = dailyCapsFor(db, caps)
+  return CAP_KEYS.some((k) => now[k] > was[k])
+}
+
 // PATCH: any of display_name, scopes, push_level, caps. One audit row per
 // field that changes; a field set to the value it has changes nothing.
-// A change that adds a scope needs the app's signature over scopesSubject
-// (the scopes it ends with); narrowing, renaming, push level and caps do
-// not. → the view.
+// A change that gives the integration more power needs the app's
+// signature, as creating it did: over limitsSubject when it raises the
+// push level or a daily cap (adding scopes or not), else over scopesSubject
+// (the scopes it ends with) when it adds a scope. Narrowing, renaming and
+// lowering a limit do not. → the view.
 export function updateIntegration(ctx, userId, deviceId, input, actor, now = Date.now(), { approval } = {}) {
   const { db } = ctx
   if (!input || typeof input !== 'object' || Array.isArray(input)) refuse(400, 'bad_request')
@@ -413,6 +434,13 @@ export function updateIntegration(ctx, userId, deviceId, input, actor, now = Dat
     const cur = requireIntegration(db, userId, deviceId)
     requireLive(cur)
     requireEnabled(db)
+    const oldScopes = parseJson(cur.scopes, [])
+    const added = next.scopes === undefined ? [] : next.scopes.filter((s) => !oldScopes.includes(s))
+    const oldCaps = parseJson(cur.caps, null)
+    const pushLevel = next.push_level ?? cur.push_level
+    const caps = next.caps === undefined ? oldCaps : next.caps
+    if (limitsRaised(db, cur, pushLevel, oldCaps, caps)) stepUp(ctx, actor, userId, approval, limitsSubject(deviceId, next.scopes ?? oldScopes, pushLevel, caps))
+    else if (added.length) stepUp(ctx, actor, userId, approval, scopesSubject(deviceId, next.scopes))
     if (next.display_name !== undefined && next.display_name !== cur.display_name) {
       db.prepare('UPDATE integrations SET display_name=? WHERE device_id=?').run(next.display_name, deviceId)
       db.prepare('UPDATE devices SET name=? WHERE id=?').run(next.display_name, deviceId)
@@ -422,10 +450,7 @@ export function updateIntegration(ctx, userId, deviceId, input, actor, now = Dat
       say(db, fan, { userId, convoId: cur.feed_convo_id, type: 'convo_meta', payload: feedMeta({ ...cur, display_name: next.display_name }) })
       logAdmin(db, deviceId, 'rename', actor, { from: cur.display_name, to: next.display_name }, now)
     }
-    const oldScopes = parseJson(cur.scopes, [])
     if (next.scopes !== undefined && JSON.stringify(next.scopes) !== JSON.stringify(oldScopes)) {
-      const added = next.scopes.filter((s) => !oldScopes.includes(s))
-      if (added.length) stepUp(ctx, actor, userId, approval, scopesSubject(deviceId, next.scopes))
       db.prepare('UPDATE integrations SET scopes=? WHERE device_id=?').run(JSON.stringify(next.scopes), deviceId)
       const logId = logAdmin(db, deviceId, 'scopes', actor, { from: oldScopes, to: next.scopes }, now)
       const r = db.prepare('SELECT * FROM integrations WHERE device_id=?').get(deviceId)
@@ -436,7 +461,6 @@ export function updateIntegration(ctx, userId, deviceId, input, actor, now = Dat
       db.prepare('UPDATE integrations SET push_level=? WHERE device_id=?').run(next.push_level, deviceId)
       logAdmin(db, deviceId, 'push_level', actor, { from: cur.push_level, to: next.push_level }, now)
     }
-    const oldCaps = parseJson(cur.caps, null)
     if (next.caps !== undefined && !sameCaps(next.caps, oldCaps)) {
       db.prepare('UPDATE integrations SET caps=? WHERE device_id=?').run(next.caps == null ? null : JSON.stringify(next.caps), deviceId)
       logAdmin(db, deviceId, 'caps', actor, { from: oldCaps, to: next.caps }, now)

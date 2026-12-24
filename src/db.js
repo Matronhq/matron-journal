@@ -554,6 +554,7 @@ CREATE TABLE IF NOT EXISTS routines(
   prompt        TEXT NOT NULL,
   enabled       INTEGER NOT NULL DEFAULT 1,
   origin        TEXT NOT NULL CHECK(origin IN ('seed','user','agent')),
+  origin_private INTEGER NOT NULL DEFAULT 0,
   next_at       INTEGER,
   retry_at      INTEGER,
   last_fired_at INTEGER,
@@ -2520,6 +2521,12 @@ export function openDb(path) {
   const routineCols = db.prepare('PRAGMA table_info(routines)').all()
   if (!routineCols.some((c) => c.name === 'envelope')) {
     db.exec('ALTER TABLE routines ADD COLUMN envelope TEXT')
+  }
+  // A routine created by an agent on a private box: hidden from ordinary
+  // agents, as a memory saved from one is (memories.origin_private, the
+  // same snapshot taken at create). 0 for every routine predating it.
+  if (!routineCols.some((c) => c.name === 'origin_private')) {
+    db.exec('ALTER TABLE routines ADD COLUMN origin_private INTEGER NOT NULL DEFAULT 0')
   }
   // Standing agent-chat consent ("always allow A -> B") is gone: every ask
   // parks for the user now. Dropped rather than left in place, because a

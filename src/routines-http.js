@@ -18,8 +18,10 @@ import { json, readBody } from './http-body.js'
 import { badRequest, notFound, senderOf } from './http-who.js'
 import { closingConvo, refusedCloser, byOf } from './missions-http.js'
 import {
-  validateRoutineFields, createRoutine, updateRoutine, deleteRoutine, getRoutine, listRoutines, markRun, NAME_RE,
+  validateRoutineFields, createRoutine, updateRoutine, deleteRoutine, getRoutine, listRoutines, markRun, privateOrigin, NAME_RE,
 } from './routines.js'
+import { filteredAgent } from './privacy.js'
+import { isPrivateDevice } from './db.js'
 import { emitRoutineMarker } from './routines-marker.js'
 import { coordinatorDevice } from './consent.js'
 import { isProtectedDevice } from './consent-subject.js'
@@ -59,10 +61,20 @@ function unverified(db, who, res, closer) {
   return true
 }
 
+// The routine when the caller may see it: an ordinary agent never sees one
+// created from a private device (the memories rule, src/memories-http.js),
+// and gets the same 404 as for a routine that does not exist.
+function visibleRoutine(db, who, key) {
+  const routine = getRoutine(db, who.userId, key)
+  if (!routine) return null
+  if (filteredAgent(db, who) && privateOrigin(routine)) return null
+  return routine
+}
+
 export async function handleRoutinesRoute(ctx, req, res, url, who) {
   const { db } = ctx
   if (url.pathname === '/routines') {
-    if (req.method === 'GET') { json(res, 200, { routines: listRoutines(db, who.userId) }); return true }
+    if (req.method === 'GET') { json(res, 200, { routines: listRoutines(db, who.userId, { excludePrivateOwned: filteredAgent(db, who) }) }); return true }
     if (req.method !== 'POST') return false
     const body = await readBody(req)
     const closer = gate(db, who, res, body)
@@ -72,7 +84,8 @@ export async function handleRoutinesRoute(ctx, req, res, url, who) {
     if (unverified(db, who, res, closer)) return true
     let routine
     try {
-      routine = createRoutine(db, { userId: who.userId, origin: byOf(who), fields: v.value })
+      const originPrivate = who.kind === 'agent' && isPrivateDevice(db, who.deviceId)
+      routine = createRoutine(db, { userId: who.userId, origin: byOf(who), originPrivate, fields: v.value })
     } catch (err) {
       if (err.message === 'conflict') return conflict(res, 'name')
       if (err.message === 'cap') return conflict(res, 'cap')
@@ -92,7 +105,7 @@ export async function handleRoutinesRoute(ctx, req, res, url, who) {
     const body = await readBody(req)
     const closer = gate(db, who, res, body)
     if (!closer) return true
-    const routine = getRoutine(db, who.userId, key)
+    const routine = visibleRoutine(db, who, key)
     if (!routine) return notFound(res)
     if (unverified(db, who, res, closer)) return true
     const row = { ...routine, user_id: who.userId }
@@ -116,7 +129,7 @@ export async function handleRoutinesRoute(ctx, req, res, url, who) {
     return true
   }
   if (req.method === 'GET') {
-    const routine = getRoutine(db, who.userId, key)
+    const routine = visibleRoutine(db, who, key)
     if (!routine) return notFound(res)
     json(res, 200, { routine })
     return true
@@ -127,6 +140,7 @@ export async function handleRoutinesRoute(ctx, req, res, url, who) {
     if (!closer) return true
     const v = validateRoutineFields(body, { partial: true })
     if (!v.ok || Object.keys(v.value).length === 0) return badRequest(res)
+    if (!visibleRoutine(db, who, key)) return notFound(res)
     if (GATED_FIELDS.some((k) => k in v.value) && unverified(db, who, res, closer)) return true
     let routine
     try {
@@ -146,6 +160,7 @@ export async function handleRoutinesRoute(ctx, req, res, url, who) {
     // routines itself). The marker says who, as for a save.
     const body = await readBody(req)
     if (!gate(db, who, res, body)) return true
+    if (!visibleRoutine(db, who, key)) return notFound(res)
     const routine = deleteRoutine(db, who.userId, key)
     if (!routine) return notFound(res)
     emitRoutineMarker(ctx, who.userId, { routine, action: 'deleted', by: byOf(who), sender: senderOf(db, who) })
