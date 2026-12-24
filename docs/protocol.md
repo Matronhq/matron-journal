@@ -1084,6 +1084,13 @@ Rows from before the stamp carry neither, and don't count.
   wipes its local store, calls `GET /snapshot`, and reconnects with the
   fresh cursor (spec §6). Journal rows are never deleted, so this is an
   efficiency valve, not a data-loss boundary.
+  An agent's gap is what its replay would send: the events after its cursor
+  in its own conversations, the rooms it joined and unowned conversations,
+  not the account's whole gap. A box that slept through a busy day therefore
+  replays its own few events; it gets `snapshot_required` only when those
+  alone are over the limit. Each `snapshot_required` is logged with the
+  device, its kind and sync scope, the cursor, the head, the gap and the
+  limit.
   Clients may send an optional `hello.max_replay` (non-negative integer) to
   lower the replay ceiling to `min(MATRON_MAX_REPLAY, max_replay)` for that
   connection, allowing a snapshot instead of costly per-event replay on
