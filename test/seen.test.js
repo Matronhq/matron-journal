@@ -302,3 +302,36 @@ test('addSeenRanges: a silent event in the gap between two ranges does not keep 
   addSeenRanges(db, alice.id, 'c1', [[b, b]])
   assert.deepEqual(seenRanges(db, alice.id, 'c1'), [[a, b]])
 })
+
+test('listUnseen: a reply naming a prompt by seq settles it only in the prompt\'s own conversation', async () => {
+  const { db, alice, say, later } = await world()
+  const q = say('c1', null, 'agent:ang', 'prompt', { question: 'Pick one', options: ['A', 'B'] })
+  say('c2', null, 'agent:ang', 'prompt_reply', { target_seq: q, choice: 'A' })
+  assert.deepEqual(listUnseen(db, alice.id, { now: later }).entries.map((e) => [e.convo_id, e.seq, e.reasons]), [['c1', q, ['prompt']]])
+})
+
+// The statements listUnseen runs, with the plan SQLite picks for each.
+function plansOf(db, run) {
+  const seen = []
+  const prepare = db.prepare.bind(db)
+  db.prepare = (sql) => { seen.push(sql); return prepare(sql) }
+  try { run() } finally { db.prepare = prepare }
+  return [...new Set(seen)].map((sql) => {
+    const params = (sql.match(/\?/g) ?? []).map(() => 1)
+    return { sql, plan: prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((r) => r.detail).join('; ') }
+  })
+}
+// Walks every event the user has in the window, across all conversations:
+// the user's (user_id, seq) key with no LIMIT 1 (the binary search probe).
+const walksWindow = ({ sql, plan }) => /sqlite_autoindex_events_1 \(user_id=\? AND seq>\?\)/.test(plan) && !/LIMIT 1$/.test(sql.trim())
+
+test('listUnseen: one conversation reads only that conversation; a full listing walks the window once', async () => {
+  const { db, alice, say, later } = await world()
+  say('c1', null, 'agent:ang', 'prompt', { question: 'Allow?', options: ['Yes', 'No'] })
+  say('c1', 'done')
+  upsertConversation(db, { id: 'c1', ownerUserId: alice.id, sessionState: 'waiting' })
+  const one = plansOf(db, () => listUnseen(db, alice.id, { now: later, convoId: 'c1', sender: 'agent:ang', importance: 'all' }))
+  assert.deepEqual(one.filter(walksWindow).map((s) => s.plan), [])
+  const all = plansOf(db, () => listUnseen(db, alice.id, { now: later, importance: 'all' }))
+  assert.equal(all.filter(walksWindow).length, 1, all.filter(walksWindow).map((s) => s.sql).join('\n---\n'))
+})
