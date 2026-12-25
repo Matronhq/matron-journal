@@ -1,3 +1,4 @@
+import { restampAllConsentItems } from './consent-subject.js'
 import { makeWebPushClient, webPushConfigFromEnv } from './webpush.js'
 import { parseStandingChatTargets, STANDING_CHAT_DAILY_CAP_DEFAULT } from './standing-chat-targets.js'
 import http from 'node:http'
@@ -707,6 +708,10 @@ export function startServer({
   warnIfBindTrustsSpoofableIp(bind)
   const resolvedDbPath = dbPath || process.env.MATRON_DB || './matron.db'
   const db = openDb(resolvedDbPath)
+  // An ask filed by an earlier release may carry a subject this one no
+  // longer expects; its item is given the current one before any client
+  // reads it.
+  restampAllConsentItems(db)
   // Token encryption at rest (spec 2026-09-23 tracker web/teams). The
   // option is the test seam; env otherwise. A key that appears after rows
   // exist seals them here, once.
