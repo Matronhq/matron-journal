@@ -218,6 +218,13 @@ export function listProjects(db, userId, { state = null, excludePrivateOwned = f
     .sort((a, b) => (b.last_activity_at - a.last_activity_at) || (b.created_at - a.created_at))
 }
 
+// listProjects for a caller named by plain data, so the read process
+// (src/search-reader.js) can make the same call: `who` is { kind, userId,
+// deviceId } and the reader is built from it on the connection that runs it.
+export function listProjectsFor(db, userId, { state = null, excludePrivateOwned = false, who = null } = {}) {
+  return listProjects(db, userId, { state, excludePrivateOwned, reader: readerOf(db, who) })
+}
+
 // GET /projects/:id (§4.2). Every array goes through the caller's sieve:
 // private-owned conversations (convoSieve) and private-origin missions
 // (ORIGIN_SIEVE) are dropped from items, milestones and session counts.
