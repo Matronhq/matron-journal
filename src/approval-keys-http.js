@@ -49,7 +49,7 @@ import { makeKeyedQueue } from './auth.js'
 import { isTwoFactorEnabled, classifyCode } from './two-factor.js'
 import { fileNotice } from './sharing-events.js'
 import { sanitizePeerText, plainText } from './peer-text.js'
-import { restampConsentItems } from './consent-subject.js'
+import { restampConsentItems, restampAllConsentItems } from './consent-subject.js'
 import { securityLogOf, keyTarget } from './security-log.js'
 import { emitMarker } from './items-http.js'
 import { getItem } from './items.js'
@@ -138,6 +138,18 @@ export function announceRestamped(ctx, who, ids) {
   }
 }
 export const asUser = (userId) => ({ userId, kind: 'client', deviceId: null })
+
+// At startup: an ask filed by an earlier release may carry a subject this
+// one no longer expects. Each such item is given the current one, with an
+// `updated` marker, so a client that kept the old subject replays the
+// change instead of signing something the journal would refuse.
+export function restampConsentItemsAtStartup(ctx) {
+  try {
+    for (const { userId, ids } of restampAllConsentItems(ctx.db)) announceRestamped(ctx, asUser(userId), ids)
+  } catch (err) {
+    console.error('startup: restamping consent items failed', err)
+  }
+}
 
 // A key added to or removed from the account: a notice in the user's For
 // you list, pushed to every device. Once per key and direction.

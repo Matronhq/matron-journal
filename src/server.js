@@ -1,4 +1,4 @@
-import { restampAllConsentItems } from './consent-subject.js'
+import { restampConsentItemsAtStartup } from './approval-keys-http.js'
 import { makeWebPushClient, webPushConfigFromEnv } from './webpush.js'
 import { parseStandingChatTargets, STANDING_CHAT_DAILY_CAP_DEFAULT } from './standing-chat-targets.js'
 import http from 'node:http'
@@ -708,10 +708,6 @@ export function startServer({
   warnIfBindTrustsSpoofableIp(bind)
   const resolvedDbPath = dbPath || process.env.MATRON_DB || './matron.db'
   const db = openDb(resolvedDbPath)
-  // An ask filed by an earlier release may carry a subject this one no
-  // longer expects; its item is given the current one before any client
-  // reads it.
-  restampAllConsentItems(db)
   // Token encryption at rest (spec 2026-09-23 tracker web/teams). The
   // option is the test seam; env otherwise. A key that appears after rows
   // exist seals them here, once.
@@ -762,6 +758,9 @@ export function startServer({
   const resolvedTransferMaxAwaiting = transferMaxAwaitingPerSender ?? resolveNumericEnv('MATRON_TRANSFER_MAX_AWAITING_PER_SENDER', process.env.MATRON_TRANSFER_MAX_AWAITING_PER_SENDER, TRANSFER_MAX_AWAITING_PER_SENDER_DEFAULT)
   const resolvedMaxReplay = maxReplay ?? resolveNumericEnv('MATRON_MAX_REPLAY', process.env.MATRON_MAX_REPLAY, DEFAULT_MAX_REPLAY)
   const hub = makeHub()
+  // Before any client connects: consent items filed by an earlier release
+  // get the subject this one expects (and a marker saying they changed).
+  restampConsentItemsAtStartup({ db, hub })
   const broker = makeRpcBroker()
   // Wake-on-message for idle-stopped agent boxes (src/wake.js). Off unless
   // MATRON_WAKE_CMD is set (or a waker is injected by tests). Its verdicts

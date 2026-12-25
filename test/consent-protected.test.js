@@ -20,6 +20,7 @@ import { getTransfer } from '../src/transfers.js'
 import { consentSubject, restampAllConsentItems } from '../src/consent-subject.js'
 import { startParamsSha256, startParamsCanonical } from '../src/start-params.js'
 import { addSpawnPlannedRoom } from '../src/db.js'
+import { restampConsentItemsAtStartup } from '../src/approval-keys-http.js'
 import { needsUserTap } from '../src/item-handover.js'
 import { runAdmin } from '../bin/matron-admin.js'
 import { startWithKey, startApprovalServer, signAccount, signConsent, enableTwoFactor, enrolKeyByPassword, forgetApprovalFailures } from './approval-helpers.js'
@@ -584,8 +585,15 @@ test('upgrade: a linked ask already waiting gets a room id, and its consent item
   assert.match(planned, /^[0-9a-f-]{36}$/)
   addSpawnPlannedRoom(w.s.db)
   assert.equal(getSpawn(w.s.db, id).planned_room_id, planned, 'an id once minted is kept')
-  assert.equal(restampAllConsentItems(w.s.db), 1)
+  // Restamped as the server does at startup, with a marker for clients
+  // that kept the old subject.
+  const itemEvents = () => w.s.db.prepare("SELECT COUNT(*) n FROM events WHERE convo_id='ask' AND type='item'").get().n
+  const before = itemEvents()
+  restampConsentItemsAtStartup({ db: w.s.db, hub: { broadcastJournal() {}, sendToClients() {} } })
   assert.deepEqual(JSON.parse(w.s.db.prepare('SELECT subject FROM items WHERE id=?').get(itemId).subject),
     { ...spawnSubject(w, id), params_sha256: startParamsSha256({ room_id: planned }) })
-  assert.equal(restampAllConsentItems(w.s.db), 0)
+  assert.equal(itemEvents(), before + 1)
+  assert.deepEqual(restampAllConsentItems(w.s.db), [])
+  restampConsentItemsAtStartup({ db: w.s.db, hub: { broadcastJournal() {}, sendToClients() {} } })
+  assert.equal(itemEvents(), before + 1, 'nothing changed, nothing announced')
 })

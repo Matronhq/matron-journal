@@ -156,11 +156,13 @@ export function restampConsentItems(db, userId, now = Date.now()) {
 
 // The same for every user with an open consent item, at startup: an ask
 // filed by an earlier release may carry a subject this one would no longer
-// expect (a spawn's `params_sha256`). → how many items changed.
+// expect (a spawn's `params_sha256`). → [{userId, ids}] for each user with
+// items that changed, for the caller to announce.
 export function restampAllConsentItems(db, now = Date.now()) {
-  let changed = 0
+  const changed = []
   for (const { user_id: userId } of db.prepare("SELECT DISTINCT user_id FROM items WHERE state='open' AND consent IS NOT NULL").all()) {
-    changed += restamp(db, userId, now).length
+    const ids = restamp(db, userId, now)
+    if (ids.length) changed.push({ userId, ids })
   }
   return changed
 }

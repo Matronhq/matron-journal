@@ -3370,11 +3370,16 @@ export function addProtectedDevices(db) {
 // can sign it (src/start-params.js). `room_id` stays NULL until the room
 // exists. An ask already waiting gets its id here.
 export function addSpawnPlannedRoom(db) {
-  const has = db.prepare('PRAGMA table_info(agent_spawn_requests)').all().some((c) => c.name === 'planned_room_id')
-  if (!has) db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN planned_room_id TEXT')
-  const waiting = db.prepare("SELECT id FROM agent_spawn_requests WHERE link=1 AND state='awaiting_user' AND planned_room_id IS NULL").all()
-  const set = db.prepare('UPDATE agent_spawn_requests SET planned_room_id=? WHERE id=?')
-  for (const { id } of waiting) set.run(randomUUID(), id)
+  // One immediate transaction: two processes opening the database at once
+  // (the server and an admin command) must not both add the column, nor
+  // one replace an id the other has just minted.
+  db.transaction(() => {
+    const has = db.prepare('PRAGMA table_info(agent_spawn_requests)').all().some((c) => c.name === 'planned_room_id')
+    if (!has) db.exec('ALTER TABLE agent_spawn_requests ADD COLUMN planned_room_id TEXT')
+    const waiting = db.prepare("SELECT id FROM agent_spawn_requests WHERE link=1 AND state='awaiting_user' AND planned_room_id IS NULL").all()
+    const set = db.prepare("UPDATE agent_spawn_requests SET planned_room_id=? WHERE id=? AND state='awaiting_user' AND planned_room_id IS NULL")
+    for (const { id } of waiting) set.run(randomUUID(), id)
+  }).immediate()
 }
 
 // The verifier's refusals of one parked ask (src/consent-own-ask.js): how
