@@ -144,10 +144,22 @@ export const asUser = (userId) => ({ userId, kind: 'client', deviceId: null })
 // `updated` marker, so a client that kept the old subject replays the
 // change instead of signing something the journal would refuse.
 export function restampConsentItemsAtStartup(ctx) {
+  let changed = []
   try {
-    for (const { userId, ids } of restampAllConsentItems(ctx.db)) announceRestamped(ctx, asUser(userId), ids)
+    changed = restampAllConsentItems(ctx.db)
   } catch (err) {
     console.error('startup: restamping consent items failed', err)
+  }
+  // One item at a time: a marker that cannot be written must not cost the
+  // other items theirs.
+  for (const { userId, ids } of changed) {
+    for (const id of ids) {
+      try {
+        announceRestamped(ctx, asUser(userId), [id])
+      } catch (err) {
+        console.error('startup: announcing a restamped consent item failed', err)
+      }
+    }
   }
 }
 
