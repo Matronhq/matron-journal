@@ -191,19 +191,25 @@ export function makeHttpHandler({ db, searchReader = null, listReader = null, ra
   // A tracker list built in the other read process (listReader, see
   // src/search-reader.js READS), under the same gate as a search: the
   // journal takes writes while it waits, so who may read what is checked
-  // again before the answer goes out. Dropped from the queue if the caller
-  // hangs up first.
+  // again before the answer goes out. That includes how integration text
+  // reaches the caller (its reader kind): the journal decides it here, the
+  // read process uses it, and a caller whose kind changed meanwhile (a bridge
+  // dropping the framing feature) asks again. Dropped from the queue if the
+  // caller hangs up first.
   const readList = async (req, res, who, kind, opts) => {
     const allowed = searchGate(req, who)
+    const readerKind = () => readerOf(db, who).kind
+    const as = readerKind()
     const gone = new AbortController()
     const onClose = () => gone.abort()
     if (res.destroyed) onClose()
     res.once('close', onClose)
     try {
-      return await listReader[kind](who.userId, { ...opts, who: { kind: who.kind, userId: who.userId, deviceId: who.deviceId } }, { signal: gone.signal })
+      return await listReader[kind](who.userId, { ...opts, who: { kind: who.kind, userId: who.userId, deviceId: who.deviceId }, as }, { signal: gone.signal })
     } finally {
       res.off('close', onClose)
       allowed()
+      if (readerKind() !== as) throw Object.assign(new Error('visibility_changed'), { statusCode: 409, body: { error: 'visibility_changed' } })
     }
   }
   // Two-factor sign-in (src/two-factor-http.js). The server passes its own;

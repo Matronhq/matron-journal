@@ -88,3 +88,23 @@ test('a device that becomes private while the list is out means asking again; a 
   during = async () => { s.db.prepare('DELETE FROM devices WHERE id=?').run(w.open.deviceId) }
   assert.equal((await s.http('/projects', { token: w.open.token })).status, 401)
 })
+
+test('an agent whose integration framing changes while the list is out asks again; the read process uses the kind the journal gave it', async (t) => {
+  let s = null
+  let during = async () => {}
+  let seen = null
+  s = await startTestServer({ listReader: { projects: async (userId, opts) => { seen = opts.as; await during(); return [] }, close: async () => {} } })
+  t.after(() => s.close())
+  const w = await seed(s.db)
+  const setFeatures = (f) => s.db.prepare('UPDATE devices SET features=? WHERE id=?').run(f == null ? null : JSON.stringify(f), w.open.deviceId)
+  setFeatures(['integration_framing'])
+  assert.equal((await s.http('/projects', { token: w.open.token })).status, 200)
+  assert.equal(seen, 'framing_agent')
+  during = async () => setFeatures(null)
+  const r = await s.http('/projects', { token: w.open.token })
+  assert.deepEqual([r.status, r.json], [409, { error: 'visibility_changed' }])
+  assert.equal(seen, 'framing_agent')
+  during = async () => {}
+  assert.equal((await s.http('/projects', { token: w.open.token })).status, 200)
+  assert.equal(seen, 'agent')
+})
