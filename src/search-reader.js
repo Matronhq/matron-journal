@@ -22,13 +22,15 @@ import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { searchMessages, searchChats, searchRecent } from './search.js'
 import { listProjectsFor } from './projects.js'
+import { listMissionsFor } from './missions.js'
 
-// What a read process can run. Besides message search, the projects list
-// (GET /projects): it rolls up every mission the user has, a few hundred
-// milliseconds on a large account, so it runs here too. A journal makes one
-// reader for searches and another for these lists, so a list never waits
-// behind a long search.
-export const READS = { messages: searchMessages, chats: searchChats, recent: searchRecent, projects: listProjectsFor }
+// What a read process can run. Besides message search, the projects and
+// missions lists (GET /projects, GET /missions): each counts open items,
+// links, activity and milestones for every mission the user has, a few
+// hundred milliseconds on a large account, so they run here too. A journal
+// makes one reader for searches and another for these lists, so a list never
+// waits behind a long search.
+export const READS = { messages: searchMessages, chats: searchChats, recent: searchRecent, projects: listProjectsFor, missions: listMissionsFor }
 const CHILD = fileURLToPath(new URL('./search-child.js', import.meta.url))
 
 // The child gets what it needs and none of the journal's secrets.
@@ -118,6 +120,7 @@ export function createSearchReader({ db, dbPath, queueMax = SEARCH_QUEUE_MAX, qu
     chats: run('chats'),
     recent: run('recent'),
     projects: run('projects'),
+    missions: run('missions'),
     // Kills the child, mid-search or not: it only ever reads.
     async close() {
       closed = true
