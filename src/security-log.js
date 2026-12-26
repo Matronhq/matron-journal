@@ -99,7 +99,9 @@ export function rememberSecurityLogFile(db, file) {
 // itself, and leaves no file the server cannot append to.
 function appendToServerFile(db, file, line) {
   const refuse = (code) => { throw Object.assign(new Error(code), { code }) }
-  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW)
+  // O_NONBLOCK: a FIFO or a device put at the path fails or opens at
+  // once instead of holding the command; a regular file is unaffected.
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
   try {
     const st = fs.fstatSync(fd)
     if (!st.isFile()) refuse('not a regular file')

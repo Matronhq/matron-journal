@@ -7,6 +7,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { startTestServer, makeWsClient } from './helpers.js'
 import { openDb } from '../src/db.js'
@@ -921,11 +922,11 @@ test("the admin CLI never creates the server's file, follows no link to it and w
   assert.match(said()[1], /ELOOP/)
   fs.unlinkSync(file)
 
-  // Not a regular file.
-  fs.mkdirSync(file)
+  // Not a regular file: a FIFO with no reader is refused, not waited on.
+  execFileSync('mkfifo', [file])
   await add(first, 'box-c')
   assert.equal(said().length, 3)
-  fs.rmdirSync(file)
+  fs.unlinkSync(file)
 
   // A file some other account owns (here: the database's owner looks
   // different) is left alone.
