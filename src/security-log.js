@@ -11,6 +11,7 @@
 // refusal reason, integration:<id>:<slug>), never free text, but for the panic's `source`, the
 // watcher's own label, which only goes out JSON-encoded.
 import fs from 'node:fs'
+import path from 'node:path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { sharedTokenMatches } from './auth.js'
 
@@ -67,6 +68,48 @@ const lineOf = (row, account) => ({
 })
 
 const strOrNull = (v) => (v == null ? null : String(v))
+
+// The file the journal's server appends to, kept in the database
+// (journal_settings) so that the admin CLI, a second process on the same
+// database, appends its lines to the same file without being told. The
+// server writes it at every start: the absolute path, or no row when it
+// has no file.
+const LOG_FILE_SETTING = 'security_log_file'
+export function rememberSecurityLogFile(db, file) {
+  try {
+    if (file) {
+      db.prepare(`INSERT INTO journal_settings(key, value) VALUES(?, ?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(LOG_FILE_SETTING, path.resolve(String(file)))
+    } else {
+      db.prepare('DELETE FROM journal_settings WHERE key=?').run(LOG_FILE_SETTING)
+    }
+  } catch (err) {
+    console.error(`security log: the log file's path was not saved for the admin CLI (${err?.message || err})`)
+  }
+}
+
+// The file the admin CLI appends to. MATRON_SECURITY_LOG when it is set
+// (set but empty: no file). Otherwise the server's own file, when it is
+// there and this process may write to it; it is never created here, so a
+// command run as another user leaves no file the server cannot append to.
+// A file the server uses but this process cannot write is said once, on
+// stderr: the event is then in the database only.
+export function adminSecurityLogFile(db, env = process.env) {
+  if (env.MATRON_SECURITY_LOG !== undefined) return env.MATRON_SECURITY_LOG || null
+  let file = null
+  try {
+    file = db.prepare('SELECT value FROM journal_settings WHERE key=?').get(LOG_FILE_SETTING)?.value || null
+  } catch { /* a database from before the table: no file */ }
+  if (!file) return null
+  try {
+    if (!fs.statSync(file).isFile()) throw Object.assign(new Error('not a file'), { code: 'ENOTFILE' })
+    fs.accessSync(file, fs.constants.W_OK)
+    return file
+  } catch (err) {
+    console.error(`security log: the journal's log file ${file} cannot be appended to from here (${err?.code || err?.message || err}); security events from this command go to the database only`)
+    return null
+  }
+}
 
 export function makeSecurityLog({ db, out = (line) => process.stdout.write(line + '\n'), file = process.env.MATRON_SECURITY_LOG, now = Date.now }) {
   const allocate = db.prepare(`INSERT INTO security_event_seqs(user_id, seq) VALUES(?, 1)

@@ -15,7 +15,7 @@ import { upsertConversation } from '../src/journal.js'
 import { recordJoined } from '../src/participants.js'
 import { base32Decode, hotp, totpStep, setTwoFactorRequired } from '../src/two-factor.js'
 import {
-  makeSecurityLog, readSecurityEvents, resolveSecurityFeed, sweepSecurityEvents, SECURITY_EVENT_KEEP_MS,
+  makeSecurityLog, adminSecurityLogFile, readSecurityEvents, resolveSecurityFeed, sweepSecurityEvents, SECURITY_EVENT_KEEP_MS,
 } from '../src/security-log.js'
 import { runAdmin } from '../bin/matron-admin.js'
 import {
@@ -853,6 +853,74 @@ test("the admin CLI's own log, on a second connection to the journal's file: no 
   const page = (await feed(s, '?since=0')).json
   assert.deepEqual(page.events.map((e) => e.event), ['client_signin', 'device_protection_changed'])
   assert.deepEqual(page.events[1], lines[0])
+})
+
+test("the admin CLI with no MATRON_SECURITY_LOG appends to the server's own file, after the server's lines; an explicit variable still wins, and an empty one means no file", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'security-cli-default-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'security.jsonl')
+  const cap = capture()
+  const s = await startTestServer({ ...serverOpts(cap), securityLog: { out: cap.out, file }, dbPath: path.join(dir, 'journal.db') })
+  t.after(() => s.close())
+  const alice = await createUser(s.db, 'alice', TEST_PASSWORD)
+  createClientDevice(s.db, alice.id, 'phone')
+  assert.equal((await s.http('/login', { method: 'POST', body: { username: 'alice', password: TEST_PASSWORD } })).status, 200)
+  const linesIn = (f) => fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  assert.deepEqual(linesIn(file).map((e) => e.event), ['client_signin'])
+  const db2 = openDb(path.join(dir, 'journal.db'))
+  t.after(() => db2.close())
+
+  // Only the database named, as on a journal host: the line reaches the file.
+  await runAdmin(db2, ['agent', 'add', 'alice', 'box-a'], { env: {} })
+  assert.deepEqual(linesIn(file).map((e) => [e.seq, e.event, e.decided_by]),
+    [[1, 'client_signin', 'user'], [2, 'bridge_paired', 'admin_cli']])
+  assert.deepEqual((await feed(s, '?since=0')).json.events, linesIn(file))
+
+  // Named: that file, not the server's.
+  const other = path.join(dir, 'other.jsonl')
+  await runAdmin(db2, ['agent', 'add', 'alice', 'box-b'], { env: { MATRON_SECURITY_LOG: other } })
+  assert.deepEqual(linesIn(other).map((e) => [e.seq, e.event]), [[3, 'bridge_paired']])
+  assert.equal(linesIn(file).length, 2)
+
+  // Set but empty: no file at all.
+  await runAdmin(db2, ['agent', 'add', 'alice', 'box-c'], { env: { MATRON_SECURITY_LOG: '' } })
+  assert.equal(linesIn(file).length, 2)
+  assert.equal(linesIn(other).length, 1)
+  assert.equal((await feed(s, '?since=0')).json.last_seq, 4)
+})
+
+test("the admin CLI never creates the server's file: gone, or not a file, it says so once and the event is still in the database; a server with no file leaves none to find", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'security-cli-missing-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'security.jsonl')
+  const dbPath = path.join(dir, 'journal.db')
+  const cap = capture()
+  let s = await startTestServer({ ...serverOpts(cap), securityLog: { out: cap.out, file }, dbPath })
+  const alice = await createUser(s.db, 'alice', TEST_PASSWORD)
+  assert.equal(adminSecurityLogFile(s.db, { MATRON_SECURITY_LOG: 'x.log' }), 'x.log')
+  const errors = t.mock.method(console, 'error', () => {})
+  // The server has written no line yet, so its file is not there.
+  await runAdmin(s.db, ['agent', 'add', 'alice', 'box-a'], { env: {} })
+  assert.equal(fs.existsSync(file), false)
+  assert.equal(errors.mock.callCount(), 1)
+  assert.match(String(errors.mock.calls[0].arguments[0]), /database only/)
+  fs.mkdirSync(file)
+  assert.equal(adminSecurityLogFile(s.db, {}), null)
+  assert.equal(errors.mock.callCount(), 2)
+  assert.equal(readSecurityEvents(s.db, alice.id).last_seq, 1)
+  fs.rmdirSync(file)
+  fs.writeFileSync(file, '')
+  assert.equal(adminSecurityLogFile(s.db, {}), file)
+  await s.close()
+
+  // Restarted with no file: the saved path goes, and the CLI is silent.
+  s = await startTestServer({ ...serverOpts(cap), dbPath })
+  t.after(() => s.close())
+  assert.equal(adminSecurityLogFile(s.db, {}), null)
+  assert.equal(errors.mock.callCount(), 2)
+  await runAdmin(s.db, ['agent', 'add', 'alice', 'box-b'], { env: {} })
+  assert.equal(fs.readFileSync(file, 'utf8'), '')
+  assert.equal(readSecurityEvents(s.db, alice.id).last_seq, 2)
 })
 
 test('transfer_approved: an approve of a file-transfer ask by the user and by the Coordinator, once each; a decline records nothing', async (t) => {
