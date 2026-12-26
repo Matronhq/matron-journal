@@ -234,6 +234,16 @@ function topIndices(scores, n, k) {
 
 const IDLE_MS = 10 * 60_000
 
+// MATRON_SEARCH_IDLE_MINUTES: how long a user's matrix outlives their last
+// similar query. Loading it back reads every vector on the event loop, so on
+// a large journal with a slow disk each quiet spell ends in a stall of many
+// seconds; holding it costs about 1.5 KB per indexed doc. Anything but a
+// positive number means the default.
+export function vectorIdleMs(env = process.env) {
+  const ms = Number(env.MATRON_SEARCH_IDLE_MINUTES) * 60_000
+  return ms > 0 && Number.isFinite(ms) ? ms : IDLE_MS
+}
+
 // Per-user matrix cache: n×dim floats plus the doc ids, built lazily on a
 // user's first similar query. `upsertVectors` folds the indexer's freshly
 // written vectors into any cached matrix in place (overwriting a doc's row,
@@ -301,6 +311,12 @@ export function createVectorStore(db, embedder, { idleMs = IDLE_MS, now = Date.n
     }
     entry.mat.set(vec, row * dim)
   }
+  // An edit deletes a doc's stored vector, which makes the doc pending, but
+  // its cached row still describes the old body until `upsertVectors`
+  // overwrites it. That may never come if the new body can't be embedded,
+  // so a pending doc's row is not used.
+  const pendingRow = db.prepare('SELECT 1 FROM search_vectors_pending WHERE doc_id=?')
+  const isPending = (docId) => pendingRow.get(docId) !== undefined
   return {
     // The k best docs passing `filter`, best first. Docs scoring below
     // `minScore` are never returned and never offered to the filter: a
@@ -329,7 +345,7 @@ export function createVectorStore(db, embedder, { idleMs = IDLE_MS, now = Date.n
       // filter about a doc twice.
       const seen = new Map()
       const passes = (docId) => {
-        if (!seen.has(docId)) seen.set(docId, !!filter(docId))
+        if (!seen.has(docId)) seen.set(docId, !isPending(docId) && !!filter(docId))
         return seen.get(docId)
       }
       for (let window = Math.min(eligible, Math.max(2 * k, 16)); ; window = Math.min(eligible, window * 4)) {
@@ -358,7 +374,7 @@ export function createVectorStore(db, embedder, { idleMs = IDLE_MS, now = Date.n
       const entry = cache.get(userId)
       if (entry) entry.usedAt = now()
       const vecOf = entry
-        ? (docId) => { const row = entry.rowOf.get(docId); return row === undefined ? null : entry.mat.subarray(row * dim, (row + 1) * dim) }
+        ? (docId) => { const row = entry.rowOf.get(docId); return row === undefined || isPending(docId) ? null : entry.mat.subarray(row * dim, (row + 1) * dim) }
         : vectorsFor(userId, docIds)
       const out = []
       for (const docId of docIds) {
