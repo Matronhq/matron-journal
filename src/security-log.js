@@ -72,14 +72,16 @@ const strOrNull = (v) => (v == null ? null : String(v))
 // The file the journal's server appends to, kept in the database
 // (journal_settings) so that the admin CLI, a second process on the same
 // database, appends its lines to the same file without being told. The
-// server writes it at every start: the absolute path, or no row when it
-// has no file.
+// server writes it at every start: the path made absolute (as given
+// otherwise, so it names the file the server's own appends reach), or no
+// row when it has no file.
 const LOG_FILE_SETTING = 'security_log_file'
 export function rememberSecurityLogFile(db, file) {
   try {
     if (file) {
+      const name = String(file)
       db.prepare(`INSERT INTO journal_settings(key, value) VALUES(?, ?)
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(LOG_FILE_SETTING, path.resolve(String(file)))
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(LOG_FILE_SETTING, path.isAbsolute(name) ? name : process.cwd() + path.sep + name)
     } else {
       db.prepare('DELETE FROM journal_settings WHERE key=?').run(LOG_FILE_SETTING)
     }
@@ -88,30 +90,60 @@ export function rememberSecurityLogFile(db, file) {
   }
 }
 
-// The file the admin CLI appends to. MATRON_SECURITY_LOG when it is set
-// (set but empty: no file). Otherwise the server's own file, when it is
-// there and this process may write to it; it is never created here, so a
-// command run as another user leaves no file the server cannot append to.
-// A file the server uses but this process cannot write is said once, on
-// stderr: the event is then in the database only.
-export function adminSecurityLogFile(db, env = process.env) {
-  if (env.MATRON_SECURITY_LOG !== undefined) return env.MATRON_SECURITY_LOG || null
-  let file = null
+// One line appended to the server's file by another process (the admin
+// CLI, often root). The path comes from the database, which the journal's
+// account can write, so it is trusted no further than that account: the
+// file is opened without creating it and without following a link, and
+// must be a regular file owned by the owner of the database file. Then
+// the append reaches nothing the journal's account could not write
+// itself, and leaves no file the server cannot append to.
+function appendToServerFile(db, file, line) {
+  const refuse = (code) => { throw Object.assign(new Error(code), { code }) }
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW)
   try {
-    file = db.prepare('SELECT value FROM journal_settings WHERE key=?').get(LOG_FILE_SETTING)?.value || null
-  } catch { /* a database from before the table: no file */ }
-  if (!file) return null
-  try {
-    if (!fs.statSync(file).isFile()) throw Object.assign(new Error('not a file'), { code: 'ENOTFILE' })
-    fs.accessSync(file, fs.constants.W_OK)
-    return file
-  } catch (err) {
-    console.error(`security log: the journal's log file ${file} cannot be appended to from here (${err?.code || err?.message || err}); security events from this command go to the database only`)
-    return null
+    const st = fs.fstatSync(fd)
+    if (!st.isFile()) refuse('not a regular file')
+    let owner = null
+    try { owner = fs.statSync(db.name).uid } catch { /* an in-memory database: no owner */ }
+    if (owner !== st.uid) refuse("not owned by the database file's owner")
+    fs.writeSync(fd, line + '\n')
+  } finally {
+    fs.closeSync(fd)
   }
 }
 
-export function makeSecurityLog({ db, out = (line) => process.stdout.write(line + '\n'), file = process.env.MATRON_SECURITY_LOG, now = Date.now }) {
+// Where the admin CLI appends its lines: → a function (line), or null for
+// nowhere. MATRON_SECURITY_LOG when it is set (set but empty: no file).
+// Otherwise the server's own file (above). Nothing is looked at until a
+// line is written, so a command that records no event says nothing; a
+// file the server uses but this command cannot append to is said once, on
+// stderr: the event is then in the database only.
+export function adminSecurityLogAppender(db, env = process.env) {
+  if (env.MATRON_SECURITY_LOG !== undefined) {
+    const file = env.MATRON_SECURITY_LOG
+    return file ? (line) => fs.appendFileSync(file, line + '\n') : null
+  }
+  let failed = false
+  return (line) => {
+    let file = null
+    try {
+      file = db.prepare('SELECT value FROM journal_settings WHERE key=?').get(LOG_FILE_SETTING)?.value || null
+    } catch { /* a database from before the table: no file */ }
+    if (!file) return
+    try {
+      appendToServerFile(db, file, line)
+    } catch (err) {
+      if (!failed) console.error(`security log: the journal's log file ${file} cannot be appended to from here (${err?.code || err?.message || err}); security events from this command go to the database only`)
+      failed = true
+    }
+  }
+}
+
+// `append`: a function (line) used in place of appending to `file` (the
+// admin CLI's, adminSecurityLogAppender above); null for no file.
+export function makeSecurityLog({ db, out = (line) => process.stdout.write(line + '\n'), file = process.env.MATRON_SECURITY_LOG, append, now = Date.now }) {
+  if (append === undefined) append = file ? (line) => fs.appendFileSync(file, line + '\n') : null
+  else file = null
   const allocate = db.prepare(`INSERT INTO security_event_seqs(user_id, seq) VALUES(?, 1)
     ON CONFLICT(user_id) DO UPDATE SET seq = seq + 1 RETURNING seq`)
   const insert = db.prepare(`INSERT INTO security_events(user_id, seq, ts, event, device_id, device_name, source_ip, target, decided_by)
@@ -160,9 +192,9 @@ export function makeSecurityLog({ db, out = (line) => process.stdout.write(line 
   const write = ({ row, account }) => {
     const line = JSON.stringify(lineOf(row, account))
     try { out(line) } catch (err) { console.error(`security log: writing a line failed (${err?.message || err})`) }
-    if (!file) return
+    if (!append) return
     try {
-      fs.appendFileSync(file, line + '\n')
+      append(line)
       fileFailed = false
     } catch (err) {
       // Once per outage: the event is in the database and on stdout.
@@ -196,6 +228,9 @@ export function makeSecurityLog({ db, out = (line) => process.stdout.write(line 
   }
 
   return {
+    // The file lines are appended to, null for none (the server saves it
+    // for the admin CLI, rememberSecurityLogFile).
+    file: file || null,
     // One event for the account `userId`. Never throws (unless `strict`,
     // below). `deviceName`
     // defaults to the device's current name; `sourceIp` to the request's.

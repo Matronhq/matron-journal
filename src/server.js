@@ -813,7 +813,7 @@ export function startServer({
   // database (the approval guard, the lockdown).
   const resolvedSecurityLog = makeSecurityLog({ db, ...(securityLog || {}) })
   // Its file, for the admin CLI (bin/matron-admin.js) to append to as well.
-  rememberSecurityLogFile(db, securityLog && 'file' in securityLog ? securityLog.file : process.env.MATRON_SECURITY_LOG)
+  rememberSecurityLogFile(db, resolvedSecurityLog.file)
   installSecurityLog(db, resolvedSecurityLog)
   // A consent-card or item push whose hold a restart swallowed still goes out.
   try { pushPipeline.resumeHeldConsent() } catch (err) { console.error('push: consent resume failed', err) }
