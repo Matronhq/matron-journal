@@ -141,28 +141,15 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
     RETURNING user_id`)
   let embedded = 0
   let cursor = 0
-  // Docs from `skipped` that were tried again (their body had changed) and
-  // failed with no other doc in their batch to compare against. They join
-  // the next batch, where the usual rule decides: skipped if another doc
-  // there succeeds, an embedder outage if none does. With no later batch
-  // they keep their old record in `skipped`, which no longer matches their
-  // body, so the next sweep tries them again as retries.
-  // The work per batch stays bounded: a batch takes at most `batchSize`
-  // carried docs, and a doc is carried once. If the batch it joins is also
-  // all failed retries, only that page's own docs are carried on; the rest
-  // wait for the next sweep.
-  const carried = []
   for (;;) {
     if (shouldStop()) break
     const page = timed('vector index page', () => pendingSql.all(cursor, batchSize))
     if (page.length === 0) break
     cursor = page[page.length - 1].id
-    const fresh = page.filter((r) => !skipped.has(r.id) || skipped.get(r.id) !== hashOf(r.body))
-    if (fresh.length === 0) continue
-    const rows = carried.splice(0, batchSize).concat(fresh)
+    const rows = page.filter((r) => !skipped.has(r.id) || skipped.get(r.id) !== hashOf(r.body))
+    if (rows.length === 0) continue
     const vecs = await embedRows(embedder, rows, { skipped, log })
     if (!vecs) break
-    if (vecs.carry) { carried.push(...fresh); await pause(); continue }
     const written = []
     timed(() => `vector index write of ${rows.length}`, db.transaction(() => {
       rows.forEach((r, i) => {
@@ -188,14 +175,19 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
 // problem, not the docs: nothing is skipped and this returns null, so the
 // caller ends the pass and the next sweep tries again. The exception is a
 // batch made only of docs that were already skipped once and are being
-// tried again after an edit: ending the pass there would let one such doc
-// at the head of the pending list hold back every later doc on each sweep,
-// so this returns `{ carry: true }` and the caller tries them again with
-// the next batch. Otherwise returns one vector per row, or undefined for a
+// tried again after an edit. The other docs of their page are skipped ones
+// the filter left out, so such a batch can be a single doc with nothing
+// beside it to succeed, and ending the pass there would let it hold back
+// every later doc on each sweep. For such a batch a short fixed text
+// stands in for the missing neighbour: if the embedder takes it, the docs
+// are skipped again for their new bodies and the pass goes on; if not, it
+// is an outage as above. Returns one vector per row, or undefined for a
 // doc that failed.
 // A row here that is in `skipped` is there for an older body. That record
 // is what marks it as a retry, so it is kept until the doc is embedded
-// (dropped) or fails beside a doc that succeeds (replaced).
+// (dropped) or skipped again (replaced).
+const PROBE_TEXT = 'probe'
+
 async function embedRows(embedder, rows, { skipped, log }) {
   try {
     const vecs = await embedder.embedDocs(rows.map((r) => r.body))
@@ -213,9 +205,11 @@ async function embedRows(embedder, rows, { skipped, log }) {
       }
     }
     if (failed.length === rows.length) {
-      if (rows.every((r) => skipped.has(r.id))) return { carry: true }
-      log(`vector index: embedder failing (${batchErr.message}); stopping this pass`)
-      return null
+      const works = rows.every((r) => skipped.has(r.id)) && await embedder.embedDocs([PROBE_TEXT]).then(() => true, () => false)
+      if (!works) {
+        log(`vector index: embedder failing (${batchErr.message}); stopping this pass`)
+        return null
+      }
     }
     for (const r of rows) skipped.delete(r.id)
     for (const { r, err } of failed) {

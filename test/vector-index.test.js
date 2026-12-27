@@ -597,18 +597,19 @@ test('a skipped doc retried during an embedder outage is not blamed for it', asy
   assert.equal(skipped.size, 1)
 })
 
-test('a retried doc that keeps failing alone never holds back a doc added later', async () => {
+test('a retried doc that fails with nothing else pending is skipped again, not tried on every sweep', async () => {
   const { db, state, skipped, pass, retitle } = await twoSkippedDocs()
   retitle('poison a', 'poison c')
-  // Nothing else is pending: the failure can't be told from an outage.
   assert.equal((await pass()).embedded, 0)
+  state.calls = 0
   assert.equal((await pass()).embedded, 0)
+  assert.equal(state.calls, 0, 'the embedder worked for a fixed text, so the new body is what failed')
   createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: 'c5', title: 'late' })
   db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
   assert.equal((await pass()).embedded, 1, 'the new doc is embedded')
   state.calls = 0
   assert.equal((await pass()).embedded, 0)
-  assert.equal(state.calls, 0, 'and the edited doc, having failed beside a doc that succeeded, is skipped')
+  assert.equal(state.calls, 0)
   assert.equal(skipped.size, 2)
 })
 
@@ -633,10 +634,10 @@ test('a batch of failed retries still pauses before the next batch', async () =>
   let pauses = 0
   const r = await runVectorIndexer(db, flaky, { batchSize: 2, skipped, pause: async () => { pauses++ } })
   assert.equal(r.embedded, 1)
-  assert.equal(pauses, 2, 'one after the retry batch, one after the batch it was carried into')
+  assert.equal(pauses, 2, 'one after the retry batch, one after the next')
 })
 
-test('failed retries carried forward never grow a batch past twice the batch size', async () => {
+test('pages of failed retries never grow a batch past the batch size', async () => {
   const db = seed(); ensureVectorSchema(db)
   moreConvos(db, 12)
   const ids = []
@@ -667,5 +668,6 @@ test('failed retries carried forward never grow a batch past twice the batch siz
   db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
   largest = 0
   assert.equal((await pass()).embedded, 1, 'the doc after the retries is embedded')
-  assert.ok(largest <= 4, `largest embedding call was ${largest} docs`)
+  assert.equal(largest, 2)
+  assert.equal(skipped.size, 6, 'every retried doc is skipped again for its new body')
 })
