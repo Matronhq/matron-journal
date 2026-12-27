@@ -544,3 +544,54 @@ test('a vector written for a reused doc id goes to the cache of the doc\'s owner
   assert.deepEqual(written.map((r) => [r.doc_id, r.user_id]), [[7, 2]], 'the cache is told the owner the vector was stored for')
   assert.deepEqual(bobScores(), [[7, 1]], 'bob\'s doc is ranked by its own vector, not the old row')
 })
+
+// Two docs the embedder fails on, each skipped in a batch where another doc
+// succeeded, so both sit on the pending list ahead of anything newer.
+async function twoSkippedDocs() {
+  const db = seed(); ensureVectorSchema(db)
+  moreConvos(db, 4)
+  const ids = {}
+  for (const [i, title] of ['poison a', 'amber', 'poison b', 'cobalt'].entries()) {
+    ids[title] = createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: `c${i + 1}`, title }).mission.id
+  }
+  db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
+  const real = fakeEmbedder()
+  const state = { calls: 0, down: false }
+  const flaky = {
+    ...real,
+    embedDocs: async (texts) => {
+      state.calls++
+      if (state.down || texts.some((t) => t.startsWith('poison'))) throw new Error('cannot embed')
+      return real.embedDocs(texts)
+    },
+  }
+  const skipped = new Map()
+  const pass = () => runVectorIndexer(db, flaky, { batchSize: 2, skipped })
+  assert.equal((await pass()).embedded, 2)
+  assert.equal(skipped.size, 2)
+  const retitle = (title, to) => db.prepare('UPDATE missions SET title=? WHERE id=?').run(to, ids[title])
+  return { db, state, skipped, pass, retitle }
+}
+
+test('a skipped doc edited to another body that fails does not hold back later docs', async () => {
+  const { db, state, skipped, pass, retitle } = await twoSkippedDocs()
+  retitle('poison a', 'poison c')
+  createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: 'c5', title: 'late' })
+  db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
+  assert.equal((await pass()).embedded, 1, 'the doc on a later page is still embedded')
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM search_vectors v JOIN search_docs d ON d.id=v.doc_id WHERE d.body='late'").get().n, 1)
+  assert.equal(skipped.size, 2, 'the edited doc is skipped again, for its new body')
+  state.calls = 0
+  assert.equal((await pass()).embedded, 0)
+  assert.equal(state.calls, 0, 'and is not retried while that body stays')
+})
+
+test('a skipped doc retried during an embedder outage is not blamed for it', async () => {
+  const { state, skipped, pass, retitle } = await twoSkippedDocs()
+  retitle('poison a', 'cured')
+  state.down = true
+  assert.equal((await pass()).embedded, 0)
+  assert.equal(skipped.size, 1, 'nothing succeeded in the pass, so the retried doc is not skipped')
+  state.down = false
+  assert.equal((await pass()).embedded, 1, 'the next pass embeds it')
+})
