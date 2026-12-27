@@ -648,10 +648,12 @@ test('pages of failed retries never grow a batch past the batch size', async () 
   db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
   const real = fakeEmbedder()
   let largest = 0
+  const attempts = new Map()
   const flaky = {
     ...real,
     embedDocs: async (texts) => {
       largest = Math.max(largest, texts.length)
+      for (const t of texts) attempts.set(t, (attempts.get(t) ?? 0) + 1)
       if (texts.some((t) => t.startsWith('poison'))) throw new Error('cannot embed')
       return real.embedDocs(texts)
     },
@@ -667,7 +669,10 @@ test('pages of failed retries never grow a batch past the batch size', async () 
   createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: 'c13', title: 'late' })
   db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
   largest = 0
+  attempts.clear()
   assert.equal((await pass()).embedded, 1, 'the doc after the retries is embedded')
   assert.equal(largest, 2)
+  assert.deepEqual(ids.map((_, i) => attempts.get(`poison again ${i}`)), [2, 2, 2, 2, 2, 2],
+    'each retried body is tried twice: once in its batch, once alone')
   assert.equal(skipped.size, 6, 'every retried doc is skipped again for its new body')
 })
