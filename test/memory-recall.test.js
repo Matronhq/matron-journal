@@ -222,3 +222,39 @@ test('auto: a memory changed while the text is being embedded is filtered as it 
   const r = await recallMemories(db, 1, ask({ text, mode: 'auto', tier: 'on_demand' }), { semantic })
   assert.deepEqual(r.memories.map((m) => m.name), ['parcel-labels'])
 })
+
+test('auto: a memory deleted while the text is being embedded does not count towards the z-score', async () => {
+  const db = seed()
+  const vectors = {}
+  for (let i = 0; i < 24; i++) {
+    const name = `rule-${i}`
+    upsertMemory(db, { userId: 1, name, description: `Rule number ${i}.`, body: '', tier: 'on_demand', by: 'agent' })
+    vectors[`${name} Rule number ${i}.`] = [1, 0.25 + (i % 6) * 0.05, (i % 4) * 0.05]
+  }
+  // Three memories point at the turn. Together they do not stand out from
+  // the rest (three outliers in 27 widen the spread); one alone does.
+  for (const name of ['the-one', 'twin-a', 'twin-b']) {
+    upsertMemory(db, { userId: 1, name, description: 'Matters.', body: '', tier: 'on_demand', by: 'agent' })
+    vectors[`${name} Matters.`] = [1, 0, 0.9]
+  }
+  const text = 'a turn about the thing'
+  vectors[text] = [1, 0, 0.95]
+  ensureVectorSchema(db)
+  const embedder = fakeEmbedder({ dim: 3, vectors })
+  await runVectorIndexer(db, embedder)
+  const store = createVectorStore(db, embedder)
+  store.setIndexing(false)
+  const semantic = { store, embedder }
+  // A similar search loads the user's matrix, whose rows outlive a delete.
+  store.similarDocs(1, await embedder.embedQuery(text), () => true, 1)
+  let r = await recallMemories(db, 1, ask({ text, mode: 'auto' }), { semantic })
+  assert.deepEqual(r.memories, [], 'three alike do not stand out')
+
+  const realEmbed = embedder.embedQuery
+  embedder.embedQuery = async (t) => {
+    db.prepare("DELETE FROM memories WHERE name IN ('twin-a','twin-b')").run()
+    return realEmbed(t)
+  }
+  r = await recallMemories(db, 1, ask({ text, mode: 'auto' }), { semantic })
+  assert.deepEqual(r.memories.map((m) => m.name), ['the-one'], 'judged against the memories that still exist')
+})
