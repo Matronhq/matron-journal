@@ -147,7 +147,11 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
   // there succeeds, an embedder outage if none does. With no later batch
   // they keep their old record in `skipped`, which no longer matches their
   // body, so the next sweep tries them again as retries.
-  let carried = []
+  // The work per batch stays bounded: a batch takes at most `batchSize`
+  // carried docs, and a doc is carried once. If the batch it joins is also
+  // all failed retries, only that page's own docs are carried on; the rest
+  // wait for the next sweep.
+  const carried = []
   for (;;) {
     if (shouldStop()) break
     const page = timed('vector index page', () => pendingSql.all(cursor, batchSize))
@@ -155,11 +159,10 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
     cursor = page[page.length - 1].id
     const fresh = page.filter((r) => !skipped.has(r.id) || skipped.get(r.id) !== hashOf(r.body))
     if (fresh.length === 0) continue
-    const rows = carried.concat(fresh)
-    carried = []
+    const rows = carried.splice(0, batchSize).concat(fresh)
     const vecs = await embedRows(embedder, rows, { skipped, log })
     if (!vecs) break
-    if (vecs.carry) { carried = rows; await pause(); continue }
+    if (vecs.carry) { carried.push(...fresh); await pause(); continue }
     const written = []
     timed(() => `vector index write of ${rows.length}`, db.transaction(() => {
       rows.forEach((r, i) => {

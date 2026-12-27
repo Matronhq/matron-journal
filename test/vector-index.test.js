@@ -635,3 +635,37 @@ test('a batch of failed retries still pauses before the next batch', async () =>
   assert.equal(r.embedded, 1)
   assert.equal(pauses, 2, 'one after the retry batch, one after the batch it was carried into')
 })
+
+test('failed retries carried forward never grow a batch past twice the batch size', async () => {
+  const db = seed(); ensureVectorSchema(db)
+  moreConvos(db, 12)
+  const ids = []
+  for (let i = 0; i < 6; i++) {
+    ids.push(createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: `c${2 * i + 1}`, title: `poison ${i}` }).mission.id)
+    createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: `c${2 * i + 2}`, title: `fine ${i}` })
+  }
+  db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
+  const real = fakeEmbedder()
+  let largest = 0
+  const flaky = {
+    ...real,
+    embedDocs: async (texts) => {
+      largest = Math.max(largest, texts.length)
+      if (texts.some((t) => t.startsWith('poison'))) throw new Error('cannot embed')
+      return real.embedDocs(texts)
+    },
+  }
+  const skipped = new Map()
+  const pass = () => runVectorIndexer(db, flaky, { batchSize: 2, skipped })
+  assert.equal((await pass()).embedded, 6)
+  assert.equal(skipped.size, 6)
+
+  // Every skipped doc is edited to a body that still fails: three pages of
+  // retries with nothing to compare against, then one doc that embeds.
+  for (const [i, id] of ids.entries()) db.prepare('UPDATE missions SET title=? WHERE id=?').run(`poison again ${i}`, id)
+  createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: 'c13', title: 'late' })
+  db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
+  largest = 0
+  assert.equal((await pass()).embedded, 1, 'the doc after the retries is embedded')
+  assert.ok(largest <= 4, `largest embedding call was ${largest} docs`)
+})
