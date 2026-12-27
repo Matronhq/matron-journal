@@ -509,6 +509,41 @@ test('a skipped doc is retried once its body is edited, in the same run', async 
   assert.equal(calls, 0, 'the unchanged body is not retried')
 })
 
+test('a skipped doc edited back to its failing body while the edit is embedded stays skipped', async () => {
+  const db = seed(); ensureVectorSchema(db)
+  moreConvos(db, 1)
+  const ids = {}
+  for (const [i, title] of ['amber', 'poison'].entries()) {
+    ids[title] = createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: `c${i + 1}`, title }).mission.id
+  }
+  db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
+  const real = fakeEmbedder()
+  let calls = 0
+  const retitle = (title) => db.prepare('UPDATE missions SET title=? WHERE id=?').run(title, ids.poison)
+  const flaky = {
+    ...real,
+    embedDocs: async (texts) => {
+      calls++
+      if (texts.includes('poison')) throw new Error('cannot embed')
+      // The edit is undone while its text is with the embedder.
+      if (texts.includes('cured')) retitle('poison')
+      return real.embedDocs(texts)
+    },
+  }
+  const skipped = new Map()
+  const pass = () => runVectorIndexer(db, flaky, { skipped })
+  assert.equal((await pass()).embedded, 1)
+  const poisonDoc = db.prepare("SELECT id FROM search_docs WHERE body='poison'").get().id
+  assert.equal(skipped.has(poisonDoc), true)
+
+  retitle('cured')
+  assert.equal((await pass()).embedded, 0, 'the vector for the undone edit is not stored')
+  assert.equal(db.prepare("SELECT body FROM search_docs WHERE id=?").get(poisonDoc).body, 'poison')
+  calls = 0
+  assert.equal((await pass()).embedded, 0)
+  assert.equal(calls, 0, 'the body the embedder fails on is still remembered, and not tried again')
+})
+
 test('a vector written for a reused doc id goes to the cache of the doc\'s owner at write time', async () => {
   const db = seed(); ensureVectorSchema(db)
   db.prepare("INSERT INTO users(id, name, password_hash, created_at) VALUES(2,'bob','x',0)").run()

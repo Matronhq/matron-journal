@@ -159,6 +159,10 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
         if (stored) written.push({ doc_id: r.id, user_id: stored.user_id, vec: vecs[i] })
       })
     }))
+    // Only a stored vector clears a doc's skip record. A body that changed
+    // again while it was with the embedder had its vector refused above, and
+    // may now be back to the text the embedder fails on.
+    for (const w of written) skipped.delete(w.doc_id)
     embedded += written.length
     if (written.length) timed('vector store update', () => onWrite(written))
     log(`vector index: embedded ${embedded}`)
@@ -184,15 +188,13 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
 // is an outage as above. Returns one vector per row, or undefined for a
 // doc that failed.
 // A row here that is in `skipped` is there for an older body. That record
-// is what marks it as a retry, so it is kept until the doc is embedded
-// (dropped) or skipped again (replaced).
+// is what marks it as a retry, so it is kept until the caller has stored
+// the doc's vector (dropped) or the doc is skipped again (replaced).
 const PROBE_TEXT = 'probe'
 
 async function embedRows(embedder, rows, { skipped, log }) {
   try {
-    const vecs = await embedder.embedDocs(rows.map((r) => r.body))
-    for (const r of rows) skipped.delete(r.id)
-    return vecs
+    return await embedder.embedDocs(rows.map((r) => r.body))
   } catch (batchErr) {
     const out = []
     const failed = []
@@ -211,7 +213,6 @@ async function embedRows(embedder, rows, { skipped, log }) {
         return null
       }
     }
-    for (const r of rows) skipped.delete(r.id)
     for (const { r, err } of failed) {
       skipped.set(r.id, hashOf(r.body))
       log(`vector index: skipping doc ${r.id} for this run, the embedder failed on it (${err.message})`)

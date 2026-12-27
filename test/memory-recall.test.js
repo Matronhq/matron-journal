@@ -258,3 +258,37 @@ test('auto: a memory deleted while the text is being embedded does not count tow
   r = await recallMemories(db, 1, ask({ text, mode: 'auto' }), { semantic })
   assert.deepEqual(r.memories.map((m) => m.name), ['the-one'], 'judged against the memories that still exist')
 })
+
+test('auto: a memory that turns private while the text is being embedded is hidden and does not count towards the z-score', async () => {
+  const db = seed()
+  const vectors = {}
+  for (let i = 0; i < 24; i++) {
+    const name = `rule-${i}`
+    upsertMemory(db, { userId: 1, name, description: `Rule number ${i}.`, body: '', tier: 'on_demand', by: 'agent' })
+    vectors[`${name} Rule number ${i}.`] = [1, 0.25 + (i % 6) * 0.05, (i % 4) * 0.05]
+  }
+  // As above: three alike do not stand out from the rest; one alone does.
+  for (const name of ['the-one', 'twin-a', 'twin-b']) {
+    upsertMemory(db, { userId: 1, name, description: 'Matters.', body: '', tier: 'on_demand', by: 'agent' })
+    vectors[`${name} Matters.`] = [1, 0, 0.9]
+  }
+  const text = 'a turn about the thing'
+  vectors[text] = [1, 0, 0.95]
+  ensureVectorSchema(db)
+  const embedder = fakeEmbedder({ dim: 3, vectors })
+  await runVectorIndexer(db, embedder)
+  const store = createVectorStore(db, embedder)
+  store.setIndexing(false)
+  const semantic = { store, embedder }
+  const opts = { semantic, excludePrivateOwned: true }
+  let r = await recallMemories(db, 1, ask({ text, mode: 'auto' }), opts)
+  assert.deepEqual(r.memories, [], 'three alike do not stand out')
+
+  const realEmbed = embedder.embedQuery
+  embedder.embedQuery = async (t) => {
+    db.prepare("UPDATE memories SET origin_private=1 WHERE name IN ('twin-a','twin-b')").run()
+    return realEmbed(t)
+  }
+  r = await recallMemories(db, 1, ask({ text, mode: 'auto' }), opts)
+  assert.deepEqual(r.memories.map((m) => m.name), ['the-one'], 'judged against the memories this caller may still see')
+})
