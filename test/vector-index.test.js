@@ -562,6 +562,7 @@ async function twoSkippedDocs() {
     embedDocs: async (texts) => {
       state.calls++
       if (state.down || texts.some((t) => t.startsWith('poison'))) throw new Error('cannot embed')
+      if (state.downAfterNextSuccess) { state.downAfterNextSuccess = false; state.down = true }
       return real.embedDocs(texts)
     },
   }
@@ -591,7 +592,35 @@ test('a skipped doc retried during an embedder outage is not blamed for it', asy
   retitle('poison a', 'cured')
   state.down = true
   assert.equal((await pass()).embedded, 0)
-  assert.equal(skipped.size, 1, 'nothing succeeded in the pass, so the retried doc is not skipped')
   state.down = false
-  assert.equal((await pass()).embedded, 1, 'the next pass embeds it')
+  assert.equal((await pass()).embedded, 1, 'nothing succeeded in that pass, so the next one tries the doc again')
+  assert.equal(skipped.size, 1)
+})
+
+test('a retried doc that keeps failing alone never holds back a doc added later', async () => {
+  const { db, state, skipped, pass, retitle } = await twoSkippedDocs()
+  retitle('poison a', 'poison c')
+  // Nothing else is pending: the failure can't be told from an outage.
+  assert.equal((await pass()).embedded, 0)
+  assert.equal((await pass()).embedded, 0)
+  createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: 'c5', title: 'late' })
+  db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
+  assert.equal((await pass()).embedded, 1, 'the new doc is embedded')
+  state.calls = 0
+  assert.equal((await pass()).embedded, 0)
+  assert.equal(state.calls, 0, 'and the edited doc, having failed beside a doc that succeeded, is skipped')
+  assert.equal(skipped.size, 2)
+})
+
+test('a skipped doc retried just as the embedder goes down is not blamed for an earlier success', async () => {
+  const { state, skipped, pass, retitle } = await twoSkippedDocs()
+  // 'amber' sits before 'poison b' on the pending list, so the pass embeds
+  // it first; the embedder is down by the time the retried doc is tried.
+  retitle('amber', 'amber two')
+  retitle('poison b', 'cured')
+  state.downAfterNextSuccess = true
+  assert.equal((await pass()).embedded, 1)
+  state.down = false
+  assert.equal((await pass()).embedded, 1, 'the next pass embeds the retried doc')
+  assert.equal(skipped.size, 1, 'only the doc that was not retried is still skipped')
 })

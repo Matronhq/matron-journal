@@ -141,19 +141,25 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
     RETURNING user_id`)
   let embedded = 0
   let cursor = 0
-  // `ok`: the embedder returned at least one vector in this pass.
-  // `retried`: docs from `skipped` that were tried again (their body had
-  // changed) and failed with nothing else in their batch succeeding.
-  const pass = { ok: false, retried: [] }
+  // Docs from `skipped` that were tried again (their body had changed) and
+  // failed with no other doc in their batch to compare against. They join
+  // the next batch, where the usual rule decides: skipped if another doc
+  // there succeeds, an embedder outage if none does. With no later batch
+  // they keep their old record in `skipped`, which no longer matches their
+  // body, so the next sweep tries them again as retries.
+  let carried = []
   for (;;) {
     if (shouldStop()) break
     const page = timed('vector index page', () => pendingSql.all(cursor, batchSize))
     if (page.length === 0) break
     cursor = page[page.length - 1].id
-    const rows = page.filter((r) => !skipped.has(r.id) || skipped.get(r.id) !== hashOf(r.body))
-    if (rows.length === 0) continue
-    const vecs = await embedRows(embedder, rows, { skipped, log, pass })
+    const fresh = page.filter((r) => !skipped.has(r.id) || skipped.get(r.id) !== hashOf(r.body))
+    if (fresh.length === 0) continue
+    const rows = carried.concat(fresh)
+    carried = []
+    const vecs = await embedRows(embedder, rows, { skipped, log })
     if (!vecs) break
+    if (vecs.carry) { carried = rows; continue }
     const written = []
     timed(() => `vector index write of ${rows.length}`, db.transaction(() => {
       rows.forEach((r, i) => {
@@ -168,11 +174,6 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
     log(`vector index: embedded ${embedded}`)
     await pause()
   }
-  // A retried doc that failed alone says nothing by itself: the new body
-  // may be the problem, or the embedder may be down. If the embedder worked
-  // for any other doc in this pass, it was the body, and the doc is skipped
-  // again; if not, it stays unskipped and the next sweep tries it.
-  if (pass.ok) for (const { r, err } of pass.retried) skip(skipped, r, err, log)
   return { embedded }
 }
 
@@ -186,16 +187,16 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
 // batch made only of docs that were already skipped once and are being
 // tried again after an edit: ending the pass there would let one such doc
 // at the head of the pending list hold back every later doc on each sweep,
-// so the pass goes on and the caller decides about them at its end.
-// Otherwise returns one vector per row, or undefined for a doc that failed.
-async function embedRows(embedder, rows, { skipped, log, pass }) {
-  // A row here that is in `skipped` is there for an older body: forget it,
-  // so only a failure on the body tried now keeps the doc skipped.
-  const allRetries = rows.every((r) => skipped.has(r.id))
-  for (const r of rows) skipped.delete(r.id)
+// so this returns `{ carry: true }` and the caller tries them again with
+// the next batch. Otherwise returns one vector per row, or undefined for a
+// doc that failed.
+// A row here that is in `skipped` is there for an older body. That record
+// is what marks it as a retry, so it is kept until the doc is embedded
+// (dropped) or fails beside a doc that succeeds (replaced).
+async function embedRows(embedder, rows, { skipped, log }) {
   try {
     const vecs = await embedder.embedDocs(rows.map((r) => r.body))
-    pass.ok = true
+    for (const r of rows) skipped.delete(r.id)
     return vecs
   } catch (batchErr) {
     const out = []
@@ -209,22 +210,17 @@ async function embedRows(embedder, rows, { skipped, log, pass }) {
       }
     }
     if (failed.length === rows.length) {
-      if (allRetries) {
-        pass.retried.push(...failed)
-        return out
-      }
+      if (rows.every((r) => skipped.has(r.id))) return { carry: true }
       log(`vector index: embedder failing (${batchErr.message}); stopping this pass`)
       return null
     }
-    pass.ok = true
-    for (const { r, err } of failed) skip(skipped, r, err, log)
+    for (const r of rows) skipped.delete(r.id)
+    for (const { r, err } of failed) {
+      skipped.set(r.id, hashOf(r.body))
+      log(`vector index: skipping doc ${r.id} for this run, the embedder failed on it (${err.message})`)
+    }
     return out
   }
-}
-
-function skip(skipped, r, err, log) {
-  skipped.set(r.id, hashOf(r.body))
-  log(`vector index: skipping doc ${r.id} for this run, the embedder failed on it (${err.message})`)
 }
 
 // Keeps the k best of `n` scores without sorting them all: a min-heap of
