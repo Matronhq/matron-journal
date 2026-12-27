@@ -193,3 +193,32 @@ test('query: a memory deleted while the search runs is skipped, not a crash', as
   assert.equal(deleted, true)
   assert.ok(!r.memories.some((m) => m.name === 'parcel-courier'))
 })
+
+test('auto: a memory deleted while the text is being embedded is not recalled', async () => {
+  const { db, semantic } = await world()
+  const text = 'please send the parcel to the school tomorrow'
+  // A similar search loads the user's matrix. Its rows outlive the delete,
+  // so the deleted memory is still scored.
+  semantic.store.similarDocs(1, await semantic.embedder.embedQuery(text), () => true, 1)
+  const first = await recallMemories(db, 1, ask({ text, mode: 'auto' }), { semantic })
+  assert.deepEqual(first.memories.map((m) => m.name), ['parcel-labels', 'parcel-courier'])
+  const realEmbed = semantic.embedder.embedQuery
+  semantic.embedder.embedQuery = async (t) => {
+    db.prepare("DELETE FROM memories WHERE name='parcel-labels'").run()
+    return realEmbed(t)
+  }
+  const r = await recallMemories(db, 1, ask({ text, mode: 'auto' }), { semantic })
+  assert.deepEqual(r.memories.map((m) => m.name), ['parcel-courier'])
+})
+
+test('auto: a memory changed while the text is being embedded is filtered as it now reads', async () => {
+  const { db, semantic } = await world()
+  const text = 'please send the parcel to the school tomorrow'
+  const realEmbed = semantic.embedder.embedQuery
+  semantic.embedder.embedQuery = async (t) => {
+    db.prepare("UPDATE memories SET tier='always' WHERE name='parcel-courier'").run()
+    return realEmbed(t)
+  }
+  const r = await recallMemories(db, 1, ask({ text, mode: 'auto', tier: 'on_demand' }), { semantic })
+  assert.deepEqual(r.memories.map((m) => m.name), ['parcel-labels'])
+})

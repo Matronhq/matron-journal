@@ -114,7 +114,12 @@ export async function recallMemories(db, userId, { text, mode, scopes, tier, exc
     for (const h of scored) {
       if (h.score < floor || out.length >= limit) break
       if (mode === 'auto' && n >= Z_MIN_POPULATION && (h.score - mean) / sd < minZ) continue
-      add(docs.get(h.doc_id), h.score, 'similar')
+      // `docs` was read before the embedding wait above. A memory deleted
+      // or changed during it must not be returned as it was: read it again
+      // (null if deleted, skipped by `add`) and re-apply the private rule.
+      const m = getMemory(db, userId, docs.get(h.doc_id).id)
+      if (m && excludePrivateOwned && privateOrigin(m)) continue
+      add(m, h.score, 'similar')
     }
   } catch (err) {
     // A failed embedding pass answers "nothing recalled", never an error:
