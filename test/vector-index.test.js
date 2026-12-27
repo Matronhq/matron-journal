@@ -267,12 +267,12 @@ test('a doc the embedder throws on is skipped for the run; the rest of the index
       return real.embedDocs(texts)
     },
   }
-  const skipped = new Set()
+  const skipped = new Map()
   const logs = []
   const r = await runVectorIndexer(db, flaky, { batchSize: 3, skipped, log: (l) => logs.push(l) })
   assert.equal(r.embedded, 5)
   const poisonDoc = db.prepare("SELECT id FROM search_docs WHERE body='poison'").get().id
-  assert.deepEqual([...skipped], [poisonDoc])
+  assert.deepEqual([...skipped.keys()], [poisonDoc])
   assert.equal(logs.filter((l) => l.includes('skipping')).length, 1)
   assert.equal(db.prepare('SELECT COUNT(*) n FROM search_vectors').get().n, 5)
 
@@ -466,4 +466,81 @@ test('an edited doc loses its cached vector even when its new body cannot be emb
   await pass()
   assert.deepEqual(found(), [['one', 1], ['two', 0.6], ['three', 0]], 'back once it is embedded')
   assert.deepEqual(scores(), ['1.0', '0.6', '0.0'], 'each doc finds its own row')
+})
+
+test('a skipped doc is retried once its body is edited, in the same run', async () => {
+  const db = seed(); ensureVectorSchema(db)
+  moreConvos(db, 2)
+  const ids = {}
+  for (const [i, title] of ['amber', 'poison', 'cobalt'].entries()) {
+    ids[title] = createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: `c${i + 1}`, title }).mission.id
+  }
+  db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
+  const real = fakeEmbedder()
+  let calls = 0
+  const flaky = {
+    ...real,
+    embedDocs: async (texts) => {
+      calls++
+      if (texts.includes('poison')) throw new Error('cannot embed')
+      return real.embedDocs(texts)
+    },
+  }
+  const skipped = new Map()
+  const pass = () => runVectorIndexer(db, flaky, { skipped })
+  assert.equal((await pass()).embedded, 2)
+  const poisonDoc = db.prepare("SELECT id FROM search_docs WHERE body='poison'").get().id
+  assert.equal(skipped.has(poisonDoc), true)
+
+  db.prepare('UPDATE missions SET title=? WHERE id=?').run('cured', ids.poison)
+  assert.equal((await pass()).embedded, 1, 'the corrected body is embedded without a restart')
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM search_vectors WHERE doc_id=?').get(poisonDoc).n, 1)
+  assert.equal(skipped.has(poisonDoc), false, 'an embedded doc is no longer remembered as skipped')
+
+  // Edited back to the text the embedder fails on, alongside a new doc so
+  // the failure is the doc's and not an embedder outage: skipped again, and
+  // not retried while its body stays the same.
+  db.prepare('UPDATE missions SET title=? WHERE id=?').run('poison', ids.poison)
+  db.prepare('UPDATE missions SET title=? WHERE id=?').run('amber two', ids.amber)
+  assert.equal((await pass()).embedded, 1)
+  assert.equal(skipped.has(poisonDoc), true)
+  calls = 0
+  assert.equal((await pass()).embedded, 0)
+  assert.equal(calls, 0, 'the unchanged body is not retried')
+})
+
+test('a vector written for a reused doc id goes to the cache of the doc\'s owner at write time', async () => {
+  const db = seed(); ensureVectorSchema(db)
+  db.prepare("INSERT INTO users(id, name, password_hash, created_at) VALUES(2,'bob','x',0)").run()
+  const emb = fakeEmbedder({ dim: 2, vectors: { old: [0, 1], same: [1, 0], q: [1, 0] } })
+  const addDoc = (id, userId, body) => db.prepare(
+    "INSERT INTO search_docs(id, user_id, kind, ref_id, field, body, updated_at) VALUES(?,?,'mission',?,'title',?,0)").run(id, userId, `m${userId}`, body)
+  const store = createVectorStore(db, emb)
+  const onWrite = (rows) => store.upsertVectors(rows)
+  const qv = await emb.embedQuery('q')
+  const bobScores = () => store.similarDocs(2, qv, () => true, 5).map((h) => [h.doc_id, Math.round(h.score * 10) / 10])
+
+  // Bob's matrix is cached with a row for doc 7, then the doc is deleted:
+  // the cached row stays until the matrix is dropped.
+  addDoc(7, 2, 'old')
+  await runVectorIndexer(db, emb, { onWrite })
+  assert.deepEqual(bobScores(), [[7, 0]])
+  db.prepare('DELETE FROM search_docs WHERE id=7').run()
+
+  // Alice's new doc takes id 7. While it is being embedded it is deleted
+  // and the id goes to a doc of bob's with exactly the same text.
+  addDoc(7, 1, 'same')
+  const written = []
+  const racing = {
+    ...emb,
+    embedDocs: async (texts) => {
+      db.prepare('DELETE FROM search_docs WHERE id=7').run()
+      addDoc(7, 2, 'same')
+      return emb.embedDocs(texts)
+    },
+  }
+  await runVectorIndexer(db, racing, { onWrite: (rows) => { written.push(...rows); onWrite(rows) } })
+  assert.equal(db.prepare('SELECT user_id FROM search_vectors WHERE doc_id=7').get().user_id, 2)
+  assert.deepEqual(written.map((r) => [r.doc_id, r.user_id]), [[7, 2]], 'the cache is told the owner the vector was stored for')
+  assert.deepEqual(bobScores(), [[7, 1]], 'bob\'s doc is ranked by its own vector, not the old row')
 })

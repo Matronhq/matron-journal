@@ -97,10 +97,12 @@ const purgedFor = new WeakMap()
 // stopped instead of rescanning every doc already embedded.
 // `onWrite` receives the vectors a batch actually stored ({ doc_id,
 // user_id, vec }), so a vector store can fold them into its cache.
-// `skipped` holds the ids of docs the embedder failed on; pass the same Set
-// to every pass in a process so such a doc is tried once per process run,
-// not on every sweep.
-export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldStop = () => false, pause = yieldTurn, log = () => {}, onWrite = () => {}, skipped = new Set() } = {}) {
+// `skipped` holds the docs the embedder failed on, as doc id -> hash of the
+// body it failed on; pass the same Map to every pass in a process so such a
+// body is tried once per process run, not on every sweep. A doc whose body
+// has changed since (an edit, or the id reused by another doc) is tried
+// again.
+export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldStop = () => false, pause = yieldTurn, log = () => {}, onWrite = () => {}, skipped = new Map() } = {}) {
   ensureHashFn(db)
   // Vectors from another model are never read, and keeping them would make
   // "pending" need a model comparison per doc; dropping them makes those
@@ -127,13 +129,16 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
   // with its new body, on the next pass. `user_id=excluded.user_id` on
   // conflict matters because `search_docs.id` has no AUTOINCREMENT
   // (src/search-docs.js): a reused id could otherwise leave a vector
-  // tagged with a stale, possibly different, user_id.
+  // tagged with a stale, possibly different, user_id. For the same reason
+  // the owner reported to `onWrite` is the one the insert stored
+  // (RETURNING), not the one on the row read before embedding.
   const upsert = db.prepare(`
     INSERT INTO search_vectors(doc_id, user_id, model, text_hash, vec)
       SELECT d.id, d.user_id, @model, @hash, @vec
       FROM search_docs d WHERE d.id = @id AND sd_hash(d.body) = @hash
     ON CONFLICT(doc_id) DO UPDATE SET
-      user_id=excluded.user_id, model=excluded.model, text_hash=excluded.text_hash, vec=excluded.vec`)
+      user_id=excluded.user_id, model=excluded.model, text_hash=excluded.text_hash, vec=excluded.vec
+    RETURNING user_id`)
   let embedded = 0
   let cursor = 0
   for (;;) {
@@ -141,7 +146,7 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
     const page = timed('vector index page', () => pendingSql.all(cursor, batchSize))
     if (page.length === 0) break
     cursor = page[page.length - 1].id
-    const rows = page.filter((r) => !skipped.has(r.id))
+    const rows = page.filter((r) => !skipped.has(r.id) || skipped.get(r.id) !== hashOf(r.body))
     if (rows.length === 0) continue
     const vecs = await embedRows(embedder, rows, { skipped, log })
     if (!vecs) break
@@ -150,8 +155,8 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
       rows.forEach((r, i) => {
         if (!vecs[i]) return
         const vec = Buffer.from(vecs[i].buffer, vecs[i].byteOffset, vecs[i].byteLength)
-        const { changes } = upsert.run({ id: r.id, model: embedder.model, hash: hashOf(r.body), vec })
-        if (changes) written.push({ doc_id: r.id, user_id: r.user_id, vec: vecs[i] })
+        const stored = upsert.get({ id: r.id, model: embedder.model, hash: hashOf(r.body), vec })
+        if (stored) written.push({ doc_id: r.id, user_id: stored.user_id, vec: vecs[i] })
       })
     }))
     embedded += written.length
@@ -164,12 +169,16 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
 
 // One doc the embedder throws on must not hold back the rest: when a batch
 // fails, its docs are retried one at a time, and a doc that still fails
-// while others in its batch succeed is added to `skipped` and left without
+// while others in its batch succeed is added to `skipped` (with the hash of
+// the body it failed on) and left without
 // a vector. When every retry fails too, the embedder itself is the likely
 // problem, not the docs: nothing is skipped and this returns null, so the
 // caller ends the pass and the next sweep tries again. Otherwise returns
 // one vector per row, or undefined for a skipped doc.
 async function embedRows(embedder, rows, { skipped, log }) {
+  // A row here that is in `skipped` is there for an older body: forget it,
+  // so only a failure on the body tried now keeps the doc skipped.
+  for (const r of rows) skipped.delete(r.id)
   try {
     return await embedder.embedDocs(rows.map((r) => r.body))
   } catch (batchErr) {
@@ -188,7 +197,7 @@ async function embedRows(embedder, rows, { skipped, log }) {
       return null
     }
     for (const { r, err } of failed) {
-      skipped.add(r.id)
+      skipped.set(r.id, hashOf(r.body))
       log(`vector index: skipping doc ${r.id} for this run, the embedder failed on it (${err.message})`)
     }
     return out
