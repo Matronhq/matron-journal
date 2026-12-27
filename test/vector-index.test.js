@@ -571,7 +571,7 @@ async function twoSkippedDocs() {
   assert.equal((await pass()).embedded, 2)
   assert.equal(skipped.size, 2)
   const retitle = (title, to) => db.prepare('UPDATE missions SET title=? WHERE id=?').run(to, ids[title])
-  return { db, state, skipped, pass, retitle }
+  return { db, state, skipped, pass, retitle, flaky }
 }
 
 test('a skipped doc edited to another body that fails does not hold back later docs', async () => {
@@ -623,4 +623,15 @@ test('a skipped doc retried just as the embedder goes down is not blamed for an 
   state.down = false
   assert.equal((await pass()).embedded, 1, 'the next pass embeds the retried doc')
   assert.equal(skipped.size, 1, 'only the doc that was not retried is still skipped')
+})
+
+test('a batch of failed retries still pauses before the next batch', async () => {
+  const { db, skipped, retitle, flaky } = await twoSkippedDocs()
+  retitle('poison a', 'poison c')
+  createMission(db, { userId: 1, deviceId: 1, createdBy: 'agent', convoId: 'c5', title: 'late' })
+  db.prepare("DELETE FROM search_docs WHERE kind='project'").run()
+  let pauses = 0
+  const r = await runVectorIndexer(db, flaky, { batchSize: 2, skipped, pause: async () => { pauses++ } })
+  assert.equal(r.embedded, 1)
+  assert.equal(pauses, 2, 'one after the retry batch, one after the batch it was carried into')
 })

@@ -159,7 +159,7 @@ export async function runVectorIndexer(db, embedder, { batchSize = 32, shouldSto
     carried = []
     const vecs = await embedRows(embedder, rows, { skipped, log })
     if (!vecs) break
-    if (vecs.carry) { carried = rows; continue }
+    if (vecs.carry) { carried = rows; await pause(); continue }
     const written = []
     timed(() => `vector index write of ${rows.length}`, db.transaction(() => {
       rows.forEach((r, i) => {
