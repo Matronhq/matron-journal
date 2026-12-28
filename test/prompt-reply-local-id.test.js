@@ -106,8 +106,6 @@ test('prompt_reply local_ids are per device, per conversation, and apart from se
   assert.equal(texts.filter((b) => b === 'a message').length, 1)
   assert.equal(texts.filter((b) => b === 'first of its id').length, 1)
 })
-  await w.agent.waitFor((f) => f.payload?.body === 'crafted')
-})
 
 test('prompt_reply refuses a local_id that is not a usable id, storing nothing', async (t) => {
   const w = await world(t)
