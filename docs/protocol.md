@@ -1220,6 +1220,23 @@ Rows from before the stamp carry neither, and don't count.
   HTTP request as `X-Matron-Time-Zone: America/New_York` and on each
   WebSocket `send` and `prompt_reply` as a top-level `tz`, for example
   `{"op":"send","convo_id":"c1","tz":"America/New_York","payload":{"body":"Hi"}}`.
+  A `prompt_reply` is `{"op":"prompt_reply","convo_id":"c1","target_seq":12,
+  "choice":"yes","text":null,"local_id":"r-41"}` and is stored as a
+  `prompt_reply` event with payload `{target_seq, choice, text}`. `local_id`
+  is optional and makes a re-sent answer safe, the way it does on `send`:
+  a string of 1 to 128 characters that the client picks once per answer
+  and keeps for every retry of it. A `prompt_reply` whose `local_id` this
+  device has already used in that conversation stores no event and reaches
+  no agent or other device a second time, even when its `target_seq`,
+  `choice` or `text` differ: the first one stands. Ids are per device and
+  per conversation, and kept apart from `send` ids, so a message and an
+  answer may share one. The id is not echoed: the answer's own journal
+  frame (`sender_device_id` the client's own, the `target_seq` it sent) is
+  the confirmation, and a repeat gets no frame at all (see the at-least-once
+  note below), so a client that reconnects reads the first one from its
+  replay. Any other `local_id` (empty, not a string, over 128 characters) is
+  refused with `bad_request` and nothing is stored. Without `local_id` (or
+  with `null`) nothing is deduped: every `prompt_reply` is a new event.
   Use the current device zone on each write, even when it differs from home.
   Each report stands alone. Omitted or invalid names are ignored, and older
   apps can keep sending messages without them. The first client report
@@ -1303,7 +1320,7 @@ Rows from before the stamp carry neither, and don't count.
   a bridge has in a shared room. Deliberately live-only: absent from hello
   replay frames and never stored in the event row, so consumers must fall
   back to sender-name matching for replayed history.
-- Publishes and sends are at-least-once: a caller that doesn't get a
+- Publishes, sends and prompt replies are at-least-once: a caller that doesn't get a
   confirmation should retry with the same `idem_key`/`local_id`. A deduped
   retry gets NO dedicated confirmation frame — convergence is observed via
   the journal frame carrying the event, which carries the same `seq` on
