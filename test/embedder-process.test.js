@@ -10,17 +10,19 @@ import { startEmbedder } from '../src/embedder-process.js'
 
 // Stands in for src/embedder.js in the embedding process. Its vectors are
 // [process id, how many texts that process has embedded, was it a query].
-// The first word of a text says what goes wrong with it, and a directory
-// named after one of these does it while the model loads.
+// The first word of a text says what goes wrong with it. A model directory
+// with one of the names below, or holding a file with one, goes wrong while
+// the model loads.
 const FAKE = `
 import { appendFileSync, existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 const spin = (ms) => { const end = Date.now() + ms; while (Date.now() < end) { /* busy */ } }
 export async function loadEmbedder({ modelDir, allowDownload }) {
   appendFileSync(join(modelDir, 'starts'), process.pid + '\\n')
-  if (basename(modelDir) === 'missing' || existsSync(join(modelDir, 'gone'))) return null
-  if (basename(modelDir) === 'crash') process.kill(process.pid, 'SIGKILL')
-  if (basename(modelDir) === 'never') await new Promise((r) => setTimeout(r, 60_000))
+  const is = (what) => basename(modelDir) === what || existsSync(join(modelDir, what))
+  if (is('gone')) return null
+  if (is('crash')) process.kill(process.pid, 'SIGKILL')
+  if (is('never')) await new Promise((r) => setTimeout(r, 60_000))
   let n = 0
   const one = (text, query) => {
     const [what, ms] = text.split(' ')
@@ -103,7 +105,7 @@ test('a text the model fails on fails alone', async (t) => {
 test('a crash fails the text it was on, and the next one gets a new process', async (t) => {
   const { proc, lines, starts } = setup(t)
   const e = await proc.ready
-  const crashed = assert.rejects(e.embedDocs(['crash']), /SIGKILL/)
+  const crashed = assert.rejects(e.embedDocs(['crash']), (err) => /SIGKILL/.test(err.message) && !err.unavailable)
   const waiting = e.embedQuery('q')
   await crashed
   assert.equal((await waiting)[1], 1)
@@ -148,18 +150,22 @@ test('a process that keeps crashing is left alone for a while, then tried again'
   assert.equal((await e.embedQuery('q'))[1], 1)
 })
 
-test('a model that is gone when the process starts again fails the call, not this process', async (t) => {
-  const { proc, modelDir } = setup(t)
+test('a process that can\'t start again says the text never reached the model', async (t) => {
+  const { proc, modelDir } = setup(t, 'model', { hangMs: 1000 })
   const e = await proc.ready
+  const unavailable = (what) => (err) => err.unavailable === true && what.test(err.message)
   await assert.rejects(e.embedDocs(['crash']))
-  fs.writeFileSync(path.join(modelDir, 'gone'), '')
-  await assert.rejects(e.embedQuery('q'), /embedding process/)
-  fs.rmSync(path.join(modelDir, 'gone'))
+  const how = (name) => path.join(modelDir, name)
+  for (const [name, what] of [['gone', /could not load its model/], ['crash', /exited \(SIGKILL\)/], ['never', /exited \(SIGKILL\)/]]) {
+    fs.writeFileSync(how(name), '')
+    await assert.rejects(e.embedDocs(['a']), unavailable(what), name)
+    fs.rmSync(how(name))
+  }
   assert.equal((await e.embedQuery('q'))[1], 1)
 })
 
 test('no model, or a process that dies loading it, is no embedder', async (t) => {
-  assert.equal(await setup(t, 'missing').proc.ready, null)
+  assert.equal(await setup(t, 'gone').proc.ready, null)
   const { proc, lines, starts } = setup(t, 'crash')
   assert.equal(await proc.ready, null)
   assert.deepEqual(lines, ['semantic search off: the embedding process exited (SIGKILL) while loading its model'])

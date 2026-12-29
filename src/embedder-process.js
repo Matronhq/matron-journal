@@ -27,7 +27,7 @@ const childEnv = () => Object.fromEntries(CHILD_ENV.filter((k) => process.env[k]
 
 // `unavailable` marks a call that never reached the model: nothing is wrong
 // with its text.
-const unavailable = () => Object.assign(new Error('embedding process unavailable'), { unavailable: true })
+const unavailable = (why = 'embedding process unavailable') => Object.assign(new Error(why), { unavailable: true })
 
 // queryWaitMs: a search is worth answering without similar matches rather
 // than late. hangMs: no text takes this long, starting the process included.
@@ -55,6 +55,7 @@ export function startEmbedder({
 
   const start = () => {
     const c = fork(CHILD, [loader, JSON.stringify({ modelDir, allowDownload })], { env: childEnv(), execArgv: [], serialization: 'advanced' })
+    let loaded = false
     let noModel = false
     const gone = (why) => {
       if (child !== c) return
@@ -70,12 +71,13 @@ export function startEmbedder({
         log(`${what}, ${crashes} times in a row: not starting it again for ${Math.round(restMs / 1000)} s`)
         crashes = 0
       } else log(what)
-      settle((call) => call.reject(new Error(what)))
+      settle((call) => call.reject(loaded ? new Error(what) : unavailable(what)))
     }
     c.on('message', (m) => {
       if ('loaded' in m) {
-        if (!m.loaded) noModel = true
-        else if (loading) { loadEnded(embedderOf(m.loaded)); next() }
+        loaded = !!m.loaded
+        noModel = !loaded
+        if (loaded && loading) { loadEnded(embedderOf(m.loaded)); next() }
         return
       }
       if (running?.id !== m.id) return
