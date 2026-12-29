@@ -1462,6 +1462,14 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         if (!Number.isInteger(msg.target_seq)) return fail('bad_request')
         // Read-only sub-chat guard (see isReadOnlyChild above).
         if (isReadOnlyChild(msg.convo_id)) return fail('forbidden', 'sub-chat is read-only')
+        // Optional client-chosen id that makes a re-sent answer safe (the
+        // same job `local_id` does on `send`). Unlike `send`, a value that
+        // is not a usable id is refused, not coerced: a coerced key could
+        // swallow a different answer without a trace.
+        const replyLocalId = msg.local_id ?? null
+        if (replyLocalId !== null && (typeof replyLocalId !== 'string' || replyLocalId.length === 0 || replyLocalId.length > RPC_ID_MAX_CHARS)) {
+          return fail('bad_request', 'bad local_id')
+        }
         const replyPayload = { target_seq: msg.target_seq, choice: msg.choice ?? null, text: msg.text ?? null }
         // Derive control provenance from the stored prompt, even when clients
         // no longer have its card loaded. Ordinary answers can also say "send".
@@ -1477,6 +1485,12 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           userId: conn.userId, convoId: msg.convo_id,
           sender: `user:${conn.username}`, type: 'prompt_reply',
           payload: replyPayload, sentTz: noteClientZone(db, hub, conn.userId, msg.tz),
+          // Its own prefix: `send` keys are `client:<device>:<local_id>` in
+          // the same (user, convo, idem_key) index, and no local_id can turn
+          // one prefix into the other, so a reply and a message that share
+          // a local_id never dedupe against each other. A repeat appends
+          // and fans out nothing (appendAndFan), so the agent sees one.
+          idemKey: replyLocalId !== null ? `client-reply:${conn.deviceId}:${replyLocalId}` : null,
         })
         wakeConvoAgent(msg.convo_id)
         break
