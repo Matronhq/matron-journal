@@ -24,7 +24,7 @@ async function setup(t, { itemHoldMs = 0, ...opts } = {}) {
   const answer = { status: 200, reason: null }
   const pipeline = makePushPipeline({
     db, hub, badgeSyncMs: SYNC, itemHoldMs, ...opts,
-    apnsClient: { send: async (o) => { apns.push(o); return answer } },
+    apnsClient: { send: async (o) => { apns.push(o); await answer.delay; return answer } },
     fcmClient: { send: async (o) => { fcm.push(o); return answer }, close() {} },
   })
   t.after(() => { pipeline.close(); hub.close(); db.close() })
@@ -256,6 +256,37 @@ test('a count that changed without an item event is caught by the next push', as
   s.pipeline.onAppend(s.alice.id, toEventShape({ seq: r.seq, convo_id: 'work', ts: r.ts, sender: 'agent:box-a', type: 'prompt', payload: { question: 'go?' } }), null)
   await settle()
   assert.deepEqual(s.badges(), { apns: [['attention', 1]], fcm: [['badge', '1']] })
+})
+
+test('an alert taken only after the badge moved on is followed by one more quiet push', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(1)
+  let release
+  s.answer.delay = new Promise((res) => { release = res })
+  const r = appendAndBroadcast(s.db, s.hub, { userId: s.alice.id, convoId: 'work', sender: 'agent:box-a', type: 'prompt', payload: { question: 'go?' } })
+  s.pipeline.onAppend(s.alice.id, toEventShape({ seq: r.seq, convo_id: 'work', ts: r.ts, sender: 'agent:box-a', type: 'prompt', payload: { question: 'go?' } }), null)
+  s.answer.delay = null
+  s.close(a)
+  await settle()
+  assert.deepEqual(s.badges().apns, [['attention', 1], ['wake', 0]])
+  release()
+  await settle()
+  assert.deepEqual(s.badges(), {
+    apns: [['attention', 1], ['wake', 0], ['wake', 0]], // only the late one is sent again
+    fcm: [['alert', '1'], ['badge', '0']],
+  })
+})
+
+test('a count that slipped back unannounced does not hide the next change', async (t) => {
+  const s = await setup(t)
+  const [a, b] = await s.filed(2)
+  s.close(a)
+  s.db.prepare("UPDATE items SET state='open', awaiting='user' WHERE id=?").run(a.id)
+  await settle()
+  assert.deepEqual(s.badges(), { apns: [], fcm: [] }, 'back where it was')
+  s.close(b)
+  await settle()
+  assert.deepEqual(s.badges(), LOWERED(1))
 })
 
 test('an item event after close() arms nothing', async (t) => {

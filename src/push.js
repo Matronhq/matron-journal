@@ -312,8 +312,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     const before = lastCount.get(userId) ?? 0
     if (closed || count === before) return
     lastCount.set(userId, count)
-    const sync = badgeSyncs.get(userId) ?? { timer: null, due: Infinity, heldUntil: 0, waited: false, before, changes: new Map(), told: new Map() }
-    badgeSyncs.set(userId, sync)
+    const sync = openBadgeSync(userId, before)
     sync.changes.set(change, originDeviceId)
     // A higher count waits out the item hold as well: the item's own alert
     // carries it to most devices, and an item settled within the hold needs
@@ -321,6 +320,12 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     let due = Date.now() + badgeSyncMs
     if (count > before) sync.heldUntil = due += itemHoldMs
     if (due < sync.due) armBadge(userId, sync, due)
+  }
+
+  function openBadgeSync(userId, before) {
+    let sync = badgeSyncs.get(userId)
+    if (!sync) badgeSyncs.set(userId, sync = { timer: null, due: Infinity, heldUntil: 0, waited: false, before, changes: new Map(), told: new Map() })
+    return sync
   }
 
   function armBadge(userId, sync, due) {
@@ -354,12 +359,23 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
   function badgeForSend(userId, deviceKey) {
     const badge = notifyBadge(db, userId)
     noteCount(userId, badge, Symbol('unannounced'))
-    const sync = badgeSyncs.get(userId)
-    return { badge, taken: () => sync?.told.set(deviceKey, badge) }
+    const taken = () => {
+      const current = lastCount.get(userId) ?? 0
+      if (closed || (badge === current && !badgeSyncs.has(userId))) return
+      // Taken late, after the number moved on and the others were told: this
+      // device may now show the old one, so it gets one more quiet push.
+      const sync = openBadgeSync(userId, current)
+      sync.told.set(deviceKey, badge)
+      if (sync.timer) return
+      sync.changes.set(Symbol('late'), null)
+      armBadge(userId, sync, Date.now() + badgeSyncMs)
+    }
+    return { badge, taken }
   }
 
   function sendBadge(userId, { before, changes, told }) {
     const count = notifyBadge(db, userId)
+    lastCount.set(userId, count)
     const at = now()
     const connected = new Set(hub.connsOf(userId).map((c) => c.deviceId))
     for (const device of clientDevicesForPush(db, userId)) {
