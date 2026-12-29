@@ -30,7 +30,7 @@ import { offloadPass, expireLogsPass, expireIntegrationWritesPass, reapMediaPass
 import { startStallLog, timed, logSlowRequests } from './stall-log.js'
 import { createSearchReader } from './search-reader.js'
 import { backfillSearchIndex, backfillIsDiff } from './search.js'
-import { loadEmbedder } from './embedder.js'
+import { startEmbedder } from './embedder-process.js'
 import { ensureVectorSchema, runVectorIndexer, createVectorStore, vectorIdleMs } from './vector-index.js'
 import { backfillImageDims } from './items.js'
 import { promoteAskingNoticesAndTell } from './sharing-events.js'
@@ -693,10 +693,12 @@ export function startServer({
   mailer,
   // Unified search's similar tier (spec 2026-10-12 §5): the test seam — an
   // injected embedder (incl. `null` to force the tier off) bypasses
-  // loadEmbedder entirely, so the suite never loads or downloads a real
+  // startEmbedder entirely, so the suite never loads or downloads a real
   // model. Undefined (the production default) means "resolve for real",
-  // gated by MATRON_SEMANTIC_SEARCH below.
+  // gated by MATRON_SEMANTIC_SEARCH below. `embedderLoader` keeps the real
+  // process and only swaps the module it loads its model with.
   embedder,
+  embedderLoader,
   // Message search (src/search-reader.js): the test seam.
   searchReader: injectedSearchReader,
   listReader: injectedListReader,
@@ -1061,13 +1063,17 @@ export function startServer({
       // whether or not an embedder ends up loading.
       ensureVectorSchema(db)
       const semanticOff = process.env.MATRON_SEMANTIC_SEARCH === 'off'
+      let embedderProcess = null
       const embedderReady = imageDimsBackfill.then(() => {
         if (closing) return null
         if (embedder !== undefined) return embedder
-        return semanticOff ? null : loadEmbedder({
+        if (semanticOff) return null
+        embedderProcess = startEmbedder({
           modelDir: process.env.MATRON_SEMANTIC_MODEL_DIR || path.join(path.dirname(resolvedDbPath), 'models'),
           allowDownload: !process.env.MATRON_SEMANTIC_MODEL_DIR,
+          loader: embedderLoader,
         })
+        return embedderProcess.ready
       })
       embedderReady.then(async (loadedEmbedder) => {
         if (!loadedEmbedder || closing) return
@@ -1204,7 +1210,7 @@ export function startServer({
             hardCut.unref()
             // Previews are waited for here, once no request is left to start one
             // (an upload still arriving when shutdown began schedules its own).
-            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), transcriptionDone, semanticInFlight, outboxDone, mediaPreviews.idle(), searchReader.close(), listReader.close()]).then(() => { db.close(); r() }) })
+            server.close(() => { clearInterval(idleSweep); clearTimeout(hardCut); Promise.all([searchBackfill, isDiffBackfill, imageDimsBackfill, embedderReady.catch(() => {}), embedderProcess?.close(), transcriptionDone, semanticInFlight, outboxDone, mediaPreviews.idle(), searchReader.close(), listReader.close()]).then(() => { db.close(); r() }) })
           }
           const open = closeCode === undefined ? [] : [...wss.clients].filter((c) => c.readyState === 1)
           if (!open.length) { finish(); return }
