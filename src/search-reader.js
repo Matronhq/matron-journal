@@ -23,14 +23,17 @@ import { fileURLToPath } from 'node:url'
 import { searchMessages, searchChats, searchRecent } from './search.js'
 import { listProjectsFor } from './projects.js'
 import { listMissionsFor } from './missions.js'
+import { listUnseenFor } from './seen.js'
 
 // What a read process can run. Besides message search, the projects and
 // missions lists (GET /projects, GET /missions): each counts open items,
 // links, activity and milestones for every mission the user has, a few
 // hundred milliseconds on a large account, so they run here too. A journal
 // makes one reader for searches and another for these lists, so a list never
-// waits behind a long search.
-export const READS = { messages: searchMessages, chats: searchChats, recent: searchRecent, projects: listProjectsFor, missions: listMissionsFor }
+// waits behind a long search. So does what the user hasn't seen (GET /unseen
+// and the unseen nudge), which walks days of events: over a second on a busy
+// account.
+export const READS = { messages: searchMessages, chats: searchChats, recent: searchRecent, projects: listProjectsFor, missions: listMissionsFor, unseen: listUnseenFor }
 const CHILD = fileURLToPath(new URL('./search-child.js', import.meta.url))
 
 // The child gets what it needs and none of the journal's secrets.
@@ -116,6 +119,7 @@ export function createSearchReader({ db, dbPath, queueMax = SEARCH_QUEUE_MAX, qu
   }
 
   return {
+    unseen: run('unseen'),
     messages: run('messages'),
     chats: run('chats'),
     recent: run('recent'),

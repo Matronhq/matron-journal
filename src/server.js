@@ -786,7 +786,7 @@ export function startServer({
   // conversations per their setting. MATRON_AUTO_ARCHIVE=0 stops it.
   const autoArchiveSweep = startAutoArchiveSweep({ db, hub, enabled: autoArchive, ...(autoArchiveIntervalMs ? { intervalMs: autoArchiveIntervalMs } : {}) })
   const staleAwaitingSweep = startStaleAwaitingSweep({ db, hub, waker: resolvedWaker, enabled: staleAwaiting, ...(staleAwaitingIntervalMs ? { intervalMs: staleAwaitingIntervalMs } : {}), ...(staleAwaitingInitialDelayMs != null ? { initialDelayMs: staleAwaitingInitialDelayMs } : {}) })
-  const unseenNudgeSweep = startUnseenNudge({ db, hub, enabled: unseenNudge, ...(unseenNudgeIntervalMs ? { intervalMs: unseenNudgeIntervalMs } : {}) })
+  const unseenNudgeSweep = startUnseenNudge({ db, hub, list: (userId, opts) => listReader.unseen(userId, opts), enabled: unseenNudge, ...(unseenNudgeIntervalMs ? { intervalMs: unseenNudgeIntervalMs } : {}) })
   // Coordinator routines (spec 2026-10-01): one firer per process (the
   // sweep and POST /routines/:key/run share its in-flight bound), the
   // once-a-minute sweep, and the one-off seed for users who already have a

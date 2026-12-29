@@ -7941,6 +7941,8 @@ counts.
   same shape, restricted to messages whose sender is the caller, in that
   conversation. No items. Defaults are `importance=all` and
   `older_than_ms` 10 min. A conversation the caller may not write to gets 404.
+- Either list can answer the same 409 `visibility_changed` and 503
+  `search_busy` / `search_unavailable` as `GET /search`: ask again.
 - `POST /unseen/flags {convo_id, refs[1..100]}` → `{flagged}`. Records that
   entries were raised with the user, so they are not listed again. The
   Coordinator may flag any ref; any other agent only refs to its own messages
