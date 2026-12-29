@@ -9,14 +9,14 @@ import { upsertConversation } from '../src/journal.js'
 export const KEY = 'd'.repeat(64)
 export const post = (body) => ({ method: 'POST', body })
 
-export async function world(t, { federationLimits, federationOps = {}, wakers = {} } = {}) {
+export async function world(t, { federationLimits, federationOps = {}, wakers = {}, apnsClients = {} } = {}) {
   const bases = {}
   const client = makeFederationClient({
     allowHttp: true, allowHosts: ['127.0.0.1'],
     rewriteUrl: (u) => { const x = new URL(u); return bases[x.host] ? bases[x.host] + x.pathname + x.search : u },
   })
   const start = async (host) => {
-    const s = await startTestServer({ tokenKey: KEY, federationEnv: { federation: 'on', publicUrl: `https://${host}` }, federationClient: client, federationLimits, federationOps: federationOps[host], waker: wakers[host] })
+    const s = await startTestServer({ tokenKey: KEY, federationEnv: { federation: 'on', publicUrl: `https://${host}` }, federationClient: client, federationLimits, federationOps: federationOps[host], waker: wakers[host], apnsClient: apnsClients[host] })
     t.after(() => s.close())
     bases[host] = s.base
     return s
@@ -25,9 +25,11 @@ export async function world(t, { federationLimits, federationOps = {}, wakers = 
   const b = await start('b.example')
   const users = {}
   const phones = {}
+  const tokens = {}
   for (const [s, name] of [[a, 'alice'], [b, 'bob']]) {
     users[name] = await createUser(s.db, name, 'pw')
     const token = (await s.http('/login', post({ username: name, password: 'pw', device_name: `${name}-phone` }))).json.token
+    tokens[name] = token
     phones[name] = (path, opts = {}) => s.http(path, { token, ...opts })
   }
   const box = createAgent(a.db, users.alice.id, 'alice-box')
@@ -47,7 +49,7 @@ export async function world(t, { federationLimits, federationOps = {}, wakers = 
   await settle()
   const m = await aliceBox('/missions', post({ convo_id: 'work', title: 'Garden Club', body: 'Spring planting.' }))
   assert.equal(m.status, 201)
-  return { a, b, users, phones, aliceBox, settle, mission: m.json.mission }
+  return { a, b, users, phones, aliceBox, tokens, settle, mission: m.json.mission }
 }
 
 export const grantOf = (s, id) => s.db.prepare('SELECT * FROM grants WHERE id=?').get(id)

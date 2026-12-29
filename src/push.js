@@ -140,7 +140,7 @@ export function pushContent(event, convo, cls, itemBody = () => null) {
   const convoTitle = convo.title || ''
   const p = event.payload
   if (event.type !== 'item' || !p || typeof p !== 'object') {
-    return { ...base, title: convoTitle || 'Matron', body: snippetOf(event.type, p) }
+    return { ...base, title: convoTitle || 'Matron', body: snippetOf(event.type, p, event.sender) }
   }
   const c = p.comment && typeof p.comment === 'object' ? p.comment : null
   const text = p.action === 'created' ? (itemBody(p.item_id) ?? c?.body) : c?.body
@@ -750,7 +750,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
 
   function sendAlert(userId, event, convo, cls, key, devices, originDeviceId) {
     const title = convo.title || convo.id
-    const body = snippetOf(event.type, event.payload)
+    const body = snippetOf(event.type, event.payload, event.sender)
     // Sealed content, for the devices that registered a key. Built once per
     // event, on first need; sealed per device, since each has its own key.
     let plain
