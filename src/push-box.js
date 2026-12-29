@@ -168,6 +168,12 @@ export function boxPlaintext({ title, subtitle, body, convoId, seq, kind, item }
     }
   }
   if (json.length > BOX_MAX_PLAIN_BYTES) return null
+  return padJson(json)
+}
+
+// JSON bytes with spaces after them, up to the next BOX_PAD_BYTES step, so
+// the length says little about the content.
+export function padJson(json) {
   const padded = Buffer.alloc(Math.ceil(json.length / BOX_PAD_BYTES) * BOX_PAD_BYTES, 0x20)
   json.copy(padded)
   return padded

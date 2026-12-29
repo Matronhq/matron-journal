@@ -10957,16 +10957,25 @@ by whitespace padding:
   "body": "Your agent needs you",
   "convo_id": "conversation-one",
   "seq": 42,
-  "kind": "attention"
+  "kind": "attention",
+  "badge": 3
 }
 ```
+
+`badge` is always present: the number of open items awaiting the user when the
+push was sent, for the icon of an installed web app (`setAppBadge`, or
+`clearAppBadge` at 0). It only ever comes with a notification. There is no
+quiet badge push as on APNs and FCM, because browsers require every push to
+show something: Safari drops a subscription that does not, and Chrome shows a
+notice of its own. So when an item is settled elsewhere, the icon keeps the old
+number until the next notification or until the app is opened.
 
 `kind` is `attention`, `done`, or `activity`. Optional `subtitle` and `item`
 fields follow the sealed notification content schema (`item` has `id`, `num`,
 `kind`, `actions`, and optional `reply_to`). Web Push encryption protects the
 content directly; no additional HPKE box wraps it. If content cannot fit, the
-sender uses fixed notification text with the version, conversation, sequence
-and kind fields. Urgency is high for attention and done, normal for activity;
+sender uses fixed notification text with the version, conversation, sequence,
+kind and badge fields. Urgency is high for attention and done, normal for activity;
 TTL is 24 hours or one hour respectively. A hashed conversation or item topic
 collapses related notifications.
 
