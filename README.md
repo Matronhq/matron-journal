@@ -312,8 +312,9 @@ self-hosted journal cannot talk to Apple directly. Set
 `MATRON_PUSH_GATEWAY_URL=https://push.matron.chat` and the journal sends each
 push as an event with nothing readable in it: device token, environment, a
 category (`attention` / `done` / `activity` / `wake` / `badge`), badge count, and
-conversation-id routing fields. The relay maps the category to a fixed generic
-string ("Your agent needs you", "Your agent finished its turn", …).
+conversation-id routing fields. The relay maps the first three to a fixed
+generic string ("Your agent needs you", "Your agent finished its turn", …). A
+`wake` and a `badge` show nothing: `badge` only sets the icon's number.
 
 What a notification actually says (an item's title, a snippet, its buttons)
 travels only as a sealed box: the journal encrypts it to a public key the

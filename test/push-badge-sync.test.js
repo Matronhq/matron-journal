@@ -61,7 +61,7 @@ async function setup(t, { itemHoldMs = 0, ...opts } = {}) {
     fcm.length = 0
     return items
   }
-  const connect = (deviceId) => hub.register({ userId: alice.id, deviceId, kind: 'client', ws: { readyState: 1, send() {} } })
+  const connect = (deviceId, readyState = 1) => hub.register({ userId: alice.id, deviceId, kind: 'client', ws: { readyState, send() {} } })
   const badges = () => ({
     apns: apns.map((o) => [o.category, o.payload.aps.badge]),
     fcm: fcm.map((o) => [o.data.type, o.data.badge]),
@@ -302,6 +302,65 @@ test('a count that slipped back unannounced does not hide the next change', asyn
   s.close(b)
   await settle()
   assert.deepEqual(s.badges(), LOWERED(1))
+})
+
+test('a phone whose socket is still closing is told', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(1)
+  s.connect(s.iphone, 2)
+  s.close(a, { by: 'user', origin: s.iphone })
+  await settle()
+  assert.deepEqual(s.badges().apns, [['badge', 0]])
+})
+
+test('a connected phone that answered is still corrected after an old number reaches it late', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(1)
+  let release
+  s.answer.delay = new Promise((res) => { release = res })
+  const r = appendAndBroadcast(s.db, s.hub, { userId: s.alice.id, convoId: 'work', sender: 'agent:box-a', type: 'prompt', payload: { question: 'go?' } })
+  s.pipeline.onAppend(s.alice.id, toEventShape({ seq: r.seq, convo_id: 'work', ts: r.ts, sender: 'agent:box-a', type: 'prompt', payload: { question: 'go?' } }), null)
+  s.answer.delay = null
+  s.connect(s.iphone)
+  s.close(a, { by: 'user', origin: s.iphone })
+  release()
+  await settle()
+  assert.deepEqual(s.badges().apns, [['attention', 1], ['badge', 0]])
+})
+
+test('a quiet push the provider refused is tried again, a few times only', async (t) => {
+  const s = await setup(t, { badgeRetryMs: 30 })
+  const [a, b] = await s.filed(2)
+  s.answer.status = 503
+  s.close(a)
+  await wait(SYNC + 20)
+  assert.deepEqual(s.badges(), LOWERED(1))
+  s.answer.status = 200
+  await wait(120)
+  assert.deepEqual(s.badges(), { apns: [['badge', 1], ['badge', 1]], fcm: [['badge', '1'], ['badge', '1']] })
+  s.apns.length = 0
+  s.fcm.length = 0
+  s.answer.status = 503
+  s.close(b)
+  await wait(400)
+  assert.equal(s.apns.length, 4, 'once and three retries')
+  assert.equal(s.fcm.length, 4)
+})
+
+test('a badge update an older relay sent as a wake restarts the wake interval', async (t) => {
+  const s = await setup(t, { backgroundWakeMs: 20 * 60 * 1000 })
+  // The set-up's own events have already used this phone's wake: give it a
+  // new token, which starts afresh.
+  const [a] = await s.filed(1)
+  setApnsRegistration(s.db, s.iphone, { apnsToken: 'iphone-token-2', apnsEnv: 'prod' })
+  s.answer.sentAs = 'wake'
+  s.close(a, { quiet: true })
+  await settle()
+  assert.deepEqual(s.badges().apns, [['badge', 0]])
+  const r = appendAndBroadcast(s.db, s.hub, { userId: s.alice.id, convoId: 'work', sender: 'agent:box-a', type: 'convo_meta', payload: { title: 'New name' } })
+  s.pipeline.onAppend(s.alice.id, toEventShape({ seq: r.seq, convo_id: 'work', ts: r.ts, sender: 'agent:box-a', type: 'convo_meta', payload: { title: 'New name' } }), null)
+  await settle()
+  assert.deepEqual(s.badges().apns, [['badge', 0]], 'no second wake')
 })
 
 test('an item event after close() arms nothing', async (t) => {

@@ -10651,7 +10651,8 @@ How it is sent:
 - A higher number also waits out the hold on item pushes (a minute by
   default), because the item's own alert usually carries it. A device another
   push has already given the number gets nothing, and nor does anyone when the
-  number is back where it started. A push the provider refused does not count.
+  number is back where it started. A push the provider refused does not count,
+  and a refused quiet one is tried again up to three times, a minute apart.
 - The device that made the change gets nothing while it is connected. A phone
   that answered from a notification, with its app closed, is told.
 - The notification settings and the 20-minute interval do not apply. A

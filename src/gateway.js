@@ -43,12 +43,14 @@ export function makeGatewayClient({ url, fetchImpl = fetch, requestTimeoutMs = 3
     if (body.category === 'badge') {
       const wake = { ...body, category: 'wake', push_type: 'background' }
       delete wake.collapse_id
-      if (now() < noBadgeUntil) return post(wake)
+      // `sentAs`: what really went out, for the pipeline's wake interval.
+      const asWake = async () => ({ ...await post(wake), sentAs: 'wake' })
+      if (now() < noBadgeUntil) return asWake()
       const result = await post(body)
       if (result.status !== 400 || result.reason !== 'bad_category') return result
       noBadgeUntil = now() + boxRetryMs
       console.warn('push: the relay does not take badge updates yet — sending them as background pushes')
-      return post(wake)
+      return asWake()
     }
 
     const result = await post(body)

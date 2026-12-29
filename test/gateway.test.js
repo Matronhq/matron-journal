@@ -207,7 +207,7 @@ test('badge: a relay that does not know the category gets the number on a wake, 
   }
   const client = makeGatewayClient({ url: 'https://push.matron.chat', fetchImpl, boxRetryMs: 500, now: () => clock })
   const opts = { deviceToken: 'a'.repeat(64), env: 'prod', payload: { aps: { badge: 2 } }, collapseId: 'badge', priority: 5, pushType: 'alert', category: 'badge' }
-  assert.deepEqual(await client.send(opts), { status: 200, reason: null })
+  assert.deepEqual(await client.send(opts), { status: 200, reason: null, sentAs: 'wake' })
   assert.deepEqual(calls, [
     { device_token: 'a'.repeat(64), env: 'prod', category: 'badge', priority: 5, push_type: 'alert', badge: 2, collapse_id: 'badge' },
     { device_token: 'a'.repeat(64), env: 'prod', category: 'wake', priority: 5, push_type: 'background', badge: 2 },
@@ -216,6 +216,6 @@ test('badge: a relay that does not know the category gets the number on a wake, 
   assert.deepEqual(calls.slice(2).map((b) => b.category), ['wake'])
   clock += 500
   known = true
-  await client.send(opts)
+  assert.deepEqual(await client.send(opts), { status: 200, reason: null })
   assert.deepEqual(calls.slice(3).map((b) => b.category), ['badge'])
 })
