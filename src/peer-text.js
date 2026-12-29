@@ -1,3 +1,5 @@
+import { NONCHARACTER } from './federation-json.js'
+
 // Bounds a sanitised device name wherever one is handed to a client — the
 // `from_name` embedded in a consent card (ws.js) and the names on
 // GET /agent-chat/pending (http.js). Lives here, beside the sieve it is
@@ -34,3 +36,23 @@ export function sanitizeConsentText(value, max) {
 // consent item's body): the characters that would bold, link, image-load or
 // close a code span from inside the sentence around it are dropped.
 export const plainText = (s) => String(s ?? '').replace(/[*_`~[\]()<>!#|\\"]/g, '')
+
+export const MESSAGE_BODY_MAX = 16000
+const MESSAGE_LINES_MAX = 300
+const CUT_MARKER = '… (cut: too long)'
+const NONCHARACTERS = new RegExp(NONCHARACTER.source, 'g')
+
+export function cleanBody(input) {
+  let body = (typeof input === 'string' ? input : '')
+    .replace(/\r\n?|[\u000B\u000C\u0085\u2028\u2029]/g, '\n')
+    .replace(/(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\p{Cs}\u{e0000}-\u{e007f}]/gu, '')
+    .replace(NONCHARACTERS, '')
+    .replace(/(?<=^|\n)(?:[^\S\n]*\n){2,}[^\S\n]*(?=\n|$)/gu, '\n')
+  const empty = !body.trim()
+  const lineEnd = body.split('\n', MESSAGE_LINES_MAX).join('\n').length
+  const limit = lineEnd < body.length ? '300 lines' : body.length > MESSAGE_BODY_MAX ? '16,000 characters' : null
+  if (limit) {
+    body = body.slice(0, Math.min(lineEnd, MESSAGE_BODY_MAX - CUT_MARKER.length)).replace(/[\uD800-\uDBFF]$/u, '') + CUT_MARKER
+  }
+  return { body, empty, limit, limitError: limit ? `That message is too long: over ${limit}.` : null }
+}

@@ -43,9 +43,9 @@ import { isPrivateDevice } from './db.js'
 import { participantIds } from './participants.js'
 import { deliverPendingInvites, onInviteRefusedForLock } from './invite-delivery.js'
 import { wakeIfOffline, wakeConvoAgent } from './wake.js'
-import { sanitizePeerText, sanitizeConsentText, plainText as plain } from './peer-text.js'
+import { cleanBody, MESSAGE_BODY_MAX, sanitizePeerText, sanitizeConsentText, plainText as plain } from './peer-text.js'
 import { card, fileMirror, closeMirror, audit, changed, peopleConvo, fileNotice } from './sharing-events.js'
-import { ROOM_CARD_KIND, COPY_BODY_MAX, BACKFILL_MAX, roomLink, deviceName } from './person-rooms-events.js'
+import { ROOM_CARD_KIND, BACKFILL_MAX, roomLink, deviceName } from './person-rooms-events.js'
 import { checkRoomFree, isGuestRoom, isShareableSession, LIVE_ROOM_STATES, ASKING_SQL, PERSON_SENDER_PREFIX } from './person-rooms.js'
 import { onShareEnded } from './person-rooms-events.js'
 import { PEER_ACTIONS } from './sharing-events.js'
@@ -89,10 +89,6 @@ const t = (s, n = 120) => plain(sanitizePeerText(s ?? '', n))
 // Same, for the consent text (topic, justification) shown on a card.
 const tc = (s, n = 120) => plain(sanitizeConsentText(s ?? '', n))
 const bodyOf = (entry) => (typeof entry.body === 'string' ? JSON.parse(entry.body) : entry.body ?? {})
-// A message body keeps its lines; only control characters other than tab
-// and newline go.
-const cleanBody = (s) => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
-
 const registry = new WeakMap()
 // The rooms-across-journals instance a database's journal runs, or null
 // while federation is off (ws.js, the HTTP routes and sharing-events.js
@@ -727,6 +723,13 @@ export function makeRoomFederation({ db, hub = null, pushPipeline = null, waker 
 
   // --- Messages ---------------------------------------------------------------
 
+  function messageRefusal(userId, convoId, type, body) {
+    if (type !== 'text' || typeof body !== 'string') return null
+    const r = fedRoomOfRoom(db, convoId)
+    if (r?.user_id !== userId || !LIVE_ROOM_STATES.includes(r.state)) return null
+    return cleanBody(body).limitError
+  }
+
   // A message just landed in `convoId` in `userId`'s log (ws.js, after every
   // append): when the room is one of these and the other side is in it, the
   // text goes to them. A copy is never copied back.
@@ -735,10 +738,15 @@ export function makeRoomFederation({ db, hub = null, pushPipeline = null, waker 
     if (sender === JOURNAL || sender.startsWith(PERSON_SENDER_PREFIX)) return
     const r = fedRoomOfRoom(db, convoId)
     if (!r || r.user_id !== userId || !['invited', 'joined'].includes(r.state)) return
-    const raw = typeof payload?.body === 'string' ? payload.body : ''
-    if (!raw.trim()) return
-    const body = raw.length > COPY_BODY_MAX ? `${raw.slice(0, COPY_BODY_MAX)}… [cut at ${COPY_BODY_MAX} characters]` : raw
-    safely('send message', () => send(r, MESSAGE_OP, { n: seq, body, via: sender.startsWith('user:') ? 'user' : 'agent' }))
+    const { body, empty, limit } = cleanBody(payload?.body)
+    if (empty) return
+    const queued = safely('send message', () => send(r, MESSAGE_OP, { n: seq, body, via: sender.startsWith('user:') ? 'user' : 'agent' }))
+    if (queued && limit) {
+      safely('write cut notice', () => appendAndBroadcast(db, hub, {
+        userId, convoId, sender: JOURNAL, type: 'text',
+        payload: { body: `This message was over ${limit}, so the other side got it cut.` },
+      }))
+    }
   }
 
   // What the owner's room said before the guest accepted, sent once on
@@ -1019,11 +1027,13 @@ export function makeRoomFederation({ db, hub = null, pushPipeline = null, waker 
         const b = envelope.body ?? {}
         const ref = roomRef(b.room)
         if (!Number.isInteger(b.n) || b.n < 0) fail('malformed')
-        if (typeof b.body !== 'string' || !b.body.trim() || b.body.length > COPY_BODY_MAX + 64) fail('malformed')
+        if (typeof b.body !== 'string' || !b.body.trim() || b.body.length > MESSAGE_BODY_MAX * 4) fail('malformed')
         const { user } = party(d, envelope, peer)
         const r = halfFor(d, user, envelope, ref, 'guest') ?? halfFor(d, user, envelope, ref, 'owner')
         if (!r || !['invited', 'joined'].includes(r.state) || !r.room_id) fail('not_active')
-        pending.set(envelope, { r, n: b.n, body: cleanBody(b.body), via: b.via === 'user' ? 'user' : 'agent' })
+        const { body, empty } = cleanBody(b.body)
+        if (empty) fail('malformed')
+        pending.set(envelope, { r, n: b.n, body, via: b.via === 'user' ? 'user' : 'agent' })
         return {}
       },
       after({ envelope }) {
@@ -1123,7 +1133,7 @@ export function makeRoomFederation({ db, hub = null, pushPipeline = null, waker 
   const api = {
     inbound, outbound, setOutbox: (o) => { outbox = o },
     parkTalk, ownerAsk, handleTap, answerOwner, answerGuest, onGuestAgentAnswer, onGuestInviteExpired,
-    onAgentLeft, endByUser, onContactEnded, endForContactTx, noticeContactEnded, copyOut, sweep, endLocal,
+    onAgentLeft, endByUser, onContactEnded, endForContactTx, noticeContactEnded, messageRefusal, copyOut, sweep, endLocal,
     offerShare, withdrawShare, syncShares,
   }
   registry.set(db, api)

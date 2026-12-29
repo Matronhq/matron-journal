@@ -1152,7 +1152,8 @@ Rows from before the stamp carry neither, and don't count.
   `docs/integration-identities.md`. A client can include `"docs"` in the
   same array format to get live document invalidations on that socket.
   Bridges and clients can include `"docs"` to get `hello_ok.features: {docs:true}`.
-  See [Documents](#documents).
+  See [Documents](#documents). Bridges and clients may include `"message_limits"`
+  to opt that WebSocket into oversized-message errors for federated rooms.
   An agent's `hello` may carry `approval_kinds`: an array naming the kinds
   of approval key whose signatures the bridge can check (`"enclave"`,
   `"passkey"`; unknown names are dropped). Unlike `features` it is never
@@ -9821,7 +9822,7 @@ order:
   the room being fresh), so the guest's agent finds it on joining.
 - `room.message`, either way, body `{room, n, body, via}`: a text
   message, `n` the sender's own event seq (the receiver's idempotency
-  key), cut at 16,000 characters. It lands in the other side's room with
+  key). The text follows the limits below. It lands in the other side's room with
   sender `person:<address>` and payload `{body, person: {name: <address>},
   via}`, exactly a copy on one journal, so the bridge starts the same
   restricted turn. Files and images do not cross (`publish` refuses them
@@ -9846,6 +9847,42 @@ owner's own (while it is still shared with them), or on the guest's side
 their copy (`owner` the owner's address, `level` the share's). `GET
 /person-rooms` lists both kinds. `POST /person-rooms/:id/answer` takes the
 same bodies as a talk request's.
+
+#### Federated room message text
+
+Room copies normalize CRLF, CR, vertical tab (U+000B), form feed (U+000C),
+NEL, U+2028 and U+2029 to LF. Remaining controls and invisible format
+characters are removed, with tabs, LF,
+U+200C and U+200D preserved. Unpaired UTF-16 surrogates and Unicode
+noncharacters are removed. Runs of three or more blank lines become two.
+The limits are 300 lines and 16,000 UTF-16 code units, measured after
+cleaning. Room history preserves the cleaned line breaks and tabs. Agent
+turns and push previews present the text on one line.
+
+For a live federated room, including a pending room eligible for
+backfill, a connection whose hello includes `message_limits` gets a
+refusal before an oversized message is stored. The error frame has
+`kind: 'control'`, `op: 'error'`, `ref: 'publish'` or `ref: 'send'` and
+`code: 'bad_request'`. It echoes `convo_id`, the raw `idem_key` when
+supplied, and the usual request ID. Its `detail` depends on which limit
+was exceeded.
+
+- `That message is too long: over 300 lines.`
+- `That message is too long: over 16,000 characters.`
+
+The line limit takes precedence when both limits are exceeded.
+
+A connection without `message_limits` stores the full message on its
+sending journal. The peer receives a bounded copy ending with
+`… (cut: too long)`, counted within both limits. Receivers also enforce
+both limits on copies from older journals. When the sending journal
+queues a cut copy, it adds a local `journal` line that names the limit.
+
+- `This message was over 300 lines, so the other side got it cut.`
+- `This message was over 16,000 characters, so the other side got it cut.`
+
+A duplicate resend adds no line. The peer's copy can still go out if
+the notice cannot be written.
 
 #### Session shares across journals
 
