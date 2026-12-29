@@ -14,10 +14,12 @@ export const PEER_NAME_CAP = 80
 export function sanitizePeerText(value, max) {
   if (value == null) return ''
   return String(value)
+    .replace(/\p{Cs}/gu, '')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, max)
+    .replace(/\p{Cs}$/u, '')
 }
 // For text shown on a consent card (an agent-room invite/join justification).
 // sanitizePeerText leaves Unicode format characters alone, so a justification
@@ -27,16 +29,17 @@ export function sanitizePeerText(value, max) {
 // the joiner. The England, Scotland and Wales flags are the only place emoji
 // tag characters (U+E0020-E007F) are kept: they are invisible anywhere else,
 // so any other run could carry hidden text.
-// Kept separate so the other callers of sanitizePeerText are unchanged.
+// Format-character stripping is specific to consent text.
 const FLAG = '\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}'
-const CARD_HIDDEN = new RegExp(`(${FLAG})|(?![\u200c\u200d])[\\p{Cf}\u{e0000}-\u{e007f}]`, 'gu')
+const CARD_HIDDEN = new RegExp(`(${FLAG})|(?![\u200c\u200d])[\\p{Cf}\\p{Cs}\u{e0000}-\u{e007f}]`, 'gu')
 const BODY_HIDDEN = new RegExp(`(${FLAG})|(?![\n\t\u200c\u200d])[\\p{Cc}\\p{Cf}\\p{Cs}\u{e0000}-\u{e007f}]`, 'gu')
+const BLANK_TEXT = /^[\s\p{Default_Ignorable_Code_Point}]*$/u
 
 export function sanitizeConsentText(value, max) {
   if (value == null) return ''
-  const text = sanitizePeerText(String(value).replace(CARD_HIDDEN, '$1'), max)
   // The cut can fall inside a flag.
-  return text.replace(/[\uD800-\uDBFF]$/u, '').replace(CARD_HIDDEN, '$1')
+  const text = sanitizePeerText(String(value).replace(CARD_HIDDEN, '$1'), max).replace(CARD_HIDDEN, '$1')
+  return BLANK_TEXT.test(text) ? '' : text
 }
 // Peer text placed inside markdown the journal writes in its own voice (a
 // consent item's body): the characters that would bold, link, image-load or
@@ -54,7 +57,7 @@ export function cleanBody(input) {
     .replace(BODY_HIDDEN, '$1')
     .replace(NONCHARACTERS, '')
     .replace(/(?<=^|\n)(?:[^\S\n]*\n){2,}[^\S\n]*(?=\n|$)/gu, '\n')
-  const empty = !body.replace(/[\u200c\u200d]/g, '').trim()
+  const empty = BLANK_TEXT.test(body)
   const lineEnd = body.split('\n', MESSAGE_LINES_MAX).join('\n').length
   // One newline at the end doesn't start another line.
   const limit = lineEnd < body.replace(/\n$/, '').length ? '300 lines' : body.length > MESSAGE_BODY_MAX ? '16,000 characters' : null

@@ -349,7 +349,7 @@ test('the guest journal strips bidi overrides from a remote ask\'s topic and jus
 
 test('the guest journal refuses a remote ask whose justification is only invisible characters', async (t) => {
   const w = await rooms(t)
-  await askWithRawText(w, { topic: 'Cover editor', justification: '​⁠﻿' })
+  await askWithRawText(w, { topic: 'Cover editor', justification: '\u200b\u2060\ufeff \ufe0f\u3164' })
   assert.equal(w.b.db.prepare("SELECT COUNT(*) AS n FROM fed_rooms WHERE role='guest'").get().n, 0)
   assert.equal(await roomItem(w.phones.bob), undefined)
 })
@@ -582,6 +582,21 @@ test('remote rooms drop incomplete emoji and noncharacters and relay later text'
     await w.settle()
     assert.equal(texts(w.a, 'room').at(-1).body, expected)
   }
+})
+
+test('remote rooms skip blank-looking messages and relay variation selectors in visible text', async t => {
+  const w = await rooms(t)
+  await askAndSend(w)
+  await bobJoins(w)
+  const room = half(w.b).room_id
+  const before = texts(w.a, 'room').length
+  for (const body of [' \ufe0f\u3164\n', '❤️']) {
+    w.ws.bob.send({ op: 'publish', convo_id: room, type: 'text', payload: { body } })
+    await w.ws.bob.waitFor(f => f.kind === 'journal' && f.payload?.body === body)
+  }
+  await w.settle()
+  assert.deepEqual(texts(w.a, 'room').slice(before), [{ sender: 'person:bob@b.example', body: '❤️' }])
+  assert.equal(w.b.db.prepare("SELECT count(*) AS n FROM fed_outbox WHERE op='room.message'").get().n, 1)
 })
 
 test('remote rooms send 310 lines reduced to 290 and measure characters after blank-line collapse', async t => {
