@@ -143,12 +143,12 @@ function profiledLog(profile) {
   return { lines, h, at: (ms) => { c.clock = ms; t.fire() } }
 }
 
-test('with a profile, the stall line is followed by what ran inside the stall', () => {
+test('with a profile, the stall line is followed by what ran once the tick was due', () => {
   const s = profiledLog(fakeProfile())
   s.at(100); s.at(1000); s.at(1100)
   assert.equal(s.lines.length, 2)
   assert.match(s.lines[0], /^stall: event loop blocked 800ms /)
-  assert.equal(s.lines[1], 'stall: profile 100% work 100-1000')
+  assert.equal(s.lines[1], 'stall: profile 100% work 200-1000')
   s.h.stop()
 })
 

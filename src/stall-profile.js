@@ -19,7 +19,7 @@ import { performance } from 'node:perf_hooks'
 const SAMPLE_US = 10_000
 // Samples are held in memory until the recording ends, so end it this often.
 const WINDOW_MS = 60_000
-const TOP = 5
+const TOP = 10
 const OWN_FRAMES = 3
 const OWN_ROOT = new URL('.', import.meta.url).href
 
@@ -35,7 +35,9 @@ const ownName = (frame, root) => {
 // Native code has no file, so it is named by the script that called it.
 function outsideName(stack) {
   const { functionName } = stack.at(-1)
-  if (/^\((garbage collector|program|idle)\)$/.test(functionName)) return functionName
+  if (/^\((garbage collector|program)\)$/.test(functionName)) return functionName
+  // V8 calls the loop idle between socket events too, not only while it waits.
+  if (functionName === '(idle)') return '(event loop)'
   const url = stack.findLast((f) => f.url)?.url
   if (!url) return '(native)'
   if (/^node:[\w/]+$/.test(url)) return url
@@ -126,9 +128,7 @@ export function startStallProfile({ root = OWN_ROOT, windowMs = WINDOW_MS } = {}
       if (profile) kept = kept.concat(samplesOf(profile, { root, offsetUs }))
       const inside = kept.filter((s) => s.at >= from && s.at < to)
       kept = kept.filter((s) => s.at >= to)
-      // A late tick is held up by the unbroken run of work before it. Work
-      // from before the loop last waited had finished by then.
-      return summariseSamples(inside.slice(inside.findLastIndex((s) => s.label === '(idle)') + 1))
+      return summariseSamples(inside)
     },
     // For a moment when no stall is waiting to be read.
     trim() {

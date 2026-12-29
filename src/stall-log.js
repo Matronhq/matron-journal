@@ -93,8 +93,10 @@ export function startStallLog({
     let heap = ''
     try { heap = `, heap ${heapMb()}MB` } catch {}
     log(`stall: event loop blocked ${Math.round(lateMs)}ms (cpu ${cpuMs}ms, ${cpuMs < lateMs / 2 ? 'mostly blocked in a syscall or descheduled' : 'busy'}; gc ${gcMsBetween(from, to)}ms${heap})`)
+    // Only from when the tick was due: work that ended before then did not
+    // hold it up, and with a timer due the loop does not wait.
     let ran = ''
-    try { ran = profile?.between(from, to) } catch {}
+    try { ran = profile?.between(from + tickMs, to) } catch {}
     if (ran) log(`stall: profile ${ran}`)
   }
   let last = now()

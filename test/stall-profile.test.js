@@ -100,14 +100,8 @@ test('a function name that is not a plain identifier is not logged', () => {
   assert.deepEqual(labels([[own('alice said "hi"', 'http.js', 4)]]), ['http.js:5'])
 })
 
-test('only the work since the loop last waited is counted: earlier work did not cause the pause', async (t) => {
-  const p = startStallProfile({ root: here })
-  t.after(() => p.stop())
-  const [from] = otherWork(150)
-  await new Promise((resolve) => setTimeout(resolve, 200))
-  const [, to] = burstOfShortCalls(150)
-  const line = p.between(from, to)
-  assert.ok(burstShare(line) >= 80, line)
+test('time between socket events, which V8 calls idle, is named as the event loop', () => {
+  assert.deepEqual(labels([[frame('(idle)')]]), ['(event loop)'])
 })
 
 test('sample times are placed on the caller\'s clock', () => {
