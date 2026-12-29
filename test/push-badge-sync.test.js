@@ -21,10 +21,11 @@ async function setup(t, { itemHoldMs = 0, ...opts } = {}) {
   upsertConversation(db, { id: 'work', ownerUserId: alice.id, title: 'Some work', agentDeviceId: box })
   const apns = []
   const fcm = []
+  const answer = { status: 200, reason: null }
   const pipeline = makePushPipeline({
     db, hub, badgeSyncMs: SYNC, itemHoldMs, ...opts,
-    apnsClient: { send: async (o) => { apns.push(o); return { status: 200, reason: null } } },
-    fcmClient: { send: async (o) => { fcm.push(o); return { status: 200, reason: null } }, close() {} },
+    apnsClient: { send: async (o) => { apns.push(o); return answer } },
+    fcmClient: { send: async (o) => { fcm.push(o); return answer }, close() {} },
   })
   t.after(() => { pipeline.close(); hub.close(); db.close() })
   const mac = createClientDevice(db, alice.id, 'mac').deviceId
@@ -65,7 +66,7 @@ async function setup(t, { itemHoldMs = 0, ...opts } = {}) {
     apns: apns.map((o) => [o.category, o.payload.aps.badge]),
     fcm: fcm.map((o) => [o.data.type, o.data.badge]),
   })
-  return { db, hub, pipeline, apns, fcm, mac, iphone, android, file, emit, close, handBack, filed, connect, badges }
+  return { answer, alice, db, hub, pipeline, apns, fcm, mac, iphone, android, file, emit, close, handBack, filed, connect, badges }
 }
 
 const LOWERED = (n) => ({ apns: [['wake', n]], fcm: [['badge', String(n)]] })
@@ -177,13 +178,7 @@ test('a question answered just after its alert goes out lowers the badge again',
   // Between the alert (at the hold) and the end of the badge's own wait.
   const s = await setup(t, { itemHoldMs: 60, badgeSyncMs: 200 })
   const item = s.file()
-  s.db.prepare("UPDATE items SET awaiting='agent' WHERE id=?").run(item.id)
-  s.emit(item, { awaiting: 'agent' })
-  await wait(300)
-  s.apns.length = 0
-  s.fcm.length = 0
-  s.db.prepare("UPDATE items SET awaiting='user' WHERE id=?").run(item.id)
-  s.emit(item, { action: 'commented', awaiting: 'user' })
+  s.emit(item, { action: 'created', awaiting: 'user' })
   await wait(120)
   assert.deepEqual(s.badges(), { apns: [['attention', 1]], fcm: [['alert', '1']] })
   s.close(item, { by: 'user', origin: s.mac })
@@ -199,6 +194,77 @@ test('the 20-minute wake interval does not hold a badge update back', async (t) 
   s.close(b, { by: 'user', origin: s.mac })
   await settle()
   assert.deepEqual(s.badges().apns.at(-1), ['wake', 0])
+})
+
+test('an alert the provider refused leaves the device to be told quietly', async (t) => {
+  const s = await setup(t, { itemHoldMs: 60 })
+  await s.filed(1)
+  s.answer.status = 500
+  s.emit(s.file(), { action: 'created', awaiting: 'user' })
+  await wait(75)
+  assert.deepEqual(s.badges(), { apns: [['attention', 2]], fcm: [['alert', '2']] })
+  s.answer.status = 200
+  await wait(SYNC * 3)
+  assert.deepEqual(s.badges(), { apns: [['attention', 2], ['wake', 2]], fcm: [['alert', '2'], ['badge', '2']] })
+})
+
+test('items filed just after a close wait out their own hold', async (t) => {
+  const s = await setup(t, { itemHoldMs: 200 })
+  const [a] = await s.filed(1)
+  s.close(a)
+  const [b, c] = [s.file(), s.file()]
+  s.emit(b, { action: 'created', awaiting: 'user' })
+  s.emit(c, { action: 'created', awaiting: 'user' })
+  await wait(120)
+  assert.deepEqual(s.badges(), { apns: [], fcm: [] }, 'not at the close\'s own turn')
+  await wait(250)
+  assert.deepEqual(s.apns.map((o) => o.category), ['attention', 'attention'], 'their alerts carry it')
+  assert.equal(s.apns.at(-1).payload.aps.badge, 2)
+})
+
+test('the first item after a start waits out its hold too', async (t) => {
+  const s = await setup(t, { itemHoldMs: 200 })
+  const item = s.file()
+  s.emit(item, { action: 'created', awaiting: 'user' })
+  await wait(120)
+  s.close(item)
+  await wait(300)
+  assert.deepEqual(s.badges(), { apns: [], fcm: [] })
+})
+
+test('items already waiting at the start are counted: the first close after it lowers the badge', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(2)
+  s.pipeline.close()
+  const later = []
+  const next = makePushPipeline({ db: s.db, hub: s.hub, badgeSyncMs: SYNC, apnsClient: { send: async (o) => { later.push(o.payload.aps.badge); return { status: 200 } } } })
+  t.after(() => next.close())
+  s.emit(a, { awaiting: 'user', quiet: true })
+  await settle()
+  assert.deepEqual(later, [], 'nothing changed')
+  s.close(a, { quiet: true })
+  await settle()
+  assert.deepEqual(later, [1])
+})
+
+test('a count that changed without an item event is caught by the next push', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(2)
+  setDeviceLevel(s.db, s.android, 'off')
+  s.db.prepare("UPDATE items SET awaiting='agent' WHERE id=?").run(a.id)
+  const r = appendAndBroadcast(s.db, s.hub, { userId: s.alice.id, convoId: 'work', sender: 'agent:box-a', type: 'prompt', payload: { question: 'go?' } })
+  s.pipeline.onAppend(s.alice.id, toEventShape({ seq: r.seq, convo_id: 'work', ts: r.ts, sender: 'agent:box-a', type: 'prompt', payload: { question: 'go?' } }), null)
+  await settle()
+  assert.deepEqual(s.badges(), { apns: [['attention', 1]], fcm: [['badge', '1']] })
+})
+
+test('an item event after close() arms nothing', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(1)
+  s.pipeline.close()
+  s.close(a)
+  await settle()
+  assert.deepEqual(s.badges(), { apns: [], fcm: [] })
 })
 
 test('close() drops an update still being gathered', async (t) => {

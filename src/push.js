@@ -282,43 +282,80 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
   // A new question's alert does that; an item answered, closed or handed
   // back to an agent alerts nobody, so a quiet push carries the lower count.
   //
-  // `lastCount`: userId -> the count at that user's last item event, absent
-  // until the first one after a start. `badgeSyncs`: userId -> the quiet push
-  // being gathered: {timer, due, before (the count it started from, null
-  // when unknown), changes (seq -> the device that made the change, or
-  // null), told (device -> the badge another push gave it meanwhile)}.
+  // `lastCount`: userId -> the count as last seen here (absent: none), read
+  // for everyone at the start. `badgeSyncs`: userId -> the quiet push being
+  // gathered: {timer, due, heldUntil (when the newest new item's hold ends),
+  // waited (it has waited for that once), before (the count it started
+  // from), changes (what changed it -> the device it came from, or null),
+  // told (device -> the badge another push has given it meanwhile)}.
   const lastCount = new Map()
   const badgeSyncs = new Map()
+  let closed = false
+  if (anyTransport()) {
+    for (const r of db.prepare("SELECT user_id, COUNT(*) AS n FROM items WHERE state='open' AND awaiting='user' GROUP BY user_id").iterate()) lastCount.set(r.user_id, r.n)
+  }
 
   // Called for every item event, whoever wrote it, after its write has
   // committed: from the hub's fan-out, which every one goes through, and
   // from onAppend, which knows the device it came from.
   function noteItemEvent(userId, seq, originDeviceId = null) {
-    if (!anyTransport()) return
+    if (!anyTransport() || closed) return
     const open = badgeSyncs.get(userId)
     if (open?.changes.has(seq)) {
       if (originDeviceId != null) open.changes.set(seq, originDeviceId)
       return
     }
-    const count = notifyBadge(db, userId)
-    const before = lastCount.get(userId) ?? null
-    if (count === before) return
+    noteCount(userId, notifyBadge(db, userId), seq, originDeviceId)
+  }
+
+  function noteCount(userId, count, change, originDeviceId = null) {
+    const before = lastCount.get(userId) ?? 0
+    if (closed || count === before) return
     lastCount.set(userId, count)
-    const sync = open ?? { timer: null, due: Infinity, before, changes: new Map(), told: new Map() }
+    const sync = badgeSyncs.get(userId) ?? { timer: null, due: Infinity, heldUntil: 0, waited: false, before, changes: new Map(), told: new Map() }
     badgeSyncs.set(userId, sync)
-    sync.changes.set(seq, originDeviceId)
+    sync.changes.set(change, originDeviceId)
     // A higher count waits out the item hold as well: the item's own alert
     // carries it to most devices, and an item settled within the hold needs
     // no push at all.
-    const due = Date.now() + badgeSyncMs + (before != null && count > before ? itemHoldMs : 0)
-    if (due >= sync.due) return
+    let due = Date.now() + badgeSyncMs
+    if (count > before) sync.heldUntil = due += itemHoldMs
+    if (due < sync.due) armBadge(userId, sync, due)
+  }
+
+  function armBadge(userId, sync, due) {
     clearTimeout(sync.timer)
     sync.due = due
     sync.timer = setTimeout(() => {
-      badgeSyncs.delete(userId)
-      try { sendBadge(userId, sync) } catch (err) { console.error('push: badge sync failed', err) }
-    }, due - Date.now())
+      try {
+        // An earlier drop's turn has come, but an item filed since is still
+        // on hold and no device shows too high a number: wait for the hold.
+        // Once only, so a stream of new items cannot put it off for ever.
+        if (!sync.waited && Date.now() < sync.heldUntil
+          && notifyBadge(db, userId) >= Math.max(sync.before, ...sync.told.values())) {
+          sync.waited = true
+          armBadge(userId, sync, sync.heldUntil)
+          return
+        }
+        badgeSyncs.delete(userId)
+        sendBadge(userId, sync)
+      } catch (err) {
+        badgeSyncs.delete(userId)
+        console.error('push: badge sync failed', err)
+      }
+    }, Math.max(0, due - Date.now()))
     sync.timer.unref()
+  }
+
+  // The badge for a push going out now, and what to call once the provider
+  // has taken it: only then does the device count as having the number. A
+  // count no item event announced is caught here, so the other devices hear
+  // of it as well.
+  function badgeForSend(userId, deviceKey) {
+    const badge = notifyBadge(db, userId)
+    noteCount(userId, badge, Symbol('unannounced'))
+    const sync = badgeSyncs.get(userId)
+    return { badge, taken: () => sync?.told.set(deviceKey, badge) }
   }
 
   function sendBadge(userId, { before, changes, told }) {
@@ -385,8 +422,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     // at build time stale by the time it's sent. Recomputed fresh on every
     // send, here, rather than once up in onAppend and closed over by the
     // opts builders.
-    const badge = notifyBadge(db, userId)
-    badgeSyncs.get(userId)?.told.set(`${device.id}:apns`, badge)
+    const { badge, taken } = badgeForSend(userId, `${device.id}:apns`)
     const opts2 = { ...opts, payload: { ...opts.payload, aps: { ...opts.payload.aps, badge } } }
     // Fire and forget from the caller's perspective: apnsClient.send() is
     // documented to never reject, but the .catch() (and the sync try/catch —
@@ -395,7 +431,10 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     // an unhandled rejection or exception out of the push pipeline.
     try {
       Promise.resolve(apnsClient.send({ deviceToken: device.apns_token, env: device.apns_env, ...opts2 }))
-        .then((result) => handleResult(device, result))
+        .then((result) => {
+          if (result.status >= 200 && result.status < 300) taken()
+          handleResult(device, result)
+        })
         .catch((err) => {
           counters.failed += 1
           bumpReason('internal')
@@ -430,13 +469,13 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     try {
       const data = opts.build(current.push_key ?? null)
       // Badge as of the send, as doSend does for APNs.
-      const badge = notifyBadge(db, userId)
-      badgeSyncs.get(userId)?.told.set(`${device.id}:fcm`, badge)
+      const { badge, taken } = badgeForSend(userId, `${device.id}:fcm`)
       data.badge = String(badge)
       Promise.resolve(fcmClient.send({ token: current.token, data, priority: opts.priority, ttlSeconds: opts.ttlSeconds, collapseKey: opts.collapseKey }))
         .then((result) => {
           if (result.status >= 200 && result.status < 300) {
             fcmCounters.sent += 1
+            taken()
             return
           }
           failed(result.reason || (result.status === 0 ? 'transport' : String(result.status)))
@@ -897,6 +936,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     for (const timer of held) clearTimeout(timer)
     held.clear()
     heldItems.clear()
+    closed = true
     for (const sync of badgeSyncs.values()) clearTimeout(sync.timer)
     badgeSyncs.clear()
   }

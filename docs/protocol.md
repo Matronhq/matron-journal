@@ -10635,13 +10635,13 @@ new one: over APNs the background push above, and over FCM a `badge` message.
 - A higher number also waits out the hold on item pushes (a minute by
   default), because the item's own alert usually carries it. A device another
   push has already given the number gets nothing, and nor does anyone when the
-  number is back where it started.
+  number is back where it started. A push the provider refused does not count.
 - The device that made the change gets nothing while it is connected. A phone
   that answered from a notification, with its app closed, is told.
 - The notification settings and the 20-minute interval do not apply. The push
   restarts the interval.
-- A restart drops an update still being gathered. The first item event after a
-  restart sends the number whether or not it changed.
+- A restart drops an update still being gathered. The next change sends the
+  number as it is then.
 
 After a journal event fans out to a user's connections, the push pipeline
 considers each of that user's *client* devices with a registered token
