@@ -544,7 +544,7 @@ export function makeHttpHandler({ db, searchReader = null, listReader = null, ra
       if (await handleMemoriesRoute({ db, hub, semantic }, req, res, url, who)) return
       if (await handleRoutinesRoute({ db, hub, routineFirer }, req, res, url, who)) return
       if (await handleBriefingsRoute({ db, hub, routineFirer }, req, res, url, who)) return
-      if (await handleSeenRoute({ db }, req, res, url, who)) return
+      if (await handleSeenRoute({ db, readList: (kind, opts) => readList(req, res, who, kind, opts) }, req, res, url, who)) return
       if (await handleGithubRoute({ db, github, rateLimiter, tokenBox: tokenBox || undefined }, req, res, url, who)) return
       if (handleLookupRoute({ db }, req, res, url, who)) return
       // Titles and rolling summaries for the bridges (src/summarise-http.js):

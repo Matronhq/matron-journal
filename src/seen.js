@@ -384,3 +384,11 @@ export function listUnseen(db, userId, {
   const cap = Math.max(1, Math.min(limit, UNSEEN_LIMIT_MAX))
   return { entries: out.slice(0, cap), truncated: out.length > cap || scanCapped }
 }
+
+// listUnseen with the reader described rather than built, so the list read
+// process (src/search-reader.js READS) can make the same call: `who` is
+// { kind, userId, deviceId } and `as` the reader kind the journal gave it,
+// as for listProjectsFor.
+export function listUnseenFor(db, userId, { who = null, as = null, ...opts } = {}) {
+  return listUnseen(db, userId, { ...opts, reader: readerOf(db, who, { as }) })
+}
