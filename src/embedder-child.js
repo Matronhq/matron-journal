@@ -9,17 +9,16 @@ process.on('disconnect', () => process.exit(0))
 process.on('SIGINT', () => {})
 process.on('SIGTERM', () => {})
 
-const loading = import(process.argv[2]).then((m) => m.loadEmbedder(JSON.parse(process.argv[3])))
+const { loadEmbedder } = await import(process.argv[2])
+const embedder = await loadEmbedder(JSON.parse(process.argv[3]))
 
 process.on('message', async ({ id, kind, text }) => {
   try {
-    const embedder = await loading
-    if (!embedder) return // about to exit, below
     process.send({ id, vec: kind === 'query' ? await embedder.embedQuery(text) : (await embedder.embedDocs([text]))[0] })
   } catch (err) {
     process.send({ id, error: String(err?.message || err) })
   }
 })
 
-const embedder = await loading
+// Texts come after this, so only a child with a model is ever sent one.
 process.send({ loaded: embedder && { model: embedder.model, dim: embedder.dim } }, () => { if (!embedder) process.exit(1) })

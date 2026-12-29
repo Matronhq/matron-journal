@@ -480,8 +480,8 @@ test('an embedder that becomes unavailable mid-batch keeps what it did and blame
   const poison = all[1].body
   let down = false, seen = 0
   const flaky = { ...e, embedDocs: async (texts) => {
-    if (down) throw Object.assign(new Error('gone'), { unavailable: true })
     seen++
+    if (down) throw Object.assign(new Error('gone'), { unavailable: true })
     if (texts.includes(poison)) {
       if (texts.length === 1) down = true
       throw new Error('poison')
@@ -492,7 +492,7 @@ test('an embedder that becomes unavailable mid-batch keeps what it did and blame
   const pass = () => runVectorIndexer(db, flaky, { batchSize: all.length, skipped })
   assert.equal((await pass()).embedded, 1, 'the doc embedded before it went is stored')
   assert.deepEqual([...skipped.keys()], [all[1].id])
-  assert.equal(seen, 3, 'nothing is asked of it once it is gone')
+  assert.equal(seen, 4, 'nothing more is asked of it once it says it is gone')
   assert.equal((await pass()).embedded, 0)
   assert.deepEqual([...skipped.keys()], [all[1].id], 'a pass with no embedder blames no doc')
   down = false

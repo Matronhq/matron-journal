@@ -113,6 +113,13 @@ test('a crash fails the text it was on, and the next one gets a new process', as
   assert.deepEqual(lines, ['embedding process exited (SIGKILL)'])
 })
 
+test('a crash on the first text after a restart still counts against that text', async (t) => {
+  const { proc, starts } = setup(t)
+  const e = await proc.ready
+  for (let i = 0; i < 4; i++) await assert.rejects(e.embedDocs(['crash']), (err) => /SIGKILL/.test(err.message) && !err.unavailable)
+  assert.equal(starts().length, 4)
+})
+
 test('a text that never finishes is ended with its process', async (t) => {
   const { proc, starts } = setup(t, 'model', { hangMs: 400 })
   const e = await proc.ready

@@ -37,6 +37,7 @@ export function startEmbedder({
   queryWaitMs = 5_000, hangMs = 60_000, maxCrashes = 5, restMs = 600_000,
 }) {
   let child = null
+  let loaded = false // has the child got its model?
   let closed = false
   let running = null
   let nextId = 1
@@ -55,8 +56,8 @@ export function startEmbedder({
 
   const start = () => {
     const c = fork(CHILD, [loader, JSON.stringify({ modelDir, allowDownload })], { env: childEnv(), execArgv: [], serialization: 'advanced' })
-    let loaded = false
     let noModel = false
+    loaded = false
     const gone = (why) => {
       if (child !== c) return
       child = null
@@ -74,10 +75,14 @@ export function startEmbedder({
       settle((call) => call.reject(loaded ? new Error(what) : unavailable(what)))
     }
     c.on('message', (m) => {
+      if (child !== c) return
       if ('loaded' in m) {
         loaded = !!m.loaded
         noModel = !loaded
-        if (loaded && loading) { loadEnded(embedderOf(m.loaded)); next() }
+        if (!loaded) return
+        if (loading) loadEnded(embedderOf(m.loaded))
+        if (running) send()
+        else next()
         return
       }
       if (running?.id !== m.id) return
@@ -104,6 +109,12 @@ export function startEmbedder({
     child?.channel?.[on ? 'ref' : 'unref']()
   }
 
+  // A failed send is followed by the child's `exit`, which fails the call.
+  const send = () => {
+    const { id, kind, text } = running
+    child.send({ id, kind, text }, () => {})
+  }
+
   const next = () => {
     if (running) return
     if (closed || now() < restUntil) for (const call of [...queries.splice(0), ...docs.splice(0)]) call.reject(unavailable())
@@ -113,9 +124,9 @@ export function startEmbedder({
     hold(true)
     const c = child
     running.hang = setTimeout(() => c.kill('SIGKILL'), hangMs)
-    // A failed send is followed by the child's `exit`, which fails the call.
-    const { id, kind, text } = running
-    c.send({ id, kind, text }, () => {})
+    // A child just started gets the text once it says its model is loaded, so
+    // a crash before that is known not to be the text's doing.
+    if (loaded) send()
   }
 
   const call = (kind, queue, text) => {
