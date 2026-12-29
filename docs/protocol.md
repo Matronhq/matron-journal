@@ -9853,10 +9853,12 @@ same bodies as a talk request's.
 Room copies normalize CRLF, CR, vertical tab (U+000B), form feed (U+000C),
 NEL, U+2028 and U+2029 to LF. Remaining controls and invisible format
 characters are removed, with tabs, LF,
-U+200C and U+200D preserved. Unpaired UTF-16 surrogates and Unicode
+U+200C and U+200D preserved. Emoji tag characters (U+E0000 to U+E007F) are
+removed too, except in the complete England, Scotland and Wales flags. A
+message left with only U+200C, U+200D and whitespace counts as empty. Unpaired UTF-16 surrogates and Unicode
 noncharacters are removed. Runs of three or more blank lines become two.
 The limits are 300 lines and 16,000 UTF-16 code units, measured after
-cleaning. Room history preserves the cleaned line breaks and tabs. Agent
+cleaning. One newline at the end doesn't count as another line. Room history preserves the cleaned line breaks and tabs. Agent
 turns and push previews present the text on one line.
 
 For a live federated room, including a pending room eligible for

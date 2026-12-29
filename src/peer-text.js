@@ -24,13 +24,19 @@ export function sanitizePeerText(value, max) {
 // of only zero-width spaces passes the empty check and renders as a blank
 // card, and a bidi override can reorder the text around it. Strip \p{Cf}
 // first, keeping U+200C/U+200D (ZWNJ, ZWJ): emoji such as a ZWJ sequence need
-// the joiner. \p{Cf} also covers the emoji tag characters (U+E0020-E007F), so
-// a subdivision flag such as the England flag is reduced to a plain black
-// flag; acceptable for card text.
+// the joiner. The England, Scotland and Wales flags are the only place emoji
+// tag characters (U+E0020-E007F) are kept: they are invisible anywhere else,
+// so any other run could carry hidden text.
 // Kept separate so the other callers of sanitizePeerText are unchanged.
+const FLAG = '\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}'
+const CARD_HIDDEN = new RegExp(`(${FLAG})|(?![\u200c\u200d])[\\p{Cf}\u{e0000}-\u{e007f}]`, 'gu')
+const BODY_HIDDEN = new RegExp(`(${FLAG})|(?![\n\t\u200c\u200d])[\\p{Cc}\\p{Cf}\\p{Cs}\u{e0000}-\u{e007f}]`, 'gu')
+
 export function sanitizeConsentText(value, max) {
   if (value == null) return ''
-  return sanitizePeerText(String(value).replace(/(?![\u200c\u200d])\p{Cf}/gu, ''), max)
+  const text = sanitizePeerText(String(value).replace(CARD_HIDDEN, '$1'), max)
+  // The cut can fall inside a flag.
+  return text.replace(/[\uD800-\uDBFF]$/u, '').replace(CARD_HIDDEN, '$1')
 }
 // Peer text placed inside markdown the journal writes in its own voice (a
 // consent item's body): the characters that would bold, link, image-load or
@@ -45,14 +51,16 @@ const NONCHARACTERS = new RegExp(NONCHARACTER.source, 'g')
 export function cleanBody(input) {
   let body = (typeof input === 'string' ? input : '')
     .replace(/\r\n?|[\u000B\u000C\u0085\u2028\u2029]/g, '\n')
-    .replace(/(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\p{Cs}\u{e0000}-\u{e007f}]/gu, '')
+    .replace(BODY_HIDDEN, '$1')
     .replace(NONCHARACTERS, '')
     .replace(/(?<=^|\n)(?:[^\S\n]*\n){2,}[^\S\n]*(?=\n|$)/gu, '\n')
-  const empty = !body.trim()
+  const empty = !body.replace(/[\u200c\u200d]/g, '').trim()
   const lineEnd = body.split('\n', MESSAGE_LINES_MAX).join('\n').length
-  const limit = lineEnd < body.length ? '300 lines' : body.length > MESSAGE_BODY_MAX ? '16,000 characters' : null
+  // One newline at the end doesn't start another line.
+  const limit = lineEnd < body.replace(/\n$/, '').length ? '300 lines' : body.length > MESSAGE_BODY_MAX ? '16,000 characters' : null
   if (limit) {
-    body = body.slice(0, Math.min(lineEnd, MESSAGE_BODY_MAX - CUT_MARKER.length)).replace(/[\uD800-\uDBFF]$/u, '') + CUT_MARKER
+    // The cut can fall inside a flag or another surrogate pair.
+    body = body.slice(0, Math.min(lineEnd, MESSAGE_BODY_MAX - CUT_MARKER.length)).replace(BODY_HIDDEN, '$1') + CUT_MARKER
   }
   return { body, empty, limit, limitError: limit ? `That message is too long: over ${limit}.` : null }
 }
