@@ -1144,9 +1144,14 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
       ...roomIdEcho(msg), ...requestIdEcho(msg), ...(detail ? { detail } : {}), ...fields,
     }))
   }
-  const roomMessageRefusal = (type) => conn.messageLimits
-    ? fedRoomsOf(db)?.messageRefusal(conn.userId, msg.convo_id, type, msg.payload.body)
-    : null
+  // A message already stored under this key is a retry: it goes on as a
+  // duplicate, whatever its length.
+  const roomMessageRefusal = (type, idemKey) => {
+    const refusal = conn.messageLimits ? fedRoomsOf(db)?.messageRefusal(conn.userId, msg.convo_id, type, msg.payload.body) : null
+    const stored = refusal && idemKey &&
+      db.prepare('SELECT 1 FROM events WHERE user_id=? AND convo_id=? AND idem_key=?').get(conn.userId, msg.convo_id, idemKey)
+    return stored ? null : refusal
+  }
   const refuseRoomMessage = (detail) => fail('bad_request', detail, {
     convo_id: msg.convo_id,
     ...(typeof msg.idem_key === 'string' ? { idem_key: msg.idem_key } : {}),
@@ -1433,7 +1438,8 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         // Files do not cross to another person (phase 2): refused up front
         // rather than landing on one side only.
         if (type !== 'text' && personLinked(msg.convo_id)) return fail('bad_request', 'files and images do not cross to another person')
-        const messageRefusal = roomMessageRefusal(type)
+        const idemKey = msg.local_id ? `client:${conn.deviceId}:${msg.local_id}` : null
+        const messageRefusal = roomMessageRefusal(type, idemKey)
         if (messageRefusal) return refuseRoomMessage(messageRefusal)
         const sentTz = noteClientZone(db, hub, conn.userId, msg.tz)
         const sendArgs = {
@@ -1442,7 +1448,7 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
           sender: `user:${conn.username}`, type,
           payload: msg.payload,
           blobRef: msg.blob_ref ?? null,
-          idemKey: msg.local_id ? `client:${conn.deviceId}:${msg.local_id}` : null,
+          idemKey,
         }
         // The People conversation has no agent (people-convo.js), so a file
         // sent there would reach no one: refused, where text is passed on.
@@ -2899,13 +2905,14 @@ export async function handleOp({ db, hub, conn, msg, pushPipeline = noopPushPipe
         }
         const publishRefusal = roomFileRefusal(msg.type, msg.convo_id)
         if (publishRefusal) return fail('bad_request', publishRefusal)
-        const messageRefusal = roomMessageRefusal(msg.type)
+        const idemKey = msg.idem_key ? `agent:${conn.deviceId}:${msg.idem_key}` : null
+        const messageRefusal = roomMessageRefusal(msg.type, idemKey)
         if (messageRefusal) return refuseRoomMessage(messageRefusal)
         const publishArgs = {
           userId: conn.userId, convoId: msg.convo_id,
           sender: `agent:${conn.name}`, type: msg.type, payload: msg.payload,
           blobRef: publishBlobRef(msg.type, msg),
-          idemKey: msg.idem_key ? `agent:${conn.deviceId}:${msg.idem_key}` : null,
+          idemKey,
         }
         const published = appendAndFan(publishArgs)
         copyOut(publishArgs, published)

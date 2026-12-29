@@ -24,6 +24,7 @@ async function rooms(t, opts = {}, hello = {}) {
   }
   for (const s of Object.values(w.ws)) await s.waitFor((f) => f.op === 'hello_ok')
   t.after(() => { for (const s of Object.values(w.ws)) { try { s.close() } catch { /* closed */ } } })
+  w.aliceBoxToken = aliceBox.token
   w.aliceChat = (path, opts = {}) => w.a.http(path, { token: aliceBox.token, ...opts })
   w.bobChat = (path, opts = {}) => w.b.http(path, { token: bobBox.token, ...opts })
   return w
@@ -525,6 +526,49 @@ test('remote rooms relay the cut copy even when the local notice cannot be store
   await w.ws.alice.waitFor(f => f.kind === 'journal' && f.convo_id === 'room' && f.payload?.body === copy)
   assert.deepEqual(texts(w.b, room).at(-1), { sender: 'agent:bob-box', body })
   assert.equal(w.ws.bob.frames.some(f => f.op === 'error' && f.ref === 'publish'), false)
+})
+
+test('a retry of an oversized message that is already stored goes on as a duplicate', async t => {
+  const w = await rooms(t, {}, { features: ['message_limits'] })
+  const long = 'x'.repeat(16001)
+  const stored = (s, convo) => s.db.prepare("SELECT seq FROM events WHERE convo_id=? AND json_extract(payload,'$.body')=?").all(convo, long).length
+  const notices = (s, convo) => texts(s, convo).filter(e => e.body.includes('the other side got it cut')).length
+  const client = async (token, features) => {
+    const c = await makeWsClient(w.a.base, { token, hello: { features } })
+    t.after(() => c.close())
+    await c.waitFor(f => f.op === 'hello_ok')
+    return c
+  }
+  const message = (op, key, request_id) => ({
+    op, convo_id: 'room', type: 'text', request_id, [op === 'send' ? 'local_id' : 'idem_key']: key, payload: { body: long },
+  })
+  // Stored before the room has another side.
+  w.ws.alice.send(message('publish', 'early'))
+  await w.ws.alice.waitFor(() => stored(w.a, 'room') === 1)
+  await askAndSend(w)
+  await bobJoins(w)
+  // Stored on a connection without the feature.
+  const oldBox = await client(w.aliceBoxToken, [])
+  const oldPhone = await client(w.tokens.alice, [])
+  oldBox.send(message('publish', 'later'))
+  oldPhone.send(message('send', 'later'))
+  await oldPhone.waitFor(() => stored(w.a, 'room') === 3)
+  await w.settle()
+  const cut = notices(w.a, 'room')
+  const box = await client(w.aliceBoxToken, ['message_limits'])
+  const phone = await client(w.tokens.alice, ['message_limits'])
+  box.send(message('publish', 'early', 'early'))
+  box.send(message('publish', 'later', 'later'))
+  box.send(message('publish', 'new', 'new'))
+  phone.send(message('send', 'later', 'later'))
+  phone.send(message('send', 'new', 'new'))
+  for (const socket of [box, phone]) {
+    await socket.waitFor(f => f.op === 'error' && f.request_id === 'new')
+    assert.deepEqual(socket.frames.filter(f => f.op === 'error').map(f => f.request_id), ['new'])
+  }
+  await w.settle()
+  assert.equal(stored(w.a, 'room'), 3)
+  assert.equal(notices(w.a, 'room'), cut)
 })
 
 test('remote rooms drop incomplete emoji and noncharacters and relay later text', async t => {

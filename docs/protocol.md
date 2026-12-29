@@ -9874,6 +9874,10 @@ was exceeded.
 
 The line limit takes precedence when both limits are exceeded.
 
+A retry of a message that is already stored under its key is a duplicate
+and is never refused. `finalize` has no limit here, because finalized text
+is never copied to the other side.
+
 A connection without `message_limits` stores the full message on its
 sending journal. The peer receives a bounded copy ending with
 `… (cut: too long)`, counted within both limits. Receivers also enforce
