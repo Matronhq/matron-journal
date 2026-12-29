@@ -249,7 +249,7 @@ on each dev box, then sign in from an app with your journal URL + username.
 - **Media** — blob upload/download with per-user authorization and sharded
   on-disk storage.
 - **Push** — direct HTTP/2 APNs (ES256 provider JWT, `node:http2`), no
-  sygnal: priority tiers, per-conversation coalescing, silent badge-clear
+  sygnal: priority tiers, per-conversation coalescing, silent read-sync
   pushes, dead-token pruning, per-device sandbox/prod environment. Android
   phones through Firebase Cloud Messaging (HTTP v1, RS256 service-account
   token), and browsers through Web Push.
@@ -311,9 +311,10 @@ Only the app author holds the APNs key for the `chat.matron.app` bundle id, so a
 self-hosted journal cannot talk to Apple directly. Set
 `MATRON_PUSH_GATEWAY_URL=https://push.matron.chat` and the journal sends each
 push as an event with nothing readable in it: device token, environment, a
-category (`attention` / `done` / `activity` / `wake`), badge count, and
-conversation-id routing fields. The relay maps the category to a fixed generic
-string ("Your agent needs you", "Your agent finished its turn", …).
+category (`attention` / `done` / `activity` / `wake` / `badge`), badge count, and
+conversation-id routing fields. The relay maps the first three to a fixed
+generic string ("Your agent needs you", "Your agent finished its turn", …). A
+`wake` and a `badge` show nothing: `badge` only sets the icon's number.
 
 What a notification actually says (an item's title, a snippet, its buttons)
 travels only as a sealed box: the journal encrypts it to a public key the

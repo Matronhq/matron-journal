@@ -184,14 +184,9 @@ export function notifyView(db, userId, deviceId, now = Date.now()) {
   }
 }
 
-// The app-icon badge a push carries. Coordinator mode counts only what needs
-// the user — the Coordinator's unread plus the open items awaiting them;
-// otherwise every conversation's unread, as before.
-export function notifyBadge(db, userId, unreadBadge) {
-  const { mode } = effectiveEvents(db, userId)
-  if (mode !== 'coordinator') return unreadBadge(db, userId)
-  const convoId = getCoordinatorConvoId(db, userId)
-  const unread = db.prepare('SELECT unread_count FROM conversations WHERE id=? AND owner_user_id=?').get(convoId, userId)?.unread_count ?? 0
-  const items = db.prepare("SELECT COUNT(*) AS n FROM items WHERE user_id=? AND state='open' AND awaiting='user'").get(userId).n
-  return unread + items
+// The app-icon badge a push carries: the open items awaiting the user, the
+// same number the apps show on For you. The same in every notification mode;
+// unread chats never count towards it.
+export function notifyBadge(db, userId) {
+  return db.prepare("SELECT COUNT(*) AS n FROM items WHERE user_id=? AND state='open' AND awaiting='user'").get(userId).n
 }
