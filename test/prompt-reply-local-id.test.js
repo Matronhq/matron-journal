@@ -84,9 +84,13 @@ test('prompt_reply local_ids are per device, per conversation, and apart from se
   const w = await world(t)
   w.reply(w.mac, { local_id: 'same' })
   w.reply(w.phone, { local_id: 'same' })
-  await w.settle()
+  // Two sockets: either reply may be handled first, and a marker sent on one
+  // says nothing about the other.
+  for (const id of [w.macLogin.device_id, w.phoneLogin.device_id]) {
+    await w.agent.waitFor((f) => f.type === 'prompt_reply' && f.sender_device_id === id)
+  }
   assert.equal(w.stored().length, 2)
-  assert.deepEqual(w.replies(w.agent).map((f) => f.sender_device_id), [w.macLogin.device_id, w.phoneLogin.device_id])
+  assert.equal(w.replies(w.agent).length, 2)
 
   // Another conversation is another key space, as for `send`.
   w.mac.send({ op: 'prompt_reply', convo_id: 'c2', target_seq: 1, choice: 'yes', local_id: 'same' })

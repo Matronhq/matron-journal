@@ -1233,8 +1233,11 @@ Rows from before the stamp carry neither, and don't count.
   answer may share one. The id is not echoed: the answer's own journal
   frame (`sender_device_id` the client's own, the `target_seq` it sent) is
   the confirmation, and a repeat gets no frame at all (see the at-least-once
-  note below), so a client that reconnects reads the first one from its
-  replay. Any other `local_id` (empty, not a string, over 128 characters) is
+  note below). Replayed frames carry no `sender_device_id`, so a client that
+  reconnected before its confirmation arrived looks in the replay for a
+  `prompt_reply` from its own user with the same `target_seq`, `choice` and
+  `text`; if there is none it re-sends with the same `local_id`, which is
+  safe either way. Any other `local_id` (empty, not a string, over 128 characters) is
   refused with `bad_request` and nothing is stored. Without `local_id` (or
   with `null`) nothing is deduped: every `prompt_reply` is a new event.
   Use the current device zone on each write, even when it differs from home.
