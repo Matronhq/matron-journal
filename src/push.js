@@ -389,8 +389,19 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
         return (told.has(key) ? told.get(key) : before) !== count
       }
       // Shows nothing, so the notification settings do not apply; nor does
-      // the background-wake interval, which this restarts as a read does.
-      if (apnsClient && device.apns_token && device.apns_env && stale('apns')) sendWake(device, userId)
+      // the background-wake interval.
+      if (apnsClient && device.apns_token && device.apns_env && stale('apns')) {
+        // Apple's way to set a badge silently is an alert push with only a
+        // badge: the system applies it, even with the app swiped away, and it
+        // does not spend the few background pushes an hour iOS allows. The
+        // Mac app sets its own Dock badge from a background push while it is
+        // running, so a Mac gets that. A device that signed in before it
+        // named its platform may be either, and gets both.
+        if (device.platform !== 'macos') {
+          doSend(device, userId, { payload: { aps: {} }, priority: 5, pushType: 'alert', collapseId: 'badge', category: 'badge' })
+        }
+        if (device.platform === 'macos' || device.platform == null) sendWake(device, userId)
+      }
       if (fcmClient && device.fcm_token && stale('fcm')) {
         sendFcm(device, userId, { build: () => ({ type: 'badge' }), priority: 'normal', ttlSeconds: 86400, collapseKey: 'badge' })
       }

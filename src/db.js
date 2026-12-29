@@ -3070,7 +3070,7 @@ export function pruneFcmToken(db, deviceId, token) {
 export function clientDevicesForPush(db, userId) {
   return db.prepare(
     `SELECT d.id, d.kind, d.created_at, d.last_seen_at, d.apns_token, d.apns_env,
-      d.cursor, d.push_level, d.sync_scope, d.push_key,
+      d.cursor, d.push_level, d.sync_scope, d.push_key, d.platform,
       w.endpoint AS wp_endpoint, w.p256dh AS wp_p256dh, w.auth AS wp_auth,
       f.token AS fcm_token, f.push_key AS fcm_key
       FROM devices d LEFT JOIN web_push_subscriptions w ON w.device_id=d.id

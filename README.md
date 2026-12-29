@@ -311,7 +311,7 @@ Only the app author holds the APNs key for the `chat.matron.app` bundle id, so a
 self-hosted journal cannot talk to Apple directly. Set
 `MATRON_PUSH_GATEWAY_URL=https://push.matron.chat` and the journal sends each
 push as an event with nothing readable in it: device token, environment, a
-category (`attention` / `done` / `activity` / `wake`), badge count, and
+category (`attention` / `done` / `activity` / `wake` / `badge`), badge count, and
 conversation-id routing fields. The relay maps the category to a fixed generic
 string ("Your agent needs you", "Your agent finished its turn", …).
 

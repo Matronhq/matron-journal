@@ -28,8 +28,8 @@ async function setup(t, { itemHoldMs = 0, ...opts } = {}) {
     fcmClient: { send: async (o) => { fcm.push(o); return answer }, close() {} },
   })
   t.after(() => { pipeline.close(); hub.close(); db.close() })
-  const mac = createClientDevice(db, alice.id, 'mac').deviceId
-  const iphone = createClientDevice(db, alice.id, 'iphone').deviceId
+  const mac = createClientDevice(db, alice.id, 'mac', 'macos').deviceId
+  const iphone = createClientDevice(db, alice.id, 'iphone', 'ios').deviceId
   setApnsRegistration(db, iphone, { apnsToken: 'iphone-token', apnsEnv: 'prod' })
   const android = createClientDevice(db, alice.id, 'android').deviceId
   setFcmRegistration(db, android, { token: 'fcm-token-alice-phone-0001', pushKey: null })
@@ -69,7 +69,7 @@ async function setup(t, { itemHoldMs = 0, ...opts } = {}) {
   return { answer, alice, db, hub, pipeline, apns, fcm, mac, iphone, android, file, emit, close, handBack, filed, connect, badges }
 }
 
-const LOWERED = (n) => ({ apns: [['wake', n]], fcm: [['badge', String(n)]] })
+const LOWERED = (n) => ({ apns: [['badge', n]], fcm: [['badge', String(n)]] })
 
 test('closing an item on the Mac sends the phones the new badge, quietly, on both transports', async (t) => {
   const s = await setup(t)
@@ -79,12 +79,27 @@ test('closing an item on the Mac sends the phones the new badge, quietly, on bot
   assert.deepEqual(s.badges(), { apns: [], fcm: [] }, 'gathered first')
   await settle()
   assert.deepEqual(s.badges(), LOWERED(2))
-  assert.equal(s.apns[0].pushType, 'background')
+  assert.equal(s.apns[0].pushType, 'alert')
   assert.equal(s.apns[0].priority, 5)
-  assert.deepEqual(s.apns[0].payload, { aps: { 'content-available': 1, badge: 2 } })
+  assert.equal(s.apns[0].collapseId, 'badge')
+  assert.deepEqual(s.apns[0].payload, { aps: { badge: 2 } }, 'no alert, no sound, no wake')
   assert.deepEqual(s.fcm[0].data, { type: 'badge', badge: '2' })
   assert.equal(s.fcm[0].priority, 'normal')
   assert.equal(s.fcm[0].collapseKey, 'badge')
+})
+
+test('a Mac gets the background push its app reads; a device of unknown platform gets both', async (t) => {
+  const s = await setup(t)
+  setApnsRegistration(s.db, s.mac, { apnsToken: 'mac-token', apnsEnv: 'prod' })
+  const old = createClientDevice(s.db, s.alice.id, 'old sign-in').deviceId
+  setApnsRegistration(s.db, old, { apnsToken: 'old-token', apnsEnv: 'prod' })
+  const [a] = await s.filed(2)
+  s.close(a)
+  await settle()
+  const got = (token) => s.apns.filter((o) => o.deviceToken === token).map((o) => [o.pushType, o.payload.aps])
+  assert.deepEqual(got('iphone-token'), [['alert', { badge: 1 }]])
+  assert.deepEqual(got('mac-token'), [['background', { 'content-available': 1, badge: 1 }]])
+  assert.deepEqual(got('old-token'), [['alert', { badge: 1 }], ['background', { 'content-available': 1, badge: 1 }]])
 })
 
 test('an agent closing an item, or handing it back to itself, lowers the badge too', async (t) => {
@@ -128,7 +143,7 @@ test('the answering phone is told only when its app is closed (answered from a n
   const [a, b] = await s.filed(2)
   s.close(a, { by: 'user', origin: s.iphone })
   await settle()
-  assert.deepEqual(s.badges().apns, [['wake', 1]])
+  assert.deepEqual(s.badges().apns, [['badge', 1]])
   s.apns.length = 0
   s.connect(s.iphone)
   s.close(b, { by: 'user', origin: s.iphone })
@@ -143,7 +158,7 @@ test('a connected phone still hears of a change someone else made in the same fe
   s.close(a, { by: 'user', origin: s.iphone })
   s.close(b)
   await settle()
-  assert.deepEqual(s.badges().apns, [['wake', 0]])
+  assert.deepEqual(s.badges().apns, [['badge', 0]])
 })
 
 test('a new question: its alert carries the badge, and no second push follows', async (t) => {
@@ -160,7 +175,7 @@ test('a new question a device is set not to be alerted about still raises its ba
   setDeviceLevel(s.db, s.iphone, 'off')
   s.emit(s.file(), { action: 'created', awaiting: 'user' })
   await wait(60 + SYNC * 3)
-  assert.deepEqual(s.badges(), { apns: [['wake', 2]], fcm: [['alert', '2']] })
+  assert.deepEqual(s.badges(), { apns: [['badge', 2]], fcm: [['alert', '2']] })
 })
 
 test('a question settled within the hold sends nothing at all', async (t) => {
@@ -183,17 +198,17 @@ test('a question answered just after its alert goes out lowers the badge again',
   assert.deepEqual(s.badges(), { apns: [['attention', 1]], fcm: [['alert', '1']] })
   s.close(item, { by: 'user', origin: s.mac })
   await wait(400)
-  assert.deepEqual(s.badges(), { apns: [['attention', 1], ['wake', 0]], fcm: [['alert', '1'], ['badge', '0']] })
+  assert.deepEqual(s.badges(), { apns: [['attention', 1], ['badge', 0]], fcm: [['alert', '1'], ['badge', '0']] })
 })
 
-test('the 20-minute wake interval does not hold a badge update back', async (t) => {
+test('the 20-minute wake interval neither holds a badge update back nor is spent by one', async (t) => {
   const s = await setup(t, { backgroundWakeMs: 20 * 60 * 1000 })
   const [a, b] = await s.filed(2)
   s.close(a, { by: 'user', origin: s.mac })
   await settle()
   s.close(b, { by: 'user', origin: s.mac })
   await settle()
-  assert.deepEqual(s.badges().apns.at(-1), ['wake', 0])
+  assert.deepEqual(s.badges().apns, [['badge', 1], ['badge', 0]])
 })
 
 test('an alert the provider refused leaves the device to be told quietly', async (t) => {
@@ -205,7 +220,7 @@ test('an alert the provider refused leaves the device to be told quietly', async
   assert.deepEqual(s.badges(), { apns: [['attention', 2]], fcm: [['alert', '2']] })
   s.answer.status = 200
   await wait(SYNC * 3)
-  assert.deepEqual(s.badges(), { apns: [['attention', 2], ['wake', 2]], fcm: [['alert', '2'], ['badge', '2']] })
+  assert.deepEqual(s.badges(), { apns: [['attention', 2], ['badge', 2]], fcm: [['alert', '2'], ['badge', '2']] })
 })
 
 test('items filed just after a close wait out their own hold', async (t) => {
@@ -268,11 +283,11 @@ test('an alert taken only after the badge moved on is followed by one more quiet
   s.answer.delay = null
   s.close(a)
   await settle()
-  assert.deepEqual(s.badges().apns, [['attention', 1], ['wake', 0]])
+  assert.deepEqual(s.badges().apns, [['attention', 1], ['badge', 0]])
   release()
   await settle()
   assert.deepEqual(s.badges(), {
-    apns: [['attention', 1], ['wake', 0], ['wake', 0]], // only the late one is sent again
+    apns: [['attention', 1], ['badge', 0], ['badge', 0]], // only the late one is sent again
     fcm: [['alert', '1'], ['badge', '0']],
   })
 })
@@ -314,7 +329,7 @@ test('wiring: closing an item over HTTP on one device sends another the new badg
   const alice = await createUser(s.db, 'alice', 'pw')
   const agent = createAgent(s.db, alice.id, 'box-a')
   upsertConversation(s.db, { id: 'work', ownerUserId: alice.id, title: 'Some work', agentDeviceId: agent.deviceId })
-  const login = async (name) => (await s.http('/login', { method: 'POST', body: { username: 'alice', password: 'pw', device_name: name } })).json.token
+  const login = async (name) => (await s.http('/login', { method: 'POST', body: { username: 'alice', password: 'pw', device_name: name, platform: name === 'mac' ? 'macos' : 'ios' } })).json.token
   const mac = await login('mac')
   const phone = await login('phone')
   await s.http('/push/register', { method: 'POST', token: phone, body: { apns_token: 'phone-token', environment: 'prod' } })
@@ -325,5 +340,5 @@ test('wiring: closing an item over HTTP on one device sends another the new badg
   const closed = await s.http(`/items/${filed.json.item.id}/close`, { method: 'POST', token: mac, body: { resolution: 'answered' } })
   assert.equal(closed.status, 200, JSON.stringify(closed.json))
   await settle()
-  assert.deepEqual(apns.map((o) => [o.deviceToken, o.pushType, o.payload.aps]), [['phone-token', 'background', { 'content-available': 1, badge: 0 }]])
+  assert.deepEqual(apns.map((o) => [o.deviceToken, o.pushType, o.payload.aps]), [['phone-token', 'alert', { badge: 0 }]])
 })
