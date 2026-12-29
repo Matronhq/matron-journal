@@ -3676,8 +3676,8 @@ audience, up to 20 scope strings; a memory passes when any form in its
 scope is one of them, repo and box names compared case-insensitively), `tier`, and `exclude` (names already
 given to the session, up to 200). `limit` is 1–10, default 3. `semantic`
 reports the vector index: `ready`, `indexing` or `off`; while it is not
-ready, `auto` recalls nothing. The embedding model runs in the journal's
-process, as for search; no text leaves it. An ordinary agent never
+ready, `auto` recalls nothing. The embedding model runs on the journal's
+own machine, as for search; no text leaves it. An ordinary agent never
 recalls a memory saved from a private device.
 
 `PUT` is the only write and is an **upsert by name**: the same name from
