@@ -3175,9 +3175,9 @@ not send it gets neither, so older apps see no change on connect.
 The user's own marked-unread view flag for a conversation, synced to every
 app (`src/unread-marks.js`, `src/unread-marks-http.js`). A marked-unread
 top-level conversation with no unread messages counts as 1 in
-`unread_count` and hence in the badge (the sum of conversation unread counts).
-If it has unread messages, those count as usual and the mark adds nothing.
-Marking or unmarking sends no push. Archive state is independent.
+`unread_count`. If it has unread messages, those count as usual and the mark
+adds nothing. The app-icon badge counts items awaiting the user, so a mark
+never changes it. Marking or unmarking sends no push. Archive state is independent.
 
 Stored in `convo_unread_marks(user_id, convo_id, marked_at, updated_at, bumped)`,
 keyed by (user_id, convo_id). `marked_at` is ms or NULL when cleared;
@@ -10614,7 +10614,9 @@ goes out with the fixed text alone.
 `unknown_field`, or with 413 when the box takes the request past its older
 body limit. The journal's relay client then sends the same push again
 without the box, so the notification arrives with the fixed text, and leaves
-boxes off for an hour before trying one again.
+boxes off for an hour before trying one again. A relay that predates the
+`badge` category refuses it with 400 `bad_category`; the number then goes as a
+background wake, for an hour before the category is tried again.
 
 **Background wakes.** A new event also sends a silent background push
 (`content-available`, priority 5, no alert) to each of the user's push devices
@@ -10622,11 +10624,46 @@ that has no live socket and hasn't reached that event, at most once per device
 every 20 minutes. It lets the app catch up while it isn't on screen. Any event
 type can trigger it, and the notification settings don't apply, since it
 carries no content. So where this document says an event never pushes, that
-means no alert. Subagent child conversations send none.
+means no alert. Subagent child conversations send none. Badge updates (below)
+are not held to this interval.
 
-A `read_marker` also sends a background push, which keeps the badge right on the
-user's other devices. It goes to each of them whether connected or not, and
-isn't limited to one per interval, but it restarts that device's interval.
+A `read_marker` also sends a background push, so the user's other devices can
+catch up on the read; like every push it carries the badge. It goes to each of
+them whether connected or not, and isn't limited to one per interval, but it
+restarts that device's interval. A device with a `for_you` sync scope is the
+exception: it gets one only when none has been sent within the interval.
+
+**Badge updates.** The badge is the number of open items awaiting the user.
+An alert about a new item carries it, but an item that stops awaiting the user
+(answered, closed, or handed back to an agent) alerts nobody. So when an item
+event changes that number, the user's other devices get a quiet push with the
+new one:
+
+- **iPhone and iPad:** an alert push that holds only the number
+  (`{"aps": {"badge": 3}}`, priority 5, collapse id `badge`, category `badge`).
+  The system applies it without showing anything, also when the app has been
+  swiped away. iOS limits background pushes to a few an hour and does not
+  promise to apply a badge from one, so those are not used here.
+- **Mac:** the background push above, from which the app sets its Dock badge.
+- **An Apple device with no `platform`** (it signed in before clients named
+  one): both.
+- **Android:** a `badge` message over FCM.
+
+How it is sent:
+
+- Changes are gathered for 5 seconds, so answering several items in a row
+  sends one push.
+- A higher number also waits out the hold on item pushes (a minute by
+  default), because the item's own alert usually carries it. A device another
+  push has already given the number gets nothing, and nor does anyone when the
+  number is back where it started. A push the provider refused does not count,
+  and a refused quiet one is tried again up to three times, a minute apart.
+- The device that made the change gets nothing while it is connected. A phone
+  that answered from a notification, with its app closed, is told.
+- The notification settings and the 20-minute interval do not apply. A
+  background push sent for this restarts the interval.
+- A restart drops an update still being gathered. The next change sends the
+  number as it is then.
 
 After a journal event fans out to a user's connections, the push pipeline
 considers each of that user's *client* devices with a registered token
@@ -10656,11 +10693,12 @@ considers each of that user's *client* devices with a registered token
   (in-memory only — a restart loses a pending trailing push).
 - `read_marker` rows trigger a silent background push
   (`content-available: 1`, no alert) to the user's *other* devices so they
-  clear their badge — never back to the device whose read_marker it was.
+  catch up on the read — never back to the device whose read_marker it was.
 - for a device with no `push_key`: alert title is the conversation title
   (falling back to its id), body is the event's snippet. For a device with
-  one, see *Sealed notification content* above. Either way the badge is `SUM(unread_count)` over the owner's
-  conversations.
+  one, see *Sealed notification content* above. Either way the badge is the
+  number of open items awaiting the user (what the apps show on For you), in
+  every notification mode; unread conversations do not count.
 - a 410 response, or a 400 `BadDeviceToken`, prunes that device's
   `apns_token`/`apns_env` (dead token, logged once with its `apns_env`); the
   device itself is kept and pushes resume when the app registers a token
@@ -10835,9 +10873,9 @@ notification itself. All values are strings:
 
 | key | when | value |
 |---|---|---|
-| `type` | always | `alert`, or `read` |
-| `convo_id` | always | the conversation |
-| `badge` | always | unread count at send time |
+| `type` | always | `alert`, `read` or `badge` |
+| `convo_id` | `alert`, `read` | the conversation |
+| `badge` | always | open items awaiting the user at send time |
 | `seq` | `alert` | the event the alert shows |
 | `kind` | `alert` | `attention`, `done` or `activity` |
 | `item_id` | `alert` about an item | the item |
@@ -10855,6 +10893,10 @@ A `read` message goes at `NORMAL` priority to every other Android device of
 the user when a conversation is read elsewhere (a `read_marker`), so the app
 can take that conversation's notifications off the shade and update its
 badge. It shows nothing and ignores the notification settings.
+
+A `badge` message (`NORMAL` priority, TTL 1 day, collapsed so only the newest
+is kept) carries nothing but the badge; see *Badge updates* above. An app must
+ignore a `type` it does not know.
 
 An answer of 404, or the error code `UNREGISTERED`, prunes the token; every
 other failure keeps it. `/metrics` counts FCM under `push.fcm`.

@@ -602,6 +602,9 @@ export function startServer({
   // settled within it never notify (push.js FOR_YOU_HOLD_MS). 0 sends at
   // once. A consent card's hold is this too, but never under 30 s.
   pushHoldMs = resolveZeroableEnv('MATRON_PUSH_HOLD_MS', process.env.MATRON_PUSH_HOLD_MS, FOR_YOU_HOLD_MS),
+  // How long a changed badge is gathered before it is pushed (push.js
+  // BADGE_SYNC_MS). A test seam; undefined: the default.
+  badgeSyncMs = undefined,
   // How long a consent card the Coordinator may decide is kept from the
   // user's tracker (and its push held), so the Coordinator answers it first
   // (src/consent-hold.js). 0, the default, files every card at once.
@@ -804,7 +807,7 @@ export function startServer({
   })
   const { client: resolvedApnsClient, owned: ownsApnsClient } = resolveApnsClient(apnsClient)
   const clientIdleMs = resolveClientIdleMs(clientIdleDays)
-  const pushPipeline = makePushPipeline({ db, hub, apnsClient: resolvedApnsClient, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, backgroundWakeMs: BACKGROUND_WAKE_MS, itemHoldMs: pushHoldMs, consentHoldMs: Math.max(CONSENT_HOLD_MS, pushHoldMs), consentCardHoldMs, clientIdleMs, now: clientIdleClock })
+  const pushPipeline = makePushPipeline({ db, hub, apnsClient: resolvedApnsClient, webPushClient: resolvedWebPushClient, fcmClient: resolvedFcmClient, backgroundWakeMs: BACKGROUND_WAKE_MS, itemHoldMs: pushHoldMs, badgeSyncMs, consentHoldMs: Math.max(CONSENT_HOLD_MS, pushHoldMs), consentCardHoldMs, clientIdleMs, now: clientIdleClock })
   // A device signed out for invalid approval signatures: its notice and push.
   installApprovalLockdown({ db, hub, pushPipeline })
   installPasskeyNotices({ db, hub, pushPipeline })
