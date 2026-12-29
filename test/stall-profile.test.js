@@ -11,14 +11,16 @@ function shortCall() { const end = performance.now() + 5; let n = 0; while (perf
 function burstOfShortCalls(ms) { const from = performance.now(); while (performance.now() - from < ms) shortCall(); return [from, performance.now()] }
 function otherWork(ms) { const from = performance.now(); let n = 0; while (performance.now() - from < ms) n += Math.sqrt(n + 1); return [from, performance.now(), n] }
 
+// V8 may inline a function into its caller, whose name its time then goes to,
+// so a share is asserted, not the absence of a name.
+const burstShare = (line) => [...line.matchAll(/(\d+)% [^;]*:burstOfShortCalls/g)].reduce((n, m) => n + Number(m[1]), 0)
+
 test('names the function behind a pause made of many short calls', (t) => {
   const p = startStallProfile({ root: here })
   t.after(() => p.stop())
   const [from, to] = burstOfShortCalls(300)
   const line = p.between(from, to)
-  // V8 may inline shortCall, which leaves its time with the function calling it.
-  const share = [...line.matchAll(/(\d+)% [^;]*stall-profile\.test\.js:burstOfShortCalls/g)].reduce((n, m) => n + Number(m[1]), 0)
-  assert.ok(share >= 80, line)
+  assert.ok(burstShare(line) >= 80, line)
 })
 
 test('two pauses in a row are each reported with their own work', (t) => {
@@ -28,11 +30,10 @@ test('two pauses in a row are each reported with their own work', (t) => {
   const [b0, b1] = otherWork(300)
   // The first pause is only read once the second is already over.
   const first = p.between(a0, a1)
-  assert.match(first, /^\d+% [^;]*:burstOfShortCalls/)
-  assert.doesNotMatch(first, /otherWork/)
+  assert.ok(burstShare(first) >= 80, first)
   const second = p.between(b0, b1)
-  assert.match(second, /^\d+% [^;]*:otherWork/)
-  assert.doesNotMatch(second, /burstOfShortCalls/)
+  assert.notEqual(second, '')
+  assert.equal(burstShare(second), 0, second)
 })
 
 test('two profiles in one process do not end each other', (t) => {
@@ -99,13 +100,14 @@ test('a function name that is not a plain identifier is not logged', () => {
   assert.deepEqual(labels([[own('alice said "hi"', 'http.js', 4)]]), ['http.js:5'])
 })
 
-test('time spent waiting for work is left out', async (t) => {
+test('only the work since the loop last waited is counted: earlier work did not cause the pause', async (t) => {
   const p = startStallProfile({ root: here })
   t.after(() => p.stop())
-  const from = performance.now()
+  const [from] = otherWork(150)
   await new Promise((resolve) => setTimeout(resolve, 200))
-  const [, to] = burstOfShortCalls(100)
-  assert.doesNotMatch(p.between(from, to), /idle/)
+  const [, to] = burstOfShortCalls(150)
+  const line = p.between(from, to)
+  assert.ok(burstShare(line) >= 80, line)
 })
 
 test('sample times are placed on the caller\'s clock', () => {
@@ -123,9 +125,11 @@ test('the summary lists the biggest shares first and groups the rest', () => {
 })
 
 test('with MATRON_STALL_PROFILE=1 a real pause is logged with what ran in it', async (t) => {
-  const previous = process.env.MATRON_STALL_PROFILE
-  process.env.MATRON_STALL_PROFILE = '1'
-  t.after(() => { if (previous === undefined) delete process.env.MATRON_STALL_PROFILE; else process.env.MATRON_STALL_PROFILE = previous })
+  for (const [name, value] of [['MATRON_STALL_LOG', '1'], ['MATRON_STALL_PROFILE', '1']]) {
+    const previous = process.env[name]
+    process.env[name] = value
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous })
+  }
   const lines = []
   const h = startStallLog({ thresholdMs: 200, tickMs: 20, log: (l) => lines.push(l) })
   t.after(() => h.stop())

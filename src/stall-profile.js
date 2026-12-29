@@ -123,11 +123,12 @@ export function startStallProfile({ root = OWN_ROOT, windowMs = WINDOW_MS } = {}
     between(from, to) {
       const profile = turnOver()
       const offsetUs = Number(process.hrtime.bigint() / 1000n) - performance.now() * 1000
-      if (profile) kept.push(...samplesOf(profile, { root, offsetUs }))
-      // The loop may have been waiting for work when the stall began.
-      const inside = kept.filter((s) => s.at >= from && s.at < to && s.label !== '(idle)')
+      if (profile) kept = kept.concat(samplesOf(profile, { root, offsetUs }))
+      const inside = kept.filter((s) => s.at >= from && s.at < to)
       kept = kept.filter((s) => s.at >= to)
-      return summariseSamples(inside)
+      // A late tick is held up by the unbroken run of work before it. Work
+      // from before the loop last waited had finished by then.
+      return summariseSamples(inside.slice(inside.findLastIndex((s) => s.label === '(idle)') + 1))
     },
     // For a moment when no stall is waiting to be read.
     trim() {
