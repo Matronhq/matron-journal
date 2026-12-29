@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { snippetOf } from './journal.js'
 import { clientIdleExpired } from './auth.js'
-import { clientDevicesForPush, pruneApnsToken, pruneWebPushSubscription, pruneFcmToken, unreadBadge } from './db.js'
+import { clientDevicesForPush, pruneApnsToken, pruneWebPushSubscription, pruneFcmToken } from './db.js'
 import { getCoordinatorConvoId } from './coordinator.js'
 import { wakesForYou } from './sync-scope.js'
 import {
@@ -308,14 +308,14 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     // to its current token.
     const now = db.prepare("SELECT apns_token, apns_env FROM devices WHERE id=? AND user_id=? AND kind='client'").get(device.id, userId)
     if (!now || now.apns_token !== device.apns_token || now.apns_env !== device.apns_env) return
-    // Badge must reflect unread state as of the moment we actually transmit,
+    // Badge must reflect the items awaiting the user as of the moment we transmit,
     // not whenever the push was built/scheduled — a coalesced or trailing
     // push can sit queued for up to `coalesceMs`, during which more events
-    // can arrive (or the user can read elsewhere), making a badge captured
+    // can arrive (or the user can answer elsewhere), making a badge captured
     // at build time stale by the time it's sent. Recomputed fresh on every
     // send, here, rather than once up in onAppend and closed over by the
     // opts builders.
-    const badge = notifyBadge(db, userId, unreadBadge)
+    const badge = notifyBadge(db, userId)
     const opts2 = { ...opts, payload: { ...opts.payload, aps: { ...opts.payload.aps, badge } } }
     // Fire and forget from the caller's perspective: apnsClient.send() is
     // documented to never reject, but the .catch() (and the sync try/catch —
@@ -359,7 +359,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     try {
       const data = opts.build(current.push_key ?? null)
       // Badge as of the send, as doSend does for APNs.
-      data.badge = String(notifyBadge(db, userId, unreadBadge))
+      data.badge = String(notifyBadge(db, userId))
       Promise.resolve(fcmClient.send({ token: current.token, data, priority: opts.priority, ttlSeconds: opts.ttlSeconds, collapseKey: opts.collapseKey }))
         .then((result) => {
           if (result.status >= 200 && result.status < 300) {

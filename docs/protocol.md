@@ -3175,9 +3175,9 @@ not send it gets neither, so older apps see no change on connect.
 The user's own marked-unread view flag for a conversation, synced to every
 app (`src/unread-marks.js`, `src/unread-marks-http.js`). A marked-unread
 top-level conversation with no unread messages counts as 1 in
-`unread_count` and hence in the badge (the sum of conversation unread counts).
-If it has unread messages, those count as usual and the mark adds nothing.
-Marking or unmarking sends no push. Archive state is independent.
+`unread_count`. If it has unread messages, those count as usual and the mark
+adds nothing. The app-icon badge counts items awaiting the user, so a mark
+never changes it. Marking or unmarking sends no push. Archive state is independent.
 
 Stored in `convo_unread_marks(user_id, convo_id, marked_at, updated_at, bumped)`,
 keyed by (user_id, convo_id). `marked_at` is ms or NULL when cleared;
@@ -10619,9 +10619,10 @@ type can trigger it, and the notification settings don't apply, since it
 carries no content. So where this document says an event never pushes, that
 means no alert. Subagent child conversations send none.
 
-A `read_marker` also sends a background push, which keeps the badge right on the
-user's other devices. It goes to each of them whether connected or not, and
-isn't limited to one per interval, but it restarts that device's interval.
+A `read_marker` also sends a background push, so the user's other devices can
+catch up on the read; like every push it carries the badge. It goes to each of
+them whether connected or not, and isn't limited to one per interval, but it
+restarts that device's interval.
 
 After a journal event fans out to a user's connections, the push pipeline
 considers each of that user's *client* devices with a registered token
@@ -10651,11 +10652,12 @@ considers each of that user's *client* devices with a registered token
   (in-memory only — a restart loses a pending trailing push).
 - `read_marker` rows trigger a silent background push
   (`content-available: 1`, no alert) to the user's *other* devices so they
-  clear their badge — never back to the device whose read_marker it was.
+  catch up on the read — never back to the device whose read_marker it was.
 - for a device with no `push_key`: alert title is the conversation title
   (falling back to its id), body is the event's snippet. For a device with
-  one, see *Sealed notification content* above. Either way the badge is `SUM(unread_count)` over the owner's
-  conversations.
+  one, see *Sealed notification content* above. Either way the badge is the
+  number of open items awaiting the user (what the apps show on For you), in
+  every notification mode; unread conversations do not count.
 - a 410 response, or a 400 `BadDeviceToken`, prunes that device's
   `apns_token`/`apns_env` (dead token, logged once with its `apns_env`); the
   device itself is kept and pushes resume when the app registers a token
@@ -10832,7 +10834,7 @@ notification itself. All values are strings:
 |---|---|---|
 | `type` | always | `alert`, or `read` |
 | `convo_id` | always | the conversation |
-| `badge` | always | unread count at send time |
+| `badge` | always | open items awaiting the user at send time |
 | `seq` | `alert` | the event the alert shows |
 | `kind` | `alert` | `attention`, `done` or `activity` |
 | `item_id` | `alert` about an item | the item |

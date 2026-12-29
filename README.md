@@ -249,7 +249,7 @@ on each dev box, then sign in from an app with your journal URL + username.
 - **Media** — blob upload/download with per-user authorization and sharded
   on-disk storage.
 - **Push** — direct HTTP/2 APNs (ES256 provider JWT, `node:http2`), no
-  sygnal: priority tiers, per-conversation coalescing, silent badge-clear
+  sygnal: priority tiers, per-conversation coalescing, silent read-sync
   pushes, dead-token pruning, per-device sandbox/prod environment. Android
   phones through Firebase Cloud Messaging (HTTP v1, RS256 service-account
   token), and browsers through Web Push.

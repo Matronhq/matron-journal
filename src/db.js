@@ -533,8 +533,8 @@ CREATE TABLE IF NOT EXISTS projects(
 CREATE INDEX IF NOT EXISTS idx_projects_user_state ON projects(user_id, state);
 -- Read state (spec 2026-09-30 read state). What the user has actually SEEN,
 -- as reported by their client apps: separate from read_marker/unread_count,
--- which stay the badge's business. Seq ranges per conversation, coalesced on
--- write (src/seen.js) so a normally-read conversation is one or a few rows.
+-- which stay the unread counts' business. Seq ranges per conversation,
+-- coalesced on write (src/seen.js) so a normally-read conversation is one or a few rows.
 -- No foreign keys: same stance as mission_conversations; ownership is checked
 -- on write.
 CREATE TABLE IF NOT EXISTS seen_ranges(
@@ -3084,11 +3084,6 @@ export function clientDevicesForPush(db, userId) {
 // changes, since every reconnect sends it.
 export function setDeviceSyncScope(db, deviceId, scope) {
   db.prepare('UPDATE devices SET sync_scope=? WHERE id=? AND sync_scope IS NOT ?').run(scope, deviceId, scope)
-}
-
-// The unread badge = SUM(unread_count) over the owner's conversations.
-export function unreadBadge(db, userId) {
-  return db.prepare('SELECT COALESCE(SUM(unread_count),0) AS n FROM conversations WHERE owner_user_id=?').get(userId).n
 }
 
 // Roster for GET /devices — same devices+user_seq read as buildMetrics
