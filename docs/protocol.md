@@ -10624,6 +10624,25 @@ catch up on the read; like every push it carries the badge. It goes to each of
 them whether connected or not, and isn't limited to one per interval, but it
 restarts that device's interval.
 
+**Badge updates.** The badge is the number of open items awaiting the user.
+An alert about a new item carries it, but an item that stops awaiting the user
+(answered, closed, or handed back to an agent) alerts nobody. So when an item
+event changes that number, the user's other devices get a quiet push with the
+new one: over APNs the background push above, and over FCM a `badge` message.
+
+- Changes are gathered for 5 seconds, so answering several items in a row
+  sends one push.
+- A higher number also waits out the hold on item pushes (a minute by
+  default), because the item's own alert usually carries it. A device another
+  push has already given the number gets nothing, and nor does anyone when the
+  number is back where it started.
+- The device that made the change gets nothing while it is connected. A phone
+  that answered from a notification, with its app closed, is told.
+- The notification settings and the 20-minute interval do not apply. The push
+  restarts the interval.
+- A restart drops an update still being gathered. The first item event after a
+  restart sends the number whether or not it changed.
+
 After a journal event fans out to a user's connections, the push pipeline
 considers each of that user's *client* devices with a registered token
 (agent devices are never pushed to):
@@ -10832,8 +10851,8 @@ notification itself. All values are strings:
 
 | key | when | value |
 |---|---|---|
-| `type` | always | `alert`, or `read` |
-| `convo_id` | always | the conversation |
+| `type` | always | `alert`, `read` or `badge` |
+| `convo_id` | `alert`, `read` | the conversation |
 | `badge` | always | open items awaiting the user at send time |
 | `seq` | `alert` | the event the alert shows |
 | `kind` | `alert` | `attention`, `done` or `activity` |
@@ -10852,6 +10871,10 @@ A `read` message goes at `NORMAL` priority to every other Android device of
 the user when a conversation is read elsewhere (a `read_marker`), so the app
 can take that conversation's notifications off the shade and update its
 badge. It shows nothing and ignores the notification settings.
+
+A `badge` message (`NORMAL` priority, TTL 1 day, collapsed so only the newest
+is kept) carries nothing but the badge; see *Badge updates* above. An app must
+ignore a `type` it does not know.
 
 An answer of 404, or the error code `UNREGISTERED`, prunes the token; every
 other failure keeps it. `/metrics` counts FCM under `push.fcm`.

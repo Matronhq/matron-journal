@@ -31,6 +31,10 @@ export const CARD_HOLD_RECHECK_MS = 15000
 // ends, so those never buzz a phone. The server uses this for the consent
 // hold too, so one knob says how long the user's pocket waits.
 export const FOR_YOU_HOLD_MS = 60 * 1000
+// How long a change to the number of items awaiting the user waits before
+// the user's devices are told the new badge, so that answering several
+// items in a row sends one push.
+export const BADGE_SYNC_MS = 5000
 // At startup, an ask whose hold had not run out by the time the process went
 // down gets the push the restart swallowed. Older asks either got theirs
 // before the restart or were never held; resuming them would push twice.
@@ -223,7 +227,7 @@ function isDeadFcmToken({ status, reason }) {
 // as a test seam — production callers never override it — so a test can
 // exercise a hypothetical future `cls.kind` the settings don't know
 // about without reaching into module internals.
-export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient, coalesceMs = ROUTINE_COALESCE_MS, consentHoldMs = CONSENT_HOLD_MS, consentCardHoldMs = 0, cardHoldRecheckMs = CARD_HOLD_RECHECK_MS, itemHoldMs = 0, resumeSlackMs = CONSENT_RESUME_SLACK_MS, backgroundWakeMs = 0, now = Date.now, clientIdleMs, classify: classifyEvent = classify } = {}) {
+export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient, coalesceMs = ROUTINE_COALESCE_MS, consentHoldMs = CONSENT_HOLD_MS, consentCardHoldMs = 0, cardHoldRecheckMs = CARD_HOLD_RECHECK_MS, itemHoldMs = 0, resumeSlackMs = CONSENT_RESUME_SLACK_MS, backgroundWakeMs = 0, badgeSyncMs = BADGE_SYNC_MS, now = Date.now, clientIdleMs, classify: classifyEvent = classify } = {}) {
   const counters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
   const webCounters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
   const fcmCounters = { sent: 0, failed: 0, pruned: 0, byReason: {} }
@@ -274,6 +278,72 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
   // the interval decide nothing, so maybeWake drops them.
   const lastWakeAt = new Map()
 
+  // The badge on the icon of a closed app only moves when a push carries it.
+  // A new question's alert does that; an item answered, closed or handed
+  // back to an agent alerts nobody, so a quiet push carries the lower count.
+  //
+  // `lastCount`: userId -> the count at that user's last item event, absent
+  // until the first one after a start. `badgeSyncs`: userId -> the quiet push
+  // being gathered: {timer, due, before (the count it started from, null
+  // when unknown), changes (seq -> the device that made the change, or
+  // null), told (device -> the badge another push gave it meanwhile)}.
+  const lastCount = new Map()
+  const badgeSyncs = new Map()
+
+  // Called for every item event, whoever wrote it, after its write has
+  // committed: from the hub's fan-out, which every one goes through, and
+  // from onAppend, which knows the device it came from.
+  function noteItemEvent(userId, seq, originDeviceId = null) {
+    if (!anyTransport()) return
+    const open = badgeSyncs.get(userId)
+    if (open?.changes.has(seq)) {
+      if (originDeviceId != null) open.changes.set(seq, originDeviceId)
+      return
+    }
+    const count = notifyBadge(db, userId)
+    const before = lastCount.get(userId) ?? null
+    if (count === before) return
+    lastCount.set(userId, count)
+    const sync = open ?? { timer: null, due: Infinity, before, changes: new Map(), told: new Map() }
+    badgeSyncs.set(userId, sync)
+    sync.changes.set(seq, originDeviceId)
+    // A higher count waits out the item hold as well: the item's own alert
+    // carries it to most devices, and an item settled within the hold needs
+    // no push at all.
+    const due = Date.now() + badgeSyncMs + (before != null && count > before ? itemHoldMs : 0)
+    if (due >= sync.due) return
+    clearTimeout(sync.timer)
+    sync.due = due
+    sync.timer = setTimeout(() => {
+      badgeSyncs.delete(userId)
+      try { sendBadge(userId, sync) } catch (err) { console.error('push: badge sync failed', err) }
+    }, due - Date.now())
+    sync.timer.unref()
+  }
+
+  function sendBadge(userId, { before, changes, told }) {
+    const count = notifyBadge(db, userId)
+    const at = now()
+    const connected = new Set(hub.connsOf(userId).map((c) => c.deviceId))
+    for (const device of clientDevicesForPush(db, userId)) {
+      if (clientIdleExpired(device, at, clientIdleMs)) continue
+      // A device that made every one of these changes itself, with its app
+      // open, has the new number. One that answered from a notification has
+      // no socket and is told like the rest.
+      if (connected.has(device.id) && [...changes.values()].every((id) => id === device.id)) continue
+      const stale = (transport) => {
+        const key = `${device.id}:${transport}`
+        return (told.has(key) ? told.get(key) : before) !== count
+      }
+      // Shows nothing, so the notification settings do not apply; nor does
+      // the background-wake interval, which this restarts as a read does.
+      if (apnsClient && device.apns_token && device.apns_env && stale('apns')) sendWake(device, userId)
+      if (fcmClient && device.fcm_token && stale('fcm')) {
+        sendFcm(device, userId, { build: () => ({ type: 'badge' }), priority: 'normal', ttlSeconds: 86400, collapseKey: 'badge' })
+      }
+    }
+  }
+
   const bumpReason = (key) => { counters.byReason[key] = (counters.byReason[key] || 0) + 1 }
 
   function handleResult(device, result) {
@@ -316,6 +386,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     // send, here, rather than once up in onAppend and closed over by the
     // opts builders.
     const badge = notifyBadge(db, userId)
+    badgeSyncs.get(userId)?.told.set(`${device.id}:apns`, badge)
     const opts2 = { ...opts, payload: { ...opts.payload, aps: { ...opts.payload.aps, badge } } }
     // Fire and forget from the caller's perspective: apnsClient.send() is
     // documented to never reject, but the .catch() (and the sync try/catch —
@@ -359,7 +430,9 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     try {
       const data = opts.build(current.push_key ?? null)
       // Badge as of the send, as doSend does for APNs.
-      data.badge = String(notifyBadge(db, userId))
+      const badge = notifyBadge(db, userId)
+      badgeSyncs.get(userId)?.told.set(`${device.id}:fcm`, badge)
+      data.badge = String(badge)
       Promise.resolve(fcmClient.send({ token: current.token, data, priority: opts.priority, ttlSeconds: opts.ttlSeconds, collapseKey: opts.collapseKey }))
         .then((result) => {
           if (result.status >= 200 && result.status < 300) {
@@ -503,6 +576,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     if (!anyTransport()) return
     // A panic-locked account: nothing pushed (doSend, sendTransport), nothing queued.
     if (isPanicLocked(db, userId)) return
+    if (event.type === 'item' && !noHold) noteItemEvent(userId, event.seq, originDeviceId)
     const convo = db.prepare('SELECT id, title, parent_convo_id FROM conversations WHERE id=? AND owner_user_id=?').get(event.convo_id, userId)
     if (!convo) return
     // Silent children: a subagent's child conversation is exempt from APNs
@@ -823,7 +897,13 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     for (const timer of held) clearTimeout(timer)
     held.clear()
     heldItems.clear()
+    for (const sync of badgeSyncs.values()) clearTimeout(sync.timer)
+    badgeSyncs.clear()
   }
+
+  // Not every item event is handed to onAppend (a consent card's mirror, the
+  // journal's own closes), but every one is broadcast.
+  hub.watchJournal?.((userId, frame) => { if (frame.type === 'item') noteItemEvent(userId, frame.seq) })
 
   // _coalesceState is exposed for tests (eviction assertions) and as a
   // cheap gauge candidate for Task 5's /metrics; not part of the public API.

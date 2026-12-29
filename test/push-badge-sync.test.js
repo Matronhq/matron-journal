@@ -1,0 +1,232 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { openDb, setApnsRegistration, setFcmRegistration } from '../src/db.js'
+import { makeHub } from '../src/hub.js'
+import { makePushPipeline } from '../src/push.js'
+import { createUser, createAgent, createClientDevice } from '../src/auth.js'
+import { upsertConversation, appendAndBroadcast, toEventShape } from '../src/journal.js'
+import { createItem } from '../src/items.js'
+import { setDeviceLevel } from '../src/notify.js'
+import { startTestServer } from './helpers.js'
+
+const wait = (ms) => new Promise((res) => setTimeout(res, ms))
+const SYNC = 40
+const settle = () => wait(SYNC * 3)
+
+async function setup(t, { itemHoldMs = 0, ...opts } = {}) {
+  const db = openDb(':memory:')
+  const hub = makeHub()
+  const alice = await createUser(db, 'alice', 'pw')
+  const box = createAgent(db, alice.id, 'box-a').deviceId
+  upsertConversation(db, { id: 'work', ownerUserId: alice.id, title: 'Some work', agentDeviceId: box })
+  const apns = []
+  const fcm = []
+  const pipeline = makePushPipeline({
+    db, hub, badgeSyncMs: SYNC, itemHoldMs, ...opts,
+    apnsClient: { send: async (o) => { apns.push(o); return { status: 200, reason: null } } },
+    fcmClient: { send: async (o) => { fcm.push(o); return { status: 200, reason: null } }, close() {} },
+  })
+  t.after(() => { pipeline.close(); hub.close(); db.close() })
+  const mac = createClientDevice(db, alice.id, 'mac').deviceId
+  const iphone = createClientDevice(db, alice.id, 'iphone').deviceId
+  setApnsRegistration(db, iphone, { apnsToken: 'iphone-token', apnsEnv: 'prod' })
+  const android = createClientDevice(db, alice.id, 'android').deviceId
+  setFcmRegistration(db, android, { token: 'fcm-token-alice-phone-0001', pushKey: null })
+  const file = () => createItem(db, { userId: alice.id, kind: 'question', title: 'Ship it?', awaiting: 'user', originConvoId: 'work', originDeviceId: box, createdBy: 'agent' }).item
+  // One item marker. `quiet`: broadcast only, never handed to onAppend, as
+  // the journal's own closes are.
+  function emit(item, { action = 'updated', by = 'agent', awaiting = null, origin = null, quiet = false } = {}) {
+    const payload = { action, item_id: item.id, num: item.num, kind: item.kind, title: item.title, awaiting, by }
+    const sender = by === 'user' ? 'user:alice' : 'agent:box-a'
+    const r = appendAndBroadcast(db, hub, { userId: alice.id, convoId: 'work', sender, type: 'item', payload })
+    if (!quiet) pipeline.onAppend(alice.id, toEventShape({ seq: r.seq, convo_id: 'work', ts: r.ts, sender, type: 'item', payload }), origin)
+  }
+  const close = (item, o = {}) => {
+    db.prepare("UPDATE items SET state='closed', resolution='answered', awaiting=NULL WHERE id=?").run(item.id)
+    emit(item, { action: 'closed', ...o })
+  }
+  const handBack = (item, o = {}) => {
+    db.prepare("UPDATE items SET awaiting='agent' WHERE id=?").run(item.id)
+    emit(item, { awaiting: 'agent', ...o })
+  }
+  // Files `n` items and lets every push about them go out, so what is left in
+  // `apns` and `fcm` afterwards is only what the test does next.
+  async function filed(n) {
+    const items = Array.from({ length: n }, file)
+    for (const item of items) emit(item, { action: 'created', awaiting: 'user' })
+    await wait(itemHoldMs)
+    await settle()
+    apns.length = 0
+    fcm.length = 0
+    return items
+  }
+  const connect = (deviceId) => hub.register({ userId: alice.id, deviceId, kind: 'client', ws: { readyState: 1, send() {} } })
+  const badges = () => ({
+    apns: apns.map((o) => [o.category, o.payload.aps.badge]),
+    fcm: fcm.map((o) => [o.data.type, o.data.badge]),
+  })
+  return { db, hub, pipeline, apns, fcm, mac, iphone, android, file, emit, close, handBack, filed, connect, badges }
+}
+
+const LOWERED = (n) => ({ apns: [['wake', n]], fcm: [['badge', String(n)]] })
+
+test('closing an item on the Mac sends the phones the new badge, quietly, on both transports', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(3)
+  s.connect(s.mac)
+  s.close(a, { by: 'user', origin: s.mac })
+  assert.deepEqual(s.badges(), { apns: [], fcm: [] }, 'gathered first')
+  await settle()
+  assert.deepEqual(s.badges(), LOWERED(2))
+  assert.equal(s.apns[0].pushType, 'background')
+  assert.equal(s.apns[0].priority, 5)
+  assert.deepEqual(s.apns[0].payload, { aps: { 'content-available': 1, badge: 2 } })
+  assert.deepEqual(s.fcm[0].data, { type: 'badge', badge: '2' })
+  assert.equal(s.fcm[0].priority, 'normal')
+  assert.equal(s.fcm[0].collapseKey, 'badge')
+})
+
+test('an agent closing an item, or handing it back to itself, lowers the badge too', async (t) => {
+  const s = await setup(t)
+  const [a, b] = await s.filed(2)
+  s.close(a)
+  await settle()
+  assert.deepEqual(s.badges(), LOWERED(1))
+  s.apns.length = 0
+  s.fcm.length = 0
+  s.handBack(b)
+  await settle()
+  assert.deepEqual(s.badges(), LOWERED(0))
+})
+
+test('a close that is only broadcast, never handed to onAppend, lowers the badge', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(1)
+  s.close(a, { quiet: true })
+  await settle()
+  assert.deepEqual(s.badges(), LOWERED(0))
+})
+
+test('five answers in a row send one push', async (t) => {
+  const s = await setup(t)
+  for (const item of await s.filed(5)) s.close(item, { by: 'user', origin: s.mac })
+  await settle()
+  assert.deepEqual(s.badges(), LOWERED(0))
+})
+
+test('an item event that leaves the count alone sends nothing', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(1)
+  s.emit(a, { awaiting: 'user' })
+  await settle()
+  assert.deepEqual(s.badges(), { apns: [], fcm: [] })
+})
+
+test('the answering phone is told only when its app is closed (answered from a notification)', async (t) => {
+  const s = await setup(t)
+  const [a, b] = await s.filed(2)
+  s.close(a, { by: 'user', origin: s.iphone })
+  await settle()
+  assert.deepEqual(s.badges().apns, [['wake', 1]])
+  s.apns.length = 0
+  s.connect(s.iphone)
+  s.close(b, { by: 'user', origin: s.iphone })
+  await settle()
+  assert.deepEqual(s.badges().apns, [])
+})
+
+test('a connected phone still hears of a change someone else made in the same few seconds', async (t) => {
+  const s = await setup(t)
+  const [a, b] = await s.filed(2)
+  s.connect(s.iphone)
+  s.close(a, { by: 'user', origin: s.iphone })
+  s.close(b)
+  await settle()
+  assert.deepEqual(s.badges().apns, [['wake', 0]])
+})
+
+test('a new question: its alert carries the badge, and no second push follows', async (t) => {
+  const s = await setup(t, { itemHoldMs: 60 })
+  await s.filed(1)
+  s.emit(s.file(), { action: 'created', awaiting: 'user' })
+  await wait(60 + SYNC * 3)
+  assert.deepEqual(s.badges(), { apns: [['attention', 2]], fcm: [['alert', '2']] })
+})
+
+test('a new question a device is set not to be alerted about still raises its badge', async (t) => {
+  const s = await setup(t, { itemHoldMs: 60 })
+  await s.filed(1)
+  setDeviceLevel(s.db, s.iphone, 'off')
+  s.emit(s.file(), { action: 'created', awaiting: 'user' })
+  await wait(60 + SYNC * 3)
+  assert.deepEqual(s.badges(), { apns: [['wake', 2]], fcm: [['alert', '2']] })
+})
+
+test('a question settled within the hold sends nothing at all', async (t) => {
+  const s = await setup(t, { itemHoldMs: 150 })
+  await s.filed(1)
+  const item = s.file()
+  s.emit(item, { action: 'created', awaiting: 'user' })
+  await wait(20)
+  s.close(item)
+  await wait(150 + SYNC * 3)
+  assert.deepEqual(s.badges(), { apns: [], fcm: [] })
+})
+
+test('a question answered just after its alert goes out lowers the badge again', async (t) => {
+  // Between the alert (at the hold) and the end of the badge's own wait.
+  const s = await setup(t, { itemHoldMs: 60, badgeSyncMs: 200 })
+  const item = s.file()
+  s.db.prepare("UPDATE items SET awaiting='agent' WHERE id=?").run(item.id)
+  s.emit(item, { awaiting: 'agent' })
+  await wait(300)
+  s.apns.length = 0
+  s.fcm.length = 0
+  s.db.prepare("UPDATE items SET awaiting='user' WHERE id=?").run(item.id)
+  s.emit(item, { action: 'commented', awaiting: 'user' })
+  await wait(120)
+  assert.deepEqual(s.badges(), { apns: [['attention', 1]], fcm: [['alert', '1']] })
+  s.close(item, { by: 'user', origin: s.mac })
+  await wait(400)
+  assert.deepEqual(s.badges(), { apns: [['attention', 1], ['wake', 0]], fcm: [['alert', '1'], ['badge', '0']] })
+})
+
+test('the 20-minute wake interval does not hold a badge update back', async (t) => {
+  const s = await setup(t, { backgroundWakeMs: 20 * 60 * 1000 })
+  const [a, b] = await s.filed(2)
+  s.close(a, { by: 'user', origin: s.mac })
+  await settle()
+  s.close(b, { by: 'user', origin: s.mac })
+  await settle()
+  assert.deepEqual(s.badges().apns.at(-1), ['wake', 0])
+})
+
+test('close() drops an update still being gathered', async (t) => {
+  const s = await setup(t)
+  const [a] = await s.filed(1)
+  s.close(a)
+  s.pipeline.close()
+  await settle()
+  assert.deepEqual(s.badges(), { apns: [], fcm: [] })
+})
+
+test('wiring: closing an item over HTTP on one device sends another the new badge', async (t) => {
+  const apns = []
+  const s = await startTestServer({ badgeSyncMs: SYNC, apnsClient: { send: async (o) => { apns.push(o); return { status: 200, reason: null } }, close() {} } })
+  t.after(() => s.close())
+  const alice = await createUser(s.db, 'alice', 'pw')
+  const agent = createAgent(s.db, alice.id, 'box-a')
+  upsertConversation(s.db, { id: 'work', ownerUserId: alice.id, title: 'Some work', agentDeviceId: agent.deviceId })
+  const login = async (name) => (await s.http('/login', { method: 'POST', body: { username: 'alice', password: 'pw', device_name: name } })).json.token
+  const mac = await login('mac')
+  const phone = await login('phone')
+  await s.http('/push/register', { method: 'POST', token: phone, body: { apns_token: 'phone-token', environment: 'prod' } })
+  const filed = await s.http('/items', { method: 'POST', token: agent.token, body: { kind: 'question', title: 'Ship it?', convo_id: 'work' } })
+  assert.equal(filed.status, 201, JSON.stringify(filed.json))
+  await settle()
+  apns.length = 0
+  const closed = await s.http(`/items/${filed.json.item.id}/close`, { method: 'POST', token: mac, body: { resolution: 'answered' } })
+  assert.equal(closed.status, 200, JSON.stringify(closed.json))
+  await settle()
+  assert.deepEqual(apns.map((o) => [o.deviceToken, o.pushType, o.payload.aps]), [['phone-token', 'background', { 'content-available': 1, badge: 0 }]])
+})
