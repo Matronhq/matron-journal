@@ -9829,7 +9829,9 @@ order:
 
 - `room.invite`, owner to guest, body `{room, topic, justification,
   mission?: {grant}}` (`grant` the owner's `gr_` id, which the guest's
-  journal maps to its copy of the mission). Refusals: `400 malformed`,
+  journal maps to its copy of the mission). Card text drops unpaired UTF-16
+  surrogates and applies the same empty-text rule as room messages. An
+  empty justification is refused. Refusals: `400 malformed`,
   `403 not_contact`, `429 too_many_asks` (five of that contact's talk
   requests already waiting on this user).
 - `room.answer`, guest to owner, body `{room, outcome}`: `accepted`,
@@ -9876,9 +9878,13 @@ Room copies normalize CRLF, CR, vertical tab (U+000B), form feed (U+000C),
 NEL, U+2028 and U+2029 to LF. Remaining controls and invisible format
 characters are removed, with tabs, LF,
 U+200C and U+200D preserved. Emoji tag characters (U+E0000 to U+E007F) are
-removed too, except in the complete England, Scotland and Wales flags. A
-message left with only U+200C, U+200D and whitespace counts as empty. Unpaired UTF-16 surrogates and Unicode
-noncharacters are removed. Runs of three or more blank lines become two.
+removed too, except in the complete England, Scotland and Wales flags.
+Unpaired UTF-16 surrogates and Unicode noncharacters are removed. Text that
+consists solely of whitespace and Unicode default-ignorable characters
+(including joiners, variation selectors and Hangul fillers) after cleaning
+counts as empty. A body with visible text keeps any of those characters
+that survived cleaning, such as the variation selector in ❤️. Runs of three
+or more blank lines become two.
 The limits are 300 lines and 16,000 UTF-16 code units, measured after
 cleaning. One newline at the end doesn't count as another line. Room history preserves the cleaned line breaks and tabs. Agent
 turns and push previews present the text on one line.

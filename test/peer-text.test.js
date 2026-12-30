@@ -61,3 +61,35 @@ test('a cut inside a flag leaves no hidden tags or half characters', async () =>
     assert.equal(body, 'a'.repeat(16000 - marker.length - n) + (n < 2 ? '' : '\u{1f3f4}') + marker)
   }
 })
+
+test('room and card text drop lone surrogate halves and keep whole emoji', async () => {
+  const { cleanBody, sanitizeConsentText } = await import('../src/peer-text.js')
+  const text = '\udc00a\ud83d👩\udc00b\ud800'
+  assert.equal(cleanBody(text).body, 'a👩b')
+  assert.equal(sanitizeConsentText(text, 4), 'a👩b')
+  assert.equal(sanitizePeerText(text, 4), 'a👩b')
+  assert.equal(cleanBody('\udc00\ud800').empty, true)
+})
+
+test('a character cap never leaves half an emoji', async () => {
+  const { cleanBody, sanitizeConsentText, MESSAGE_BODY_MAX } = await import('../src/peer-text.js')
+  assert.equal(sanitizeConsentText('a👩b', 2), 'a')
+  assert.equal(sanitizePeerText('a👩b', 2), 'a')
+  const marker = '… (cut: too long)'
+  const prefix = 'a'.repeat(MESSAGE_BODY_MAX - marker.length - 1)
+  assert.equal(cleanBody(prefix + '👩' + 'b'.repeat(marker.length)).body, prefix + marker)
+})
+
+test('variation selectors and Hangul fillers count as empty only by themselves', async () => {
+  const { cleanBody, sanitizeConsentText } = await import('../src/peer-text.js')
+  const invisible = '\ufe00\ufe0f\u115f\u1160\u3164\uffa0'
+  for (const ch of invisible) {
+    const body = ` \u200d${ch}\t`
+    assert.equal(cleanBody(body).empty, true)
+    assert.equal(sanitizeConsentText(body, 100), '')
+  }
+  const body = `❤️${invisible}x`
+  assert.equal(cleanBody(body).empty, false)
+  assert.equal(cleanBody(body).body, body)
+  assert.equal(sanitizeConsentText(body, 100), body)
+})
