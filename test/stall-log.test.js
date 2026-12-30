@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { startStallLog, timed, logSlowRequests } from '../src/stall-log.js'
+import { startStallLog, timed, logSlowRequests, hostSteal } from '../src/stall-log.js'
 
 beforeEach((t) => {
   for (const name of ['MATRON_STALL_LOG', 'MATRON_STALL_PROFILE']) {
@@ -31,7 +31,7 @@ test('logs a stall with wall time and cpu, labelled blocked when cpu is low', ()
   const h = startStallLog({
     thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l),
     now: () => clock, cpu: () => ({ user: cpuUs, system: 0 }),
-    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl, stolen: null,
     observeGc: () => () => {}, heapMb: () => 300,
   })
   clock = 100; cpuUs = 1000; t.fire()
@@ -56,7 +56,7 @@ test('counts only GC pauses that started inside the stall, including ones report
   const h = startStallLog({
     thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l),
     now: () => clock, cpu: () => ({ user: clock * 1000, system: 0 }),
-    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl, stolen: null,
     observeGc: (fn) => { onGc = fn; return () => { disconnected = true } }, heapMb: () => 812,
   })
   onGc({ startTime: 50, duration: 30 }) // before the stall window
@@ -79,7 +79,7 @@ test('a stall longer than the GC keep window still counts its GC pauses', () => 
   const h = startStallLog({
     thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l),
     now: () => clock, cpu: () => ({ user: 0, system: 0 }),
-    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl, stolen: null,
     observeGc: (fn) => { onGc = fn; return () => {} }, heapMb: () => 1,
   })
   onGc({ startTime: 200, duration: 20 })
@@ -97,7 +97,7 @@ test('stop hands over buffered GC entries before writing the pending line', () =
   const h = startStallLog({
     thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l),
     now: () => clock, cpu: () => ({ user: 0, system: 0 }),
-    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl, stolen: null,
     observeGc: (fn) => { onGc = fn; return () => onGc({ startTime: 300, duration: 400 }) }, heapMb: () => 1,
   })
   clock = 900; t.fire() // stall pending, its GC entry not delivered yet
@@ -112,7 +112,7 @@ test('a failing heap read still logs the stall', () => {
   const h = startStallLog({
     thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l),
     now: () => clock, cpu: () => ({ user: 0, system: 0 }),
-    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl, stolen: null,
     observeGc: () => () => {}, heapMb: () => { throw new Error('nope') },
   })
   clock = 700; t.fire(); h.stop()
@@ -137,7 +137,7 @@ function profiledLog(profile) {
   const h = startStallLog({
     thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l), profile,
     now: () => c.clock, cpu: () => ({ user: 0, system: 0 }),
-    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl, stolen: null,
     observeGc: () => () => {}, heapMb: () => 1,
   })
   return { lines, h, at: (ms) => { c.clock = ms; t.fire() } }
@@ -181,6 +181,67 @@ test('an empty or failing profile leaves only the stall line', () => {
     assert.equal(s.lines.length, 1)
     assert.match(s.lines[0], /^stall: event loop blocked 800ms /)
   }
+})
+
+function stallWithStolen(stolen) {
+  const lines = []
+  const t = fakeTimers()
+  let clock = 0
+  const h = startStallLog({
+    thresholdMs: 500, tickMs: 100, log: (l) => lines.push(l),
+    now: () => clock, cpu: () => ({ user: clock * 1000, system: 0 }),
+    setIntervalImpl: t.setIntervalImpl, clearIntervalImpl: t.clearIntervalImpl,
+    observeGc: () => () => {}, heapMb: () => 1, stolen,
+  })
+  return { lines, tickAt: (ms) => { clock = ms; t.fire() }, stop: h.stop }
+}
+
+test('a stall says how much time the host took from the CPU the journal ran on', () => {
+  let perCpu = [5000, 70, 0]
+  const s = stallWithStolen({ perCpu: () => perCpu, cpu: () => 1 })
+  perCpu = [5000, 100, 0]
+  s.tickAt(100) // 30 ms stolen before the stall: not part of it
+  perCpu = [5900, 740, 0] // another CPU lost more
+  s.tickAt(1000)
+  perCpu = [5900, 990, 0] // stolen after the stall: not part of it
+  s.tickAt(1100)
+  s.stop()
+  assert.deepEqual(s.lines, ['stall: event loop blocked 800ms (cpu 900ms, busy; gc 0ms, heap 1MB, stolen 640ms)'])
+})
+
+test('where stolen time cannot be read, the stall line leaves it out and it is not tried again', () => {
+  let reads = 0
+  const s = stallWithStolen({ perCpu: () => { reads += 1; throw new Error('no /proc/stat') }, cpu: () => 0 })
+  s.tickAt(100)
+  s.tickAt(1000)
+  s.tickAt(1100)
+  s.stop()
+  assert.deepEqual(s.lines, ['stall: event loop blocked 800ms (cpu 900ms, busy; gc 0ms, heap 1MB)'])
+  assert.equal(reads, 1)
+})
+
+test('an unknown CPU leaves stolen time out of the stall line', () => {
+  const s = stallWithStolen({ perCpu: () => [0], cpu: () => 7 })
+  s.tickAt(1000)
+  s.stop()
+  assert.deepEqual(s.lines, ['stall: event loop blocked 900ms (cpu 1000ms, busy; gc 0ms, heap 1MB)'])
+})
+
+test('stolen time is read from the running kernel', { skip: process.platform !== 'linux' }, () => {
+  const { perCpu, cpu } = hostSteal()
+  const now = perCpu()
+  assert.ok(now.length >= 1 && now.every((ms) => Number.isInteger(ms) && ms >= 0), JSON.stringify(now))
+  assert.ok(Number.isInteger(now[cpu()]), `CPU ${cpu()} of ${now.length}`)
+})
+
+test('stolen time is matched to its CPU by number, with one offline', () => {
+  const stat = 'cpu  9 9 9 9 9 9 9 60 0 0\ncpu0 1 2 3 4 5 6 7 20 9 9\ncpu2 1 2 3 4 5 6 7 40 9 9\nintr 5 6\n'
+  const self = `42 (node (a) b) R ${Array.from({ length: 35 }, (_, i) => 100 + i).join(' ')} 2 0 0`
+  const { perCpu, cpu } = hostSteal((path) => (path === '/proc/stat' ? stat : self))
+  assert.equal(perCpu()[0], 200)
+  assert.equal(perCpu()[1], undefined)
+  assert.equal(perCpu()[2], 400)
+  assert.equal(cpu(), 2)
 })
 
 test('timed logs only calls at or over the threshold and returns the result', () => {

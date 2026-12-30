@@ -12,6 +12,10 @@
 // otherwise unexplained. GC entries are delivered to the observer a moment
 // after the pause, so the line is written on the tick after the stall.
 //
+// On a virtual machine the line ends with how much of the time the host gave
+// to someone else ("stolen"). The kernel can count that as CPU time of
+// whatever was running, so without it a stall the host caused reads as busy.
+//
 // `timed(label, fn)` wraps a synchronous call and logs when it alone took
 // longer than `thresholdMs`, so a stall can be matched to the call behind it.
 // For an async fn it measures the part that ran before its first await, which
@@ -22,6 +26,7 @@
 // Diagnostics are on by default. MATRON_STALL_LOG=0 disables the monitor,
 // request wrapper and maintenance timings; the underlying work still runs.
 
+import { readFileSync } from 'node:fs'
 import { performance, PerformanceObserver } from 'node:perf_hooks'
 import v8 from 'node:v8'
 import { startStallProfile } from './stall-profile.js'
@@ -50,6 +55,26 @@ function observeGcDefault(onEntry) {
 
 const heapMbDefault = () => Math.round(v8.getHeapStatistics().used_heap_size / 1048576)
 
+// `perCpu()` is the time the host has taken from each CPU since boot, in ms,
+// by CPU number. `cpu()` is the CPU this process's main thread last ran on: a
+// thread cannot be moved off a CPU while the host holds it, so after a stall
+// that is the one that counts. Linux only: elsewhere both throw.
+export function hostSteal(read = (path) => readFileSync(path, 'latin1')) {
+  return {
+    perCpu() {
+      const ms = []
+      // cpu<n> user nice system idle iowait irq softirq steal ..., in 10 ms ticks
+      for (const [, n, steal] of read('/proc/stat').matchAll(/^cpu(\d+)(?: \d+){7} (\d+)/gm)) ms[n] = steal * 10
+      return ms
+    },
+    cpu() {
+      // Fields are counted from after the name, which may hold spaces.
+      const stat = read('/proc/self/stat')
+      return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[36])
+    },
+  }
+}
+
 // Diagnostics must never stop the journal from starting.
 function profileFromEnv() {
   if (process.env.MATRON_STALL_PROFILE !== '1') return null
@@ -74,6 +99,7 @@ export function startStallLog({
   clearIntervalImpl = clearInterval,
   observeGc = observeGcDefault,
   heapMb = heapMbDefault,
+  stolen = hostSteal(),
   profile,
 } = {}) {
   if (process.env.MATRON_STALL_LOG === '0') return { stop() {} }
@@ -85,14 +111,25 @@ export function startStallLog({
     for (const g of gcs) if (g.start >= from && g.start < to) ms += g.ms
     return Math.round(ms)
   }
+  const readStolen = () => {
+    try { return stolen?.perCpu() ?? null } catch { stolen = null; return null }
+  }
+  // '' when it cannot be told.
+  const stolenSince = (before, after) => {
+    try {
+      const n = stolen.cpu()
+      const ms = after[n] - before[n]
+      return Number.isFinite(ms) ? `, stolen ${ms}ms` : ''
+    } catch { return '' }
+  }
   let pending = null
   const flush = () => {
     if (!pending) return
-    const { lateMs, cpuMs, from, to } = pending
+    const { lateMs, cpuMs, from, to, stole } = pending
     pending = null
     let heap = ''
     try { heap = `, heap ${heapMb()}MB` } catch {}
-    log(`stall: event loop blocked ${Math.round(lateMs)}ms (cpu ${cpuMs}ms, ${cpuMs < lateMs / 2 ? 'mostly blocked in a syscall or descheduled' : 'busy'}; gc ${gcMsBetween(from, to)}ms${heap})`)
+    log(`stall: event loop blocked ${Math.round(lateMs)}ms (cpu ${cpuMs}ms, ${cpuMs < lateMs / 2 ? 'mostly blocked in a syscall or descheduled' : 'busy'}; gc ${gcMsBetween(from, to)}ms${heap}${stole})`)
     // Only from when the tick was due: work that ended before then did not
     // hold it up, and with a timer due the loop does not wait.
     let ran = ''
@@ -101,14 +138,16 @@ export function startStallLog({
   }
   let last = now()
   let lastCpu = cpu()
+  let lastStolen = readStolen()
   const timer = setIntervalImpl(() => {
     flush()
     const t = now()
     const c = cpu()
+    const st = readStolen()
     const lateMs = t - last - tickMs
     if (lateMs >= thresholdMs) {
       const cpuMs = Math.round((c.user - lastCpu.user + c.system - lastCpu.system) / 1000)
-      pending = { lateMs, cpuMs, from: last, to: t }
+      pending = { lateMs, cpuMs, from: last, to: t, stole: stolenSince(lastStolen, st) }
     } else {
       try { profile?.trim() } catch {}
     }
@@ -117,6 +156,7 @@ export function startStallLog({
     if (gcs.length && gcs[0].start < keepFrom) gcs = gcs.filter((g) => g.start >= keepFrom)
     last = t
     lastCpu = c
+    lastStolen = st
   }, tickMs)
   if (typeof timer?.unref === 'function') timer.unref()
   return {
