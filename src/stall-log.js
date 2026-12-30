@@ -56,9 +56,12 @@ function observeGcDefault(onEntry) {
 const heapMbDefault = () => Math.round(v8.getHeapStatistics().used_heap_size / 1048576)
 
 // `perCpu()` is the time the host has taken from each CPU since boot, in ms,
-// by CPU number. `cpu()` is the CPU this process's main thread last ran on: a
-// thread cannot be moved off a CPU while the host holds it, so after a stall
-// that is the one that counts. Linux only: elsewhere both throw.
+// by CPU number. `cpu()` is the CPU this process's main thread last ran on. A
+// thread cannot be moved off a CPU while the host holds it, and a busy one
+// seldom moves at all, so after a stall that is the CPU to look at. It may have
+// come from another CPU when it last woke, which can miscount up to one tick.
+// Throws where there is no /proc/stat: not Linux, or hidden by the systemd
+// setting ProcSubset=pid.
 export function hostSteal(read = (path) => readFileSync(path, 'latin1')) {
   return {
     perCpu() {
