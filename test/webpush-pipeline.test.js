@@ -268,6 +268,17 @@ test('fixed text carries the badge too, when the content cannot fit', async (t) 
   assert.deepEqual(s.decode(s.requests[0]), { v: 1, title: 'Matron', body: 'Your agent needs you', convo_id: convoId, seq: r.seq, kind: 'attention', badge: 1 })
 })
 
+test('padding never makes a web push too large to send', async (t) => {
+  const s = await setup(t)
+  const convoId = 'c'.repeat(3800)
+  upsertConversation(s.db, { id: convoId, ownerUserId: s.alice.id, title: 'long id' })
+  const r = append(s.db, { userId: s.alice.id, convoId, sender: 'agent:alice', type: 'permission_request', payload: { description: 'x' } })
+  s.pipeline.onAppend(s.alice.id, { seq: r.seq, ts: r.ts, convo_id: convoId, sender: 'agent:alice', type: 'permission_request', payload: { description: 'x' } }, null)
+  await tick()
+  assert.equal(s.requests.length, 1)
+  assert.equal(s.decode(s.requests[0]).convo_id, convoId)
+})
+
 test('a changed count alone never sends a web push', async (t) => {
   const s = await setup(t, { badgeSyncMs: 10 })
   const item = s.file()

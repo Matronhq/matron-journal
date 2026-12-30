@@ -9,6 +9,7 @@ import {
   holdsConsent, consentStillPending, notifyBadge,
 } from './notify.js'
 import { boxPlaintext, padJson, sealBox } from './push-box.js'
+import { WEB_PUSH_MAX_PAYLOAD_BYTES } from './webpush.js'
 import { APS_ALERTS } from './relay.js'
 import { inlineRefsToText } from './inline-refs.js'
 import { isSilentEvent, isQuietEvent } from './message-types.js'
@@ -575,7 +576,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
       // show nothing and Chrome shows a notice of its own, so there is no
       // quiet badge push here to correct it later, and `taken` has no use.
       const { badge } = badgeForSend(userId, `${device.id}:web`)
-      const payload = padJson(Buffer.from(JSON.stringify({ ...JSON.parse(opts.payload), badge })))
+      const payload = padJson(Buffer.from(JSON.stringify({ ...JSON.parse(opts.payload), badge })), WEB_PUSH_MAX_PAYLOAD_BYTES)
       Promise.resolve(webPushClient.send({ endpoint: device.wp_endpoint,
         p256dh: device.wp_p256dh, auth: device.wp_auth, ...opts, payload }))
         .then((result) => {

@@ -350,21 +350,29 @@ test('a quiet push the provider refused is tried again, a few times only', async
 test('a retry does not carry a new item\'s count before its hold ends', async (t) => {
   const s = await setup(t, { badgeRetryMs: 60, itemHoldMs: 300 })
   const [a] = await s.filed(2)
+  // The clock moves only here, so a slow machine cannot end the hold early.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  const pass = async (ms) => {
+    for (let i = 0; i < ms; i += 10) {
+      t.mock.timers.tick(10)
+      await new Promise((res) => setImmediate(res))
+    }
+  }
   s.answer.status = 503
   s.close(a)
-  await wait(SYNC + 20)
+  await pass(SYNC + 20)
   assert.deepEqual(s.badges(), LOWERED(1))
   s.answer.status = 200
   const [b, c] = [s.file(), s.file()]
   s.emit(b, { action: 'created', awaiting: 'user' })
   s.emit(c, { action: 'created', awaiting: 'user' })
-  await wait(150)
+  await pass(150)
   assert.deepEqual(s.badges(), LOWERED(1), 'the retry was due, and waits')
   // Both settled within the hold: the count is back at 1, which no other
   // push will say, so the retry still has to.
   s.close(b)
   s.close(c)
-  await wait(400)
+  await pass(400)
   assert.deepEqual(s.badges(), { apns: [['badge', 1], ['badge', 1]], fcm: [['badge', '1'], ['badge', '1']] })
 })
 
