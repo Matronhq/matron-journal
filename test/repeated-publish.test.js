@@ -57,6 +57,15 @@ test('another key, another conversation or another socket is not a repeat', asyn
   assert.equal(lookups(), 4)
 })
 
+test('the conversation and the key are told apart whatever characters they hold', async (t) => {
+  const { a, stored, release, settled } = await setup(t)
+  a.send({ op: 'convo_upsert', convo_id: 'c1\0x', title: 'odd', session_state: 'running' })
+  a.send(release({ convo_id: 'c1', idem_key: 'x\0r' }))
+  a.send(release({ convo_id: 'c1\0x', idem_key: 'r' }))
+  await settled(a)
+  assert.equal(stored(), 2)
+})
+
 test('a refused release is not remembered: it is stored once the conversation is there', async (t) => {
   const { a, stored, release, settled } = await setup(t)
   a.send(release({ convo_id: 'late' }))

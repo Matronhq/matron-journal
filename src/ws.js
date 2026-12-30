@@ -1145,7 +1145,7 @@ const SETTLED_REPLIES_MAX = 256
 const SETTLED_REPLY_KEY_MAX_CHARS = 512
 const settledReplyKey = (msg) => {
   if (msg.type !== 'prompt_reply' || typeof msg.convo_id !== 'string' || typeof msg.idem_key !== 'string' || !msg.idem_key) return null
-  const key = `${msg.convo_id}\0${msg.idem_key}`
+  const key = JSON.stringify([msg.convo_id, msg.idem_key])
   return key.length <= SETTLED_REPLY_KEY_MAX_CHARS ? key : null
 }
 const rememberSettledReply = (conn, key) => {
