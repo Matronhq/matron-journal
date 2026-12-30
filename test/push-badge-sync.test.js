@@ -347,6 +347,63 @@ test('a quiet push the provider refused is tried again, a few times only', async
   assert.equal(s.fcm.length, 4)
 })
 
+test('a retry does not carry a new item\'s count before its hold ends', async (t) => {
+  const s = await setup(t, { badgeRetryMs: 60, itemHoldMs: 300 })
+  const [a] = await s.filed(2)
+  // The clock moves only here, so a slow machine cannot end the hold early.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  const pass = async (ms) => {
+    for (let i = 0; i < ms; i += 10) {
+      t.mock.timers.tick(10)
+      await new Promise((res) => setImmediate(res))
+    }
+  }
+  s.answer.status = 503
+  s.close(a)
+  await pass(SYNC + 20)
+  assert.deepEqual(s.badges(), LOWERED(1))
+  s.answer.status = 200
+  const [b, c] = [s.file(), s.file()]
+  s.emit(b, { action: 'created', awaiting: 'user' })
+  s.emit(c, { action: 'created', awaiting: 'user' })
+  await pass(150)
+  assert.deepEqual(s.badges(), LOWERED(1), 'the retry was due, and waits')
+  // Both settled within the hold: the count is back at 1, which no other
+  // push will say, so the retry still has to.
+  s.close(b)
+  s.close(c)
+  await pass(400)
+  assert.deepEqual(s.badges(), { apns: [['badge', 1], ['badge', 1]], fcm: [['badge', '1'], ['badge', '1']] })
+})
+
+test('a retried background push restarts the wake interval', async (t) => {
+  let clock = Date.now()
+  const s = await setup(t, { badgeRetryMs: 30, backgroundWakeMs: 1000, now: () => clock })
+  const [a] = await s.filed(1)
+  setApnsRegistration(s.db, s.iphone, { apnsToken: null, apnsEnv: null })
+  setApnsRegistration(s.db, s.mac, { apnsToken: 'mac-token', apnsEnv: 'prod' })
+  s.answer.status = 503
+  s.close(a, { quiet: true })
+  await wait(SYNC + 15)
+  assert.deepEqual(s.badges().apns, [['wake', 0]])
+  s.answer.status = 200
+  clock += 900
+  await wait(60)
+  assert.equal(s.apns.length, 2, 'the retry')
+  const meta = () => {
+    const r = appendAndBroadcast(s.db, s.hub, { userId: s.alice.id, convoId: 'work', sender: 'agent:box-a', type: 'convo_meta', payload: { title: 'New name' } })
+    s.pipeline.onAppend(s.alice.id, toEventShape({ seq: r.seq, convo_id: 'work', ts: r.ts, sender: 'agent:box-a', type: 'convo_meta', payload: { title: 'New name' } }), null)
+  }
+  clock += 200
+  meta()
+  await wait(10)
+  assert.equal(s.apns.length, 2, '1,100 ms after the first attempt, 200 ms after the retry')
+  clock += 900
+  meta()
+  await wait(10)
+  assert.equal(s.apns.length, 3)
+})
+
 test('a badge update an older relay sent as a wake restarts the wake interval', async (t) => {
   const s = await setup(t, { backgroundWakeMs: 20 * 60 * 1000 })
   // The set-up's own events have already used this phone's wake: give it a

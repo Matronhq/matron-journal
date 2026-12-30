@@ -8,7 +8,8 @@ import {
   effectiveEvents, eventKey, allowedForUser, allowedForDevice, getConvoNotify,
   holdsConsent, consentStillPending, notifyBadge,
 } from './notify.js'
-import { boxPlaintext, sealBox } from './push-box.js'
+import { boxPlaintext, padJson, sealBox } from './push-box.js'
+import { WEB_PUSH_MAX_PAYLOAD_BYTES } from './webpush.js'
 import { APS_ALERTS } from './relay.js'
 import { inlineRefsToText } from './inline-refs.js'
 import { isSilentEvent, isQuietEvent } from './message-types.js'
@@ -437,8 +438,17 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
   // A quiet badge push that was turned away leaves an old number on the
   // icon, and nothing else may be due for hours. The retry reads the count
   // and the registration again, like any send.
-  function retryBadge(retries, send) {
-    if (retries > 0 && !closed) hold(badgeRetryMs, () => send(retries - 1), 'badge retry')
+  //
+  // Items filed since `sent` went out may have raised the count and still be
+  // on hold (noteCount): then the retry waits for that hold too, once, so a
+  // stream of new items cannot put it off for ever.
+  function retryBadge(userId, sent, retries, send) {
+    if (retries <= 0 || closed) return
+    hold(badgeRetryMs, () => {
+      const left = (badgeSyncs.get(userId)?.heldUntil ?? 0) - Date.now()
+      if (left > 0 && notifyBadge(db, userId) > sent) hold(left, () => send(retries - 1), 'badge retry')
+      else send(retries - 1)
+    }, 'badge retry')
   }
 
   function doSend(device, userId, opts, retries = 0) {
@@ -472,7 +482,13 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
       Promise.resolve(apnsClient.send({ deviceToken: device.apns_token, env: device.apns_env, ...opts2 }))
         .then((result) => {
           if (result.status >= 200 && result.status < 300) taken()
-          else if (!isDeadToken(result)) retryBadge(retries, (left) => doSend(device, userId, opts, left))
+          else if (!isDeadToken(result)) {
+            retryBadge(userId, badge, retries, (left) => {
+              // The interval runs from the last background push, as in sendWake.
+              if (opts.pushType === 'background' && backgroundWakeMs) lastWakeAt.set(device.apns_token, now())
+              doSend(device, userId, opts, left)
+            })
+          }
           // The relay did not know the badge category, so this went as a wake.
           if (result.sentAs === 'wake' && backgroundWakeMs) lastWakeAt.set(device.apns_token, now())
           handleResult(device, result)
@@ -527,7 +543,7 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
               console.error(`fcm: device ${device.id} token rejected (${result.status}${result.reason ? ' ' + result.reason : ''}) — token pruned until the app registers again`)
             }
           } else {
-            retryBadge(retries, (left) => sendFcm(device, userId, opts, left))
+            retryBadge(userId, badge, retries, (left) => sendFcm(device, userId, opts, left))
             console.error(`fcm: device ${device.id} push failed: status=${result.status}${result.reason ? ' reason=' + result.reason : ''}`)
           }
         })
@@ -555,8 +571,14 @@ export function makePushPipeline({ db, hub, apnsClient, webPushClient, fcmClient
     const current = db.prepare('SELECT endpoint, p256dh, auth FROM web_push_subscriptions WHERE device_id=?').get(device.id)
     if (!current || current.endpoint !== device.wp_endpoint || current.p256dh !== device.wp_p256dh || current.auth !== device.wp_auth) return
     try {
+      // Badge as of the send, as doSend does for APNs. A browser hears of it
+      // only with a notification: Safari drops a subscription whose pushes
+      // show nothing and Chrome shows a notice of its own, so there is no
+      // quiet badge push here to correct it later, and `taken` has no use.
+      const { badge } = badgeForSend(userId, `${device.id}:web`)
+      const payload = padJson(Buffer.from(JSON.stringify({ ...JSON.parse(opts.payload), badge })), WEB_PUSH_MAX_PAYLOAD_BYTES)
       Promise.resolve(webPushClient.send({ endpoint: device.wp_endpoint,
-        p256dh: device.wp_p256dh, auth: device.wp_auth, ...opts }))
+        p256dh: device.wp_p256dh, auth: device.wp_auth, ...opts, payload }))
         .then((result) => {
           if (result.status >= 200 && result.status < 300) {
             webCounters.sent += 1
