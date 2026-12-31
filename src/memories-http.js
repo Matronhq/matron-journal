@@ -154,8 +154,23 @@ export async function handleMemoriesRoute(ctx, req, res, url, who) {
   if (url.pathname === '/memories/recall' && req.method === 'POST') {
     const v = validateRecall(await readBody(req))
     if (!v.ok) return badRequest(res)
-    json(res, 200, await recallMemories(db, who.userId, v.value, { excludePrivateOwned: filteredAgent(db, who), semantic: ctx.semantic ?? null }))
-    return true
+    // It waits as /search/all does, so who may read what is checked again
+    // too. A change of that is rare, and answered by asking again here;
+    // after three tries the caller hears "busy", which it knows to repeat.
+    for (let tries = 1; ; tries++) {
+      const allowed = ctx.searchGate(req, who)
+      try {
+        const out = await ctx.searchFor(res, allowed, (signal) => recallMemories(db, who.userId, v.value, {
+          excludePrivateOwned: filteredAgent(db, who), semantic: ctx.semantic ?? null, searchReader: ctx.searchReader, signal,
+        }))
+        json(res, 200, out)
+      } catch (err) {
+        if (err.statusCode !== 409) throw err
+        if (tries < 3) continue
+        throw Object.assign(new Error('search_busy'), { statusCode: 503, body: { error: 'search_busy' } })
+      }
+      return true
+    }
   }
   const m = /^\/memories\/([^/]+)$/.exec(url.pathname)
   if (!m) return false
