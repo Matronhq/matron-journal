@@ -7832,7 +7832,7 @@ counter, so `/lookup` resolves them (`kind: 'project'`). Mounted in
 | Route | Body / query | Returns |
 |---|---|---|
 | `POST /projects` | `{title, body?, convo_id?}` + optional `Idempotency-Key` | 201 `{project}`; replay 200. Any device may create. `convo_id` is optional provenance and must pass the same gate as `POST /missions` (404 otherwise). No marker. |
-| `GET /projects` | `?state=open\|closed` (omit = both) | `{projects:[…]}`, newest `last_activity_at` first. Each row adds `missions: {running, waiting, idle, quiet, closed}` (its missions' *Activity*), `needs_you` and `open_items` (sums of its missions' counts), and `last_activity_at` (the latest of the project's `created_at`, its `status_updated_at` and its missions' `last_activity_at`). |
+| `GET /projects` | `?state=open\|closed` (omit = both), `?since=<ms>` | `{projects:[…]}`, newest `last_activity_at` first. With `since`, only the projects whose own `updated_at`, or that of a mission of theirs the caller may see, is at or after that time, with `partial: true` beside them (see *Changes since a time*). Each row adds `missions: {running, waiting, idle, quiet, closed}` (its missions' *Activity*), `needs_you` and `open_items` (sums of its missions' counts), and `last_activity_at` (the latest of the project's `created_at`, its `status_updated_at` and its missions' `last_activity_at`). |
 | `GET /projects/:id` | | `{project, missions:[mission rows], needs_you:[open items awaiting the user, each with mission_id and mission_num], recent_milestones:[the 5 newest across its missions, each with mission_num], sessions_by_box:{box name: n}}` — `sessions_by_box` counts distinct top-level conversations actively linked to its **open** missions. For a **merged** project: the detail of the project it was merged into (following up to 16 merges) plus `merged_from: {id, num}` of the one asked for. |
 | `PATCH /projects/:id` | `{title?, body?, status?: string\|null, convo_id?}` | 200 `{project}`. Title/body/status rules and status attribution are exactly the mission ones (see *Missions & milestones → Status*). 409 `{blocked_by:'closed'}` on a closed (or merged) project. No marker. |
 | `POST /projects/:id/close` | `{summary, convo_id?}` — `convo_id` is required when the caller is an agent (it must name the Coordinator's own conversation); a client never needs it | 200 `{project}`. A client always may, over open missions: `closed_over_open_missions` records the count and the missions stay open and filed. An agent must be the **Coordinator** and prove it by naming its conversation (owned by this device, else 404); any other agent — or one naming none — is **403** `{error:'forbidden', detail:'not_coordinator'}`. The Coordinator is blocked by open missions: 409 `{blocked_by:'open_missions', missions:[{num,title}]}` (listed through its sieve; a hidden one still blocks). 409 `closed` if already closed. |
@@ -7846,8 +7846,21 @@ origin_convo_id, origin_device_id, created_by, created_at, updated_at}`,
 plus the rollup fields on every route that returns one. `idem_key` and
 `status_device_id` are never returned.
 
-There is no project marker: the apps refresh `GET /projects` on any
-`mission` marker and while the Projects tab is open.
+There is no project marker: the apps read `GET /projects` again on any
+`mission` marker while a screen shows the whole list.
+
+**Changes since a time.** The two lists hold every project and mission the
+user ever had, so a client that already has them asks for
+`GET /projects?since=` and `GET /missions?since=` with the newest
+`updated_at` it was sent by the same list. Every edit, status, close, merge
+and move of a project or mission, every milestone, and every conversation
+joining or leaving moves a mission's or project's `updated_at`. These do
+not, and need the whole list or the row's own route to be exact: the counts
+that follow items and sessions (`needs_you`, `open_items`, `activity`, and
+a project's sums of them), and the counts of a project a mission has moved
+out of. Nothing says that a row is gone; a client drops rows only on a
+whole list. A journal without `since` on `GET /projects`
+ignores it and answers with the whole list, without `partial`.
 
 **Timeline.** `src/timeline-http.js` (reads) and `src/week-stories.js`
 (the Coordinator's write), with one project's page and history in
