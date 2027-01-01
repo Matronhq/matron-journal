@@ -7852,6 +7852,9 @@ project status edit are not. A project merged into another counts under the
 survivor and is never a row. Every route goes through the caller's sieve like
 `GET /projects` (an ordinary agent loses private-origin projects and
 private-owned moves). Bad parameters are 400 `{error:'bad_request'}`.
+Every read but one project's page and history can also answer the same 409
+`visibility_changed` and 503 `search_busy` / `search_unavailable` as
+`GET /search`: ask again.
 
 | Route | Query | Response |
 |---|---|---|

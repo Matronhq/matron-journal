@@ -19,8 +19,8 @@
 // dropped before it runs, and past the caps below a new one is refused at once
 // (`search_busy`) instead of waiting behind work nobody may read.
 //
-// The apps ask for the projects and missions lists again at every change, on
-// each of a user's devices at once. A list asked for while the same one is
+// The apps ask for the projects and missions lists again at every change, and
+// for the timeline at every visit, on each of a user's devices at once. A list asked for while the same one is
 // still waiting is read once for all of them: it hasn't started, so it will
 // see everything committed before any of them asked. One already running may
 // have started too early for that, so it is never shared.
@@ -31,6 +31,7 @@ import { listProjectsFor } from './projects.js'
 import { readTracker } from './search-all.js'
 import { listMissionsFor } from './missions.js'
 import { listUnseenFor } from './seen.js'
+import { readTimelineFor } from './timeline-reads.js'
 
 // What a read process can run. Besides message and tracker search, the projects and
 // missions lists (GET /projects, GET /missions): each counts open items,
@@ -39,8 +40,10 @@ import { listUnseenFor } from './seen.js'
 // makes one reader for searches and another for these lists, so a list never
 // waits behind a long search. So does what the user hasn't seen (GET /unseen
 // and the unseen nudge), which walks days of events: over a second on a busy
-// account.
-export const READS = { messages: searchMessages, chats: searchChats, recent: searchRecent, tracker: readTracker, projects: listProjectsFor, missions: listMissionsFor, unseen: listUnseenFor }
+// account. And the timeline's reads over the whole account (GET
+// /timeline/..., timeline-reads.js): an app opening Projects asks for six of
+// them at once, together several seconds.
+export const READS = { messages: searchMessages, chats: searchChats, recent: searchRecent, tracker: readTracker, projects: listProjectsFor, missions: listMissionsFor, unseen: listUnseenFor, timeline: readTimelineFor }
 const CHILD = fileURLToPath(new URL('./search-child.js', import.meta.url))
 
 // The child gets what it needs and none of the journal's secrets.
@@ -138,6 +141,7 @@ export function createSearchReader({ db, dbPath, queueMax = SEARCH_QUEUE_MAX, qu
     tracker: run('tracker'),
     projects: run('projects', { shared: true }),
     missions: run('missions', { shared: true }),
+    timeline: run('timeline', { shared: true }),
     // Kills the child, mid-search or not: it only ever reads.
     async close() {
       closed = true
