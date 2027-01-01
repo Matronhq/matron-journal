@@ -63,7 +63,7 @@ import { handleTransferRoute } from './transfers-http.js'
 import { handleTtsRoute } from './tts-http.js'
 import { answerChatAsk, answerSpawnAsk } from './consent-answer.js'
 import { coordinatorFor } from './coordinator.js'
-import { json, readBody, AFTER_BODY, RECHECK, recheckCaller } from './http-body.js'
+import { json, jsonText, readBody, AFTER_BODY, RECHECK, recheckCaller } from './http-body.js'
 import { parsePushKey } from './push-box.js'
 import { convoStatuses } from './convo-status.js'
 import { makeAlertsHandler } from './alerts-http.js'
@@ -620,12 +620,29 @@ export function makeHttpHandler({ db, searchReader = null, listReader = null, ra
         //     agent only — same one-caller-rule predicate as /roster and
         //     /search, so /snapshot can't be used as an end-run around them.
         const filtered = who.kind === 'agent' && !isPrivateDevice(db, who.deviceId)
-        return json(res, 200, {
-          ...snapshot(db, who.userId, { omitSnippet: who.kind === 'agent', excludePrivateOwned: filtered, excludeSystem: who.kind === 'agent' }),
+        // A client's list is read in the other process, whole or only what
+        // changed since the version it names (src/chat-list.js). An app can't
+        // start without it, so when that process can't answer, the whole
+        // list is read here.
+        const list = who.kind === 'client'
+          ? await readList(req, res, who, 'chatList', { since: url.searchParams.get('since') }).catch((err) => {
+            if (err?.statusCode !== 503) throw err
+            return null
+          })
+          : null
+        const rest = {
           coordinator_convo_id: coordinatorFor(db, who.userId, { excludePrivateOwned: filtered }),
           // Pinned desk chats (src/pins.js): the apps' sidebar entries. A
           // client's own setting, like GET /pins; agents read labels on /roster.
           ...(who.kind === 'client' ? { pins: listPins(db, who.userId) } : {}),
+        }
+        if (list) {
+          const { rows, agents, seq, ...version } = list
+          return jsonText(res, 200, `{"conversations":${rows},${JSON.stringify({ agents, seq, ...rest, ...version }).slice(1)}`)
+        }
+        return json(res, 200, {
+          ...snapshot(db, who.userId, { omitSnippet: who.kind === 'agent', excludePrivateOwned: filtered, excludeSystem: who.kind === 'agent' }),
+          ...rest,
         })
       }
       if (req.method === 'GET' && url.pathname === '/metrics') {
