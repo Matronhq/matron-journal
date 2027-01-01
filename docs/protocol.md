@@ -7859,7 +7859,10 @@ not, and need the whole list or the row's own route to be exact: the counts
 that follow items and sessions (`needs_you`, `open_items`, `activity`, and
 a project's sums of them), and the counts of a project a mission has moved
 out of. Nothing says that a row is gone; a client drops rows only on a
-whole list. A journal without `since` on `GET /projects`
+whole list. Nor does marking a device private, or no longer private, move
+anything, though it changes which rows other agents may see: `since` is for
+the user's own clients, which see them all, and an agent reads the whole
+list. A journal without `since` on `GET /projects`
 ignores it and answers with the whole list, without `partial`.
 
 **Timeline.** `src/timeline-http.js` (reads) and `src/week-stories.js`
