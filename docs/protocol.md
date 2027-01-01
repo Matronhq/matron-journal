@@ -96,6 +96,22 @@ the machine-checkable version of this page.
   below. Conversations use the same ordering as `/roster`:
   `COALESCE(last_ts, created_at) DESC, id DESC`. Status, metadata and
   read-marker events do not move idle conversations ahead of newer messages.
+  **Only what changed (clients).** `GET /snapshot?since=<list_version>` sends
+  the conversations whose row differs from the list the client already has.
+  Ask with an empty `since` first: the answer is the whole list plus
+  `list_version`, an opaque string to store with the rows, in the same
+  transaction. Send it as the next `since`, and the answer has `partial: true`,
+  only the rows that are new or changed since that version (`[]` when none
+  are), and the `list_version` to store in place of the old one. Merge those
+  rows by `id`; a conversation that is not among them is unchanged, not gone.
+  `agents`, `seq`, `coordinator_convo_id` and `pins` are complete in every
+  answer. An answer without `partial` is the whole list, whatever was asked:
+  the journal doesn't know the version (it restarted, or the version is
+  another user's), or a conversation is gone. An answer without `list_version`
+  (a journal older than this, or one that could not compare right now) is the
+  whole list too: drop the stored version and ask with an empty `since` next
+  time. Without `since` the response is as it always was. An agent's `since`
+  is ignored.
 - `GET /convo/:id/messages?before_seq&limit` (Bearer) -> `{events}`. `limit`
   is clamped to 1..200 (400 on non-integer/NaN/<1); `before_seq`, when given,
   must be an integer (400 otherwise). Owner-only; missing or not-owned are

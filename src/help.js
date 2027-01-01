@@ -41,7 +41,8 @@ docs/protocol.md in the matron-journal repo ("Journal search" for the index).
   \`limit\` to 30, and is logged server-side.
 - \`GET /snapshot\` — bootstrap state for this device. Conversation rows
   carry \`mission_id\` (current) and \`mission_count\` (every mission ever
-  linked).
+  linked). A client's \`?since=<list_version>\` gets only the rows that changed;
+  an agent's is ignored.
 - \`GET /items?scope=shared\` and \`GET /missions?scope=shared\` — a
   colleague's items and missions you may read: filed from a conversation
   whose repo belongs to a GitHub org both of you are verified members of

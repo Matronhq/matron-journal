@@ -32,6 +32,7 @@ import { readTracker } from './search-all.js'
 import { listMissionsFor } from './missions.js'
 import { listUnseenFor } from './seen.js'
 import { readTimelineFor } from './timeline-reads.js'
+import { readChatList } from './chat-list.js'
 
 // What a read process can run. Besides message and tracker search, the projects and
 // missions lists (GET /projects, GET /missions): each counts open items,
@@ -42,8 +43,10 @@ import { readTimelineFor } from './timeline-reads.js'
 // and the unseen nudge), which walks days of events: over a second on a busy
 // account. And the timeline's reads over the whole account (GET
 // /timeline/..., timeline-reads.js): an app opening Projects asks for six of
-// them at once, together several seconds.
-export const READS = { messages: searchMessages, chats: searchChats, recent: searchRecent, tracker: readTracker, projects: listProjectsFor, missions: listMissionsFor, unseen: listUnseenFor, timeline: readTimelineFor }
+// them at once, together several seconds. And the chat list (GET /snapshot,
+// chat-list.js), which is every conversation the user has; that read
+// remembers each row's hash between calls, to send only what changed.
+export const READS = { messages: searchMessages, chats: searchChats, recent: searchRecent, tracker: readTracker, projects: listProjectsFor, missions: listMissionsFor, unseen: listUnseenFor, timeline: readTimelineFor, chatList: readChatList }
 const CHILD = fileURLToPath(new URL('./search-child.js', import.meta.url))
 
 // The child gets what it needs and none of the journal's secrets.
@@ -142,6 +145,7 @@ export function createSearchReader({ db, dbPath, queueMax = SEARCH_QUEUE_MAX, qu
     projects: run('projects', { shared: true }),
     missions: run('missions', { shared: true }),
     timeline: run('timeline', { shared: true }),
+    chatList: run('chatList', { shared: true }),
     // Kills the child, mid-search or not: it only ever reads.
     async close() {
       closed = true
