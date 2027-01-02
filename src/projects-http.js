@@ -28,7 +28,7 @@ const coordinatorGate = (db, who, convoId) => closingConvo(db, who, convoId, { r
 async function handleCreate(ctx, req, res, who) {
   const { db } = ctx
   const body = await readBody(req)
-  const v = validateMissionFields(body)
+  const v = validateMissionFields(body, { withLane: true })
   if (!v.ok) return badRequest(res)
   const idemKey = idemKeyOf(req, who)
   if (idemKey === undefined) return badRequest(res)
@@ -39,7 +39,7 @@ async function handleCreate(ctx, req, res, who) {
   const excludePrivateOwned = filteredAgent(db, who)
   const out = createProject(db, {
     userId: who.userId, deviceId: who.deviceId, createdBy: byOf(who), convoId: body.convo_id ?? null,
-    title: v.value.title, body: v.value.body ?? '', idemKey, excludePrivateOwned,
+    title: v.value.title, body: v.value.body ?? '', lane: v.value.lane ?? false, idemKey, excludePrivateOwned,
   })
   // A replay of a key whose project this caller cannot see: same 404 as unknown.
   if (!out.project) return notFound(res)
@@ -71,7 +71,7 @@ async function handleList(ctx, res, url, who) {
 async function handlePatch(ctx, req, res, who, project) {
   const { db } = ctx
   const body = await readBody(req)
-  const v = validateMissionFields(body, { partial: true })
+  const v = validateMissionFields(body, { partial: true, withLane: true })
   if (!v.ok || Object.keys(v.value).length === 0) return badRequest(res)
   const statusWriter = typeof v.value.status === 'string'
     ? { by: byOf(who), convoId: statusConvoOf(db, who, body.convo_id), deviceId: who.deviceId }

@@ -325,3 +325,25 @@ test('POST /projects/:id/merge by a Coordinator on a private device: a private-o
   const byUser = await merge(hidden.id, hidden2.id, {}, client)
   assert.equal(byUser.status, 200); assert.equal(byUser.json.merged.merged_into, hidden2.id)
 })
+
+test('POST/PATCH /projects {lane}: a boolean, set by any agent or client, sent on every row; anything else is 400, and a mission takes none', async (t) => {
+  const { s, alice, agent, client } = await fleet(t)
+  const made = await s.http('/projects', { method: 'POST', token: agent.token, body: { title: 'Weekly releases', lane: true } })
+  assert.equal(made.status, 201); assert.equal(made.json.project.lane, true)
+  const goal = seedProject(s, alice, agent.deviceId)
+  const patch = (id, body, token = agent.token) => s.http(`/projects/${id}`, { method: 'PATCH', token, body })
+  const marked = await patch(goal.num, { lane: true })
+  assert.equal(marked.status, 200); assert.equal(marked.json.project.lane, true); assert.equal(marked.json.project.title, goal.title)
+  const unmarked = await patch(goal.num, { lane: false }, client)
+  assert.equal(unmarked.status, 200); assert.equal(unmarked.json.project.lane, false)
+  const rows = (await s.http('/projects', { token: client })).json.projects
+  assert.deepEqual(rows.map((p) => [p.title, p.lane]), [['Promo launch', false], ['Weekly releases', true]])
+  for (const bad of [1, 0, 'true', null, {}]) {
+    assert.equal((await patch(goal.num, { lane: bad })).status, 400, JSON.stringify(bad))
+    assert.equal((await s.http('/projects', { method: 'POST', token: agent.token, body: { title: 'x', lane: bad } })).status, 400, JSON.stringify(bad))
+  }
+  const m = (await startMission(s, agent.token, { project: goal.id })).json.mission
+  assert.equal((await s.http(`/missions/${m.id}`, { method: 'PATCH', token: agent.token, body: { lane: true } })).status, 400)
+  closeProject(s.db, { userId: alice.id, projectId: goal.id, by: 'user', summary: 'x' })
+  assert.equal((await patch(goal.num, { lane: true })).status, 409)
+})
