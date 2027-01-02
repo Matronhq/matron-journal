@@ -517,6 +517,39 @@ test('some_words ignores common function words unless they are the entire query'
   db.close()
 })
 
+test('results are matched once, by the reader, however many there are', async () => {
+  const db = seed()
+  db.transaction(() => {
+    for (let i = 0; i < 40; i++) upsertMemory(db, { userId: 1, name: `rule-${i}`, description: 'paint the lantern', body: i % 2 ? 'before the tulips' : '', by: 'agent' })
+  })()
+  // Count runs of every full-text match, by who ran it.
+  let reading = false
+  const runs = { reader: 0, caller: 0 }
+  const prepare = db.prepare.bind(db)
+  db.prepare = (sql) => {
+    const stmt = prepare(sql)
+    if (!sql.includes('MATCH')) return stmt
+    const counted = (how) => (...args) => { runs[reading ? 'reader' : 'caller']++; return stmt[how](...args) }
+    return { all: counted('all'), get: counted('get') }
+  }
+  const searchReader = {
+    async tracker(userId, opts) {
+      reading = true
+      try { return readTracker(db, userId, opts) } finally { reading = false }
+    },
+  }
+  for (const query of ['paint the lantern', 'tulips beside a lantern']) {
+    runs.reader = 0
+    const { results } = await searchAll(db, 1, { query, kinds: ['memory'], limit: 400, searchReader })
+    assert.equal(results.length, 40, query)
+    assert.ok(results.every((r) => r.snippet.includes('**')), query)
+    assert.equal(runs.caller, 0, `${query}: nothing changed since the read, so nothing is matched again`)
+    // Each of the four word tiers at most once to rank and once for snippets.
+    assert.ok(runs.reader <= 8, `${query}: ${runs.reader} matches in the reader`)
+  }
+  db.close()
+})
+
 test('some_words leaves room at a small limit for matches below strict and similar candidates', async () => {
   const db = seed()
   const item = (title) => createItem(db, { userId: 1, deviceId: 1, originDeviceId: 1, originConvoId: 'c1', createdBy: 'agent', kind: 'task', title }).item
