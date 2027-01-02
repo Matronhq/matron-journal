@@ -20,7 +20,7 @@ import { parseCursor } from './projects-feed.js'
 import { resolveProject } from './projects.js'
 import { projectPage, projectHistory, PROJECT_HISTORY } from './timeline-project.js'
 import { validWeekEntries, writeWeekEntries } from './week-stories.js'
-import { RAW, TIMELINE, WEEK_PROJECTS, parseWeekKey, userTimeZone } from './timeline.js'
+import { RAW, TIMELINE, WEEK_PROJECTS, parseProjectsCursor, parseWeekKey, userTimeZone } from './timeline.js'
 import { TIMELINE_READS } from './timeline-reads.js'
 import { readerOf } from './integration-text.js'
 
@@ -80,12 +80,12 @@ async function handleFinished(res, url, read) {
   return true
 }
 
-// GET /timeline/projects?before=<"<at>:<project id>">&limit=<1..100>&raw=1?
+// GET /timeline/projects?before=<"<at>:<project id>", "lane:" before a lane's>&limit=<1..100>&raw=1?
 async function handleProjects(res, url, read) {
   const limit = limitOf(url, PROJECTS_LIMIT)
   if (limit == null) return badRequest(res)
   const before = url.searchParams.get('before')
-  if (parseCursor(before) === undefined) return badRequest(res)
+  if (parseProjectsCursor(before) === undefined) return badRequest(res)
   json(res, 200, await read('projects', { before, limit }))
   return true
 }

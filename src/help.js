@@ -424,9 +424,11 @@ A project groups missions (one project per mission, or none). Same
 file a mission into one, or update it; only the user or the Coordinator may
 close or merge.
 
-- \`POST /projects\` \`{title, body?, convo_id?}\` + optional
+- \`POST /projects\` \`{title, body?, lane?: boolean, convo_id?}\` + optional
   \`Idempotency-Key\` → 201 \`{project}\` (replay 200). Run \`GET /projects\`
-  first and create one only when none fits.
+  first and create one only when none fits. \`lane: true\` marks standing
+  work with no end (weekly releases, backups): every list puts lanes after
+  the goals.
 - \`GET /projects?state=open|closed&since=<ms>\` → \`{projects}\` (with
   \`since\`, those changed at or after it, themselves or through a mission,
   plus \`partial: true\`); each carries \`missions: {running, waiting,
@@ -435,8 +437,8 @@ close or merge.
 - \`GET /projects/:id\` → \`{project, missions, needs_you (items with
   mission_num), recent_milestones (5), sessions_by_box}\`. A merged project
   answers with the project it was merged into plus \`merged_from\`.
-- \`PATCH /projects/:id\` \`{title?, body?, status?: string|null,
-  convo_id?}\` — status rules as for missions. 409 once closed.
+- \`PATCH /projects/:id\` \`{title?, body?, lane?: boolean,
+  status?: string|null, convo_id?}\` — status rules as for missions. 409 once closed.
 - \`POST /projects/:id/close\` \`{summary, convo_id?}\` — \`convo_id\` is
   required when you call as an agent (name your own conversation so you
   prove you're the Coordinator; else 403 \`not_coordinator\`); a client

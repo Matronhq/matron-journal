@@ -265,3 +265,36 @@ test('resolveProject: a hop into a project the caller cannot see resolves to not
   assert.equal(resolveProject(db, 1, pub.id, { excludePrivateOwned: true }), null)
   assert.equal(resolveProject(db, 1, pub.id).project.id, hidden.id)
 })
+
+test('a lane is stored on the project, off by default, and sorts after every goal whatever its activity', () => {
+  const db = seeded()
+  const goal = mk(db, { title: 'Goal' }).project; const train = mk(db, { title: 'Weekly releases', lane: true }).project
+  assert.equal(goal.lane, false); assert.equal(train.lane, true)
+  db.prepare('UPDATE projects SET created_at=? WHERE id=?').run(1000, goal.id)
+  const order = () => listProjects(db, 1).map((p) => p.title)
+  assert.deepEqual(order(), ['Goal', 'Weekly releases'], 'the lane is the newer one')
+  const off = updateProject(db, { userId: 1, projectId: train.id, fields: { lane: false } })
+  assert.equal(off.lane, false); assert.equal(off.title, 'Weekly releases', 'nothing else changes')
+  assert.deepEqual(order(), ['Weekly releases', 'Goal'])
+  assert.equal(updateProject(db, { userId: 1, projectId: goal.id, fields: { title: 'Goal' } }).lane, false)
+  assert.equal(projectDetail(db, 1, getProject(db, 1, train.id)).project.lane, false)
+})
+
+test('marking a lane is a change `since` reports, and its answer puts goals first too', () => {
+  const db = seeded()
+  const train = mk(db, { title: 'Weekly releases' }).project; const goal = mk(db, { title: 'Goal' }).project
+  const since = age(db)
+  updateProject(db, { userId: 1, projectId: train.id, fields: { lane: true } })
+  const got = listProjects(db, 1, { since })
+  assert.deepEqual(got.map((p) => [p.title, p.lane]), [['Weekly releases', true]])
+  updateProject(db, { userId: 1, projectId: goal.id, fields: { title: 'Goal, renamed' } })
+  db.prepare('UPDATE projects SET created_at=created_at+1000 WHERE id=?').run(train.id) // the lane is the newer one
+  assert.deepEqual(listProjects(db, 1, { since }).map((p) => p.title), ['Goal, renamed', 'Weekly releases'])
+})
+
+test('a merge keeps the surviving project\'s own lane mark', () => {
+  const db = seeded()
+  const goal = mk(db, { title: 'Goal' }).project; const train = mk(db, { title: 'Train', lane: true }).project
+  mergeProject(db, { userId: 1, projectId: train.id, intoId: goal.id, by: 'user' })
+  assert.equal(getProject(db, 1, goal.id).lane, false)
+})
