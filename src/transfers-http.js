@@ -147,8 +147,11 @@ async function create(ctx, req, res, who) {
   if (!t) return bad(res)
   const room = db.prepare('SELECT owner_user_id, agent_device_id, system FROM conversations WHERE id=?').get(t.roomId)
   if (!room || room.owner_user_id !== who.userId || room.system != null || !isRoomMember(db, room, t.roomId, who.deviceId)) return notFound(res)
-  const from = db.prepare('SELECT owner_user_id, agent_device_id FROM conversations WHERE id=?').get(t.fromConvoId)
-  if (!from || from.owner_user_id !== who.userId || from.agent_device_id !== who.deviceId) return notFound(res)
+  // A top-level conversation of the sender's own device, as spawn_request
+  // and agent_invite require: answerTransfer's own-ask check compares
+  // this id with the Coordinator's, so a sub-chat must not stand in for it.
+  const from = db.prepare('SELECT owner_user_id, agent_device_id, parent_convo_id FROM conversations WHERE id=?').get(t.fromConvoId)
+  if (!from || from.owner_user_id !== who.userId || from.agent_device_id !== who.deviceId || from.parent_convo_id != null) return notFound(res)
   if (isPersonRoom(db, t.roomId)) { json(res, 403, { error: 'person_room' }); return true }
   if (t.size > transferMaxBytes) { json(res, 413, { error: 'too_large' }); return true }
   // One recipient device per transfer: delivery (the receipt, a failed

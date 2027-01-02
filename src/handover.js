@@ -28,6 +28,7 @@ import { ensurePeopleConvo } from './people-convo.js'
 import { shardedPath } from './media.js'
 import { INLINE_REF_RE } from './inline-refs.js'
 import { notIntegrationFiledSql } from './integration-text.js'
+import { SHARED_COMMENT_SIEVE } from './visibility.js'
 
 export const BRIEF_MAX = 16000
 // The owner's unticked attachments: a list of media ids, bounded so a
@@ -152,7 +153,10 @@ export function sameApprovedSet(db, g) {
 // What crosses for one mission, through the private sieve. Comments are
 // every row of each item's thread (the item body's attachment row included)
 // except the item-handover lines, which name the owner's conversations, and
-// replies the user withdrew.
+// what another person's view of the thread leaves out (SHARED_COMMENT_SIEVE,
+// as listSharedComments): replies the user withdrew and replies an agent on
+// a private box wrote, words and files alike. The card's preview reads the
+// same rows, so what it counts and lists is what is copied.
 function missionContents(db, missionId) {
   const milestones = db.prepare(`SELECT * FROM milestones l WHERE l.mission_id=? AND NOT ${PRIVATE_CONVO('l.convo_id')}
     ORDER BY l.created_at, l.seq`).all(missionId)
@@ -162,7 +166,7 @@ function missionContents(db, missionId) {
   // (integration-text.js).
   const items = db.prepare(`SELECT * FROM items i WHERE i.mission_id=? AND i.consent IS NULL AND i.private = 0 AND NOT ${PRIVATE_CONVO('i.origin_convo_id')}
     AND ${notIntegrationFiledSql('i')} ORDER BY i.num`).all(missionId)
-  const comments = db.prepare(`SELECT * FROM item_comments ic WHERE ic.item_id=?
+  const comments = db.prepare(`SELECT * FROM item_comments ic WHERE ic.item_id=? AND ${SHARED_COMMENT_SIEVE}
     AND NOT EXISTS (SELECT 1 FROM devices sd WHERE sd.id = ic.source_device_id AND sd.kind = 'integration') ORDER BY ic.created_at, ic.rowid`)
   // A reply the user withdrew (src/withdrawn-comments.js) never crosses.
   for (const it of items) it.comments = comments.all(it.id).filter((c) => !parseJson(c.meta, null)?.handover && c.withdrawn_at == null)

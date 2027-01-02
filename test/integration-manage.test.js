@@ -14,6 +14,7 @@ import path from 'node:path'
 import { feedSnippet } from '../src/journal.js'
 import { revokeDevice } from '../src/auth.js'
 import { attachKey, signingClient, TEST_PUBLIC_URL } from './integration-stepup-helpers.js'
+import { signAccount } from './approval-helpers.js'
 
 // Managing integrations (spec: integration identities §6.1, §8.1, §8.2;
 // AC 11, 21, 22, and the display_name rules of AC 5).
@@ -42,7 +43,14 @@ async function world(t) {
     const res = await client('POST', '/integrations', body)
     return res
   }
-  return { s, alice, phone, client, as, plain, withKey, create, lines }
+  // A PATCH that raises a limit, signed over what the integration ends
+  // with (src/integration-manage.js limitsSubject).
+  const raise = async (id, body, { scopes, pushLevel = 'normal', caps }) => {
+    const subject = { op: 'integration_limits', integration: String(id), scopes: scopes.join(','), push_level: pushLevel, caps }
+    const approval = await signAccount(s, { token: phone.token, key: keys.get(phone.token), subject })
+    return plain(phone.token)('PATCH', `/integrations/${id}`, { ...body, approval })
+  }
+  return { s, alice, phone, client, as, plain, withKey, create, raise, lines }
 }
 
 const adminLog = (db, id) => db.prepare('SELECT * FROM integration_admin_log WHERE integration_device_id=? ORDER BY id').all(id)
@@ -204,7 +212,7 @@ test('PATCH: rename retitles the feed in the same change; scopes, push level and
 
 test('caps set through POST and PATCH change only that integration', async (t) => {
   await oneUtcDay()
-  const { s, client, as, create } = await world(t)
+  const { s, client, as, create, raise } = await world(t)
   const all = ['messages', 'notices', 'questions', 'update_own']
   const a = (await create({ slug: 'a', display_name: 'A', scopes: all, caps: { questions: 1 } })).json
   const b = (await create({ slug: 'b', display_name: 'B', scopes: all })).json
@@ -214,12 +222,13 @@ test('caps set through POST and PATCH change only that integration', async (t) =
   assert.equal(over.status, 429)
   assert.equal(over.json.daily_cap, 'questions')
   for (let i = 0; i < 3; i++) assert.equal((await ask(b.token, i)).status, 201)
-  // Raised through PATCH: the next one goes in.
-  assert.equal((await client('PATCH', `/integrations/${a.integration.id}`, { caps: { questions: 2, notices: 5 } })).status, 200)
+  // Raised through PATCH (signed, as any raise is): the next one goes in.
+  assert.equal((await client('PATCH', `/integrations/${a.integration.id}`, { caps: { questions: 2, notices: 5 } })).status, 403)
+  assert.equal((await raise(a.integration.id, { caps: { questions: 2, notices: 5 } }, { scopes: all, caps: 'questions=2,notices=5' })).status, 200)
   assert.equal((await ask(a.token, 3)).status, 201)
   assert.equal((await ask(a.token, 4)).status, 429)
-  // Back to the journal's own caps.
-  assert.equal((await client('PATCH', `/integrations/${a.integration.id}`, { caps: null })).json.integration.caps, null)
+  // Back to the journal's own caps, which are higher: a raise too.
+  assert.equal((await raise(a.integration.id, { caps: null }, { scopes: all, caps: '' })).json.integration.caps, null)
   assert.equal(s.db.prepare('SELECT caps FROM integrations WHERE device_id=?').get(a.integration.id).caps, null)
 })
 
@@ -785,7 +794,7 @@ test('PATCH caps: the same caps in another key order change nothing; a changed c
   assert.equal((await client('PATCH', `/integrations/${v.id}`, { caps: { questions: 3, notices: 5 } })).status, 200)
   assert.equal((await client('PATCH', `/integrations/${v.id}`, { caps: { notices: 5, questions: 3 } })).status, 200)
   assert.deepEqual(adminLog(s.db, v.id).map((x) => x.action), ['create'])
-  assert.equal((await client('PATCH', `/integrations/${v.id}`, { caps: { notices: 5, questions: 4 } })).status, 200)
+  assert.equal((await client('PATCH', `/integrations/${v.id}`, { caps: { notices: 5, questions: 2 } })).status, 200)
   assert.deepEqual(adminLog(s.db, v.id).map((x) => x.action), ['create', 'caps'])
-  assert.equal(s.db.prepare('SELECT caps FROM integrations WHERE device_id=?').get(v.id).caps, '{"questions":4,"notices":5}')
+  assert.equal(s.db.prepare('SELECT caps FROM integrations WHERE device_id=?').get(v.id).caps, '{"questions":2,"notices":5}')
 })
