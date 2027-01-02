@@ -330,12 +330,13 @@ export function listMissionsFor(db, userId, { state = null, since = null, exclud
 
 // `reader`: the caller, so an agent's counts match the lists it reads
 // (countsSql).
-export function listMissions(db, userId, { state = null, since = null, projectId = null, filed = false, excludePrivateOwned = false, reader = null } = {}) {
+export function listMissions(db, userId, { state = null, since = null, projectId = null, projectIds = null, filed = false, excludePrivateOwned = false, reader = null } = {}) {
   const where = ['m.user_id = ?']
   const args = [userId]
   if (state) { where.push('m.state = ?'); args.push(state) }
   if (since != null) { where.push('m.updated_at >= ?'); args.push(since) }
   if (projectId) { where.push('m.project_id = ?'); args.push(projectId) }
+  if (projectIds) { where.push('m.project_id IN (SELECT value FROM json_each(?))'); args.push(JSON.stringify(projectIds)) }
   // filed: only missions in SOME project — listProjects' rollups never need
   // the (usually far larger) unfiled rest.
   if (filed) where.push('m.project_id IS NOT NULL')

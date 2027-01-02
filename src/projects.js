@@ -213,12 +213,22 @@ export function projectWithRollup(db, userId, project, { excludePrivateOwned = f
   return withRollup(project, rollupsByProject(listMissions(db, userId, { projectId: project.id, excludePrivateOwned, reader })).get(project.id))
 }
 
-export function listProjects(db, userId, { state = null, excludePrivateOwned = false, reader = readerOf(db, null) } = {}) {
+// `since`: only the projects changed at or after that time (ms), either
+// themselves or through a mission of theirs the caller may see.
+export function listProjects(db, userId, { state = null, since = null, excludePrivateOwned = false, reader = readerOf(db, null) } = {}) {
   const where = ['p.user_id = ?']; const args = [userId]
   if (state) { where.push('p.state = ?'); args.push(state) }
+  if (since != null) {
+    where.push(`(p.updated_at >= ? OR EXISTS (SELECT 1 FROM missions m WHERE m.project_id = p.id AND m.updated_at >= ?
+      ${excludePrivateOwned ? `AND ${ORIGIN_SIEVE}` : ''}))`)
+    args.push(since, since)
+  }
   if (excludePrivateOwned) where.push(PROJECT_ORIGIN_SIEVE)
   const rows = db.prepare(`${selectSql(excludePrivateOwned)} WHERE ${where.join(' AND ')}`).all(...args).map(projectRow)
-  const rollups = rollupsByProject(listMissions(db, userId, { filed: true, excludePrivateOwned, reader }))
+  // Counting every mission is most of the work: for a few changed projects,
+  // only theirs.
+  const counted = since == null ? { filed: true } : { projectIds: rows.map((p) => p.id) }
+  const rollups = rollupsByProject(listMissions(db, userId, { ...counted, excludePrivateOwned, reader }))
   // The card's line and small numbers (Projects view v2): what it waits on
   // you for, its newest milestone, how many sessions are on it now.
   const cards = cardFields(db, userId, { excludePrivateOwned, reader })
@@ -231,8 +241,8 @@ export function listProjects(db, userId, { state = null, excludePrivateOwned = f
 // (src/search-reader.js) can make the same call: `who` is { kind, userId,
 // deviceId }, and `as` the reader kind the journal gave that caller
 // (integration-text.js readerOf), so the read process never decides it alone.
-export function listProjectsFor(db, userId, { state = null, excludePrivateOwned = false, who = null, as = null } = {}) {
-  return listProjects(db, userId, { state, excludePrivateOwned, reader: readerOf(db, who, { as }) })
+export function listProjectsFor(db, userId, { state = null, since = null, excludePrivateOwned = false, who = null, as = null } = {}) {
+  return listProjects(db, userId, { state, since, excludePrivateOwned, reader: readerOf(db, who, { as }) })
 }
 
 // GET /projects/:id (§4.2). Every array goes through the caller's sieve:
