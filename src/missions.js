@@ -124,7 +124,7 @@ export function milestoneRow(row) {
 // `detail` (name only, so far) says which rule a refused field broke; the
 // HTTP layer passes it through on the 400. `withName`: missions only —
 // projects share this validator and have no name.
-export function validateMissionFields(body, { partial = false, withName = false } = {}) {
+export function validateMissionFields(body, { partial = false, withName = false, withLane = false } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false }
   const value = {}
   if (body.title !== undefined) {
@@ -150,6 +150,11 @@ export function validateMissionFields(body, { partial = false, withName = false 
       if (NAME_BAD_CHARS.test(n)) return { ok: false, detail: 'bad_name' }
       value.name = n || null
     }
+  }
+  // lane (projects only, src/projects.js byLane): a plain boolean.
+  if (withLane && body.lane !== undefined) {
+    if (typeof body.lane !== 'boolean') return { ok: false }
+    value.lane = body.lane
   }
   // PATCH only: POST /missions ignores a status rather than storing one.
   // null is the explicit clear; a string is trimmed, then 1–STATUS_MAX

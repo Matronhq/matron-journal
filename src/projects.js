@@ -19,6 +19,13 @@ export const PROJECT_ORIGIN_SIEVE = `(
   AND NOT EXISTS (SELECT 1 FROM conversations oc JOIN private_devices od ON od.id = oc.agent_device_id
                   WHERE oc.id = p.origin_convo_id)
 )`
+// A project is a goal with an end, unless it is marked as a `lane`: standing
+// work that never finishes (a release train, a desk). Lanes are always busy, so
+// a list ordered by activity alone would open on them. Every list of projects
+// puts this comparison first: lanes come after all the goals and keep the
+// list's own order among themselves. Nothing is hidden.
+export const byLane = (a, b) => Number(a.lane) - Number(b.lane)
+
 // Evaluated lazily (inside the function, not a module-top-level constant):
 // search-docs.js now imports PROJECT_ORIGIN_SIEVE from this module, and
 // this module imports statusPrivateSql from missions.js, which itself pulls
@@ -39,6 +46,7 @@ export function projectRow(row) {
   if (!row) return null
   const { idem_key: _idemKey, status_device_id: _statusDeviceId, status_hidden: hidden, ...out } = row
   out.closed_over_open_missions = Number(out.closed_over_open_missions || 0)
+  out.lane = Boolean(out.lane)
   out.merged_into_num = out.merged_into_num ?? null
   if (Number(hidden || 0)) for (const k of STATUS_FIELDS) out[k] = null
   return out
@@ -69,7 +77,7 @@ export function resolveProject(db, userId, idOrNum, opts = {}) {
   return { project, mergedFrom: project.id === first.id ? null : { id: first.id, num: first.num } }
 }
 
-export function createProject(db, { userId, deviceId, createdBy, convoId = null, title, body = '', idemKey = null, excludePrivateOwned = false }) {
+export function createProject(db, { userId, deviceId, createdBy, convoId = null, title, body = '', lane = false, idemKey = null, excludePrivateOwned = false }) {
   return db.transaction(() => {
     const replay = () => {
       const dup = idemKey && db.prepare('SELECT id FROM projects WHERE user_id=? AND idem_key=?').get(userId, idemKey)
@@ -81,8 +89,8 @@ export function createProject(db, { userId, deviceId, createdBy, convoId = null,
     const num = nextNum(db, userId)
     const ts = now()
     try {
-      db.prepare(`INSERT INTO projects(id,user_id,num,state,title,body,origin_convo_id,origin_device_id,created_by,idem_key,created_at,updated_at)
-        VALUES(?,?,?,'open',?,?,?,?,?,?,?,?)`).run(id, userId, num, title, body, convoId, deviceId, createdBy, idemKey, ts, ts)
+      db.prepare(`INSERT INTO projects(id,user_id,num,state,title,body,lane,origin_convo_id,origin_device_id,created_by,idem_key,created_at,updated_at)
+        VALUES(?,?,?,'open',?,?,?,?,?,?,?,?,?)`).run(id, userId, num, title, body, Number(lane), convoId, deviceId, createdBy, idemKey, ts, ts)
     } catch (err) {
       if (idemKey && err.code === 'SQLITE_CONSTRAINT_UNIQUE') { const late = replay(); if (late) return late }
       throw err
@@ -102,6 +110,7 @@ export function updateProject(db, { userId, projectId, fields, statusWriter = nu
     const sets = []; const args = []
     if (fields.title !== undefined) { sets.push('title=?'); args.push(fields.title) }
     if (fields.body !== undefined) { sets.push('body=?'); args.push(fields.body) }
+    if (fields.lane !== undefined) { sets.push('lane=?'); args.push(Number(fields.lane)) }
     if (fields.status !== undefined) {
       if (fields.status !== null && !statusWriter) throw new Error('status_writer_required')
       const w = fields.status === null ? { by: null, convoId: null, deviceId: null } : statusWriter
@@ -215,7 +224,7 @@ export function listProjects(db, userId, { state = null, excludePrivateOwned = f
   const cards = cardFields(db, userId, { excludePrivateOwned, reader })
   const noCard = { waiting_on: null, latest: null, sessions_now: 0 }
   return rows.map((p) => ({ ...withRollup(p, rollups.get(p.id)), ...(cards.get(p.id) ?? noCard) }))
-    .sort((a, b) => (b.last_activity_at - a.last_activity_at) || (b.created_at - a.created_at))
+    .sort((a, b) => byLane(a, b) || (b.last_activity_at - a.last_activity_at) || (b.created_at - a.created_at))
 }
 
 // listProjects for a caller named by plain data, so the read process
