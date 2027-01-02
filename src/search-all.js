@@ -7,6 +7,7 @@ import { docVisibilitySql, missionOk } from './search-docs.js'
 import { ORIGIN_SIEVE } from './missions.js'
 import { readerOf, shapeItem, shapeComment } from './integration-text.js'
 import { rowToComment } from './items.js'
+import { hashOf } from './vector-index.js'
 
 const KINDS = ['mission', 'item', 'memory', 'project']
 const THIN = 5 // fewer strict results than this → some_words tier runs
@@ -220,8 +221,26 @@ function makeCollector(db, userId, scope, reader) {
   return take
 }
 
-// The read process ranks and rolls up each tier. Send only enough about
-// each winning doc to check its identity and match on the journal's db.
+// Each doc's highlighted snippet, and a hash of the text it came from. One
+// pass over the query's matches: looking each doc up in the index by itself
+// opens every word of the query again per doc, which took 250 ms for a
+// sentence and 290 memories. The `+` and CROSS JOIN keep SQLite to that one
+// pass.
+function addSnippets(db, { table, match }, docs) {
+  if (!docs.length) return
+  const found = new Map(db.prepare(`
+    SELECT d.id, d.body, snippet(${table}, 0, '**', '**', '…', 16) AS snippet
+    FROM ${table} CROSS JOIN search_docs d ON d.id = ${table}.rowid
+    WHERE ${table} MATCH ? AND +${table}.rowid IN (SELECT value FROM json_each(?))`)
+    .all(match, JSON.stringify(docs.map((doc) => doc.id))).map((row) => [row.id, row]))
+  for (const doc of docs) {
+    const row = found.get(doc.id)
+    if (row) Object.assign(doc, { snippet: row.snippet, hash: hashOf(row.body) })
+  }
+}
+
+// The read process ranks, rolls up and highlights each tier. Send only enough
+// about each winning doc to check on the journal's db that it still stands.
 export function readTracker(db, userId, { query, limit = 20, pool = limit * 4, someWords = false, who = null, as = null, ...filters }) {
   const parsed = parseQuery(query)
   if (!parsed) return { badQuery: true }
@@ -256,6 +275,7 @@ export function readTracker(db, userId, { query, limit = 20, pool = limit * 4, s
         if (docs.length < size) break
         offset += size
       }
+      addSnippets(db, tiers[why], candidates.filter((c) => c.why === why))
     }
   } catch (err) {
     console.error('search/all query failed', err)
@@ -272,12 +292,16 @@ function liveDocs(db, scope, parsed) {
   const tiers = wordTiers(parsed)
   const checks = new Map()
   const sameDoc = (doc, candidate) => doc && doc.kind === candidate.kind && doc.ref_id === candidate.ref_id && doc.field === candidate.field
+  // The reader's match and snippet hold for as long as the text they came
+  // from does, so only a doc edited since is matched again here: that costs
+  // milliseconds a doc, and a recall can bring hundreds.
   // Give FTS5 both rowid bounds. The range constrains MATCH to this doc
   // even on SQLite builds where rowid equality is ignored with MATCH.
   const matching = (candidate, userId, query) => {
+    const doc = byId.get(candidate.id, userId)
+    if (!sameDoc(doc, candidate)) return null
+    if (candidate.hash === hashOf(doc.body)) return { ...doc, snippet: candidate.snippet }
     if (candidate.why === 'number') {
-      const doc = byId.get(candidate.id, userId)
-      if (!sameDoc(doc, candidate)) return null
       const source = NUMBER_SOURCES.find((s) => s.kind === doc.kind)
       const num = Number(String(query).trim().match(NUMBER_QUERY)[1])
       return db.prepare(`SELECT 1 FROM ${source.table} WHERE id = ? AND user_id = ? AND num = ?`).get(doc.ref_id, userId, num) ? doc : null
@@ -289,8 +313,7 @@ function liveDocs(db, scope, parsed) {
         FROM ${table} JOIN search_docs d ON d.id = ${table}.rowid
         WHERE ${table} MATCH ? AND ${table}.rowid BETWEEN ? AND ? AND ${where}`))
     }
-    const doc = checks.get(candidate.why).get(match, candidate.id, candidate.id, candidate.id, userId)
-    return sameDoc(doc, candidate) ? doc : null
+    return checks.get(candidate.why).get(match, candidate.id, candidate.id, candidate.id, userId) ?? null
   }
   return { byId, sameDoc, matching }
 }

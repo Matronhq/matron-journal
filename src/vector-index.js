@@ -61,7 +61,7 @@ export function ensureVectorSchema(db) {
   })()
 }
 
-const hashOf = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16)
+export const hashOf = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16)
 
 // better-sqlite3 re-registers a same-named function without error (checked
 // on 11.10.0), but there is no need to redo it every call: one registration
