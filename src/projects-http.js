@@ -53,11 +53,18 @@ async function handleList(ctx, res, url, who) {
   const { db } = ctx
   const state = url.searchParams.get('state')
   if (state != null && !STATES.includes(state)) return badRequest(res)
+  let since = null
+  if (url.searchParams.has('since')) {
+    since = Number(url.searchParams.get('since'))
+    if (!Number.isFinite(since) || since < 0) return badRequest(res)
+  }
   const excludePrivateOwned = filteredAgent(db, who)
   const projects = ctx.readList
-    ? await ctx.readList('projects', { state, excludePrivateOwned })
-    : listProjects(db, who.userId, { state, excludePrivateOwned, reader: readerOf(db, who) })
-  json(res, 200, { projects })
+    ? await ctx.readList('projects', { state, since, excludePrivateOwned })
+    : listProjects(db, who.userId, { state, since, excludePrivateOwned, reader: readerOf(db, who) })
+  // `partial` tells a client this is not the whole list: a journal without
+  // `since` here ignores it and sends that.
+  json(res, 200, since == null ? { projects } : { projects, partial: true })
   return true
 }
 

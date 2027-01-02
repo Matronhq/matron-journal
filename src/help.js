@@ -427,9 +427,11 @@ close or merge.
 - \`POST /projects\` \`{title, body?, convo_id?}\` + optional
   \`Idempotency-Key\` → 201 \`{project}\` (replay 200). Run \`GET /projects\`
   first and create one only when none fits.
-- \`GET /projects?state=open|closed\` → \`{projects}\`; each carries
-  \`missions: {running, waiting, idle, quiet, closed}\` counts, \`needs_you\`,
-  \`open_items\` and \`last_activity_at\`.
+- \`GET /projects?state=open|closed&since=<ms>\` → \`{projects}\` (with
+  \`since\`, those changed at or after it, themselves or through a mission,
+  plus \`partial: true\`); each carries \`missions: {running, waiting,
+  idle, quiet, closed}\` counts, \`needs_you\`, \`open_items\` and
+  \`last_activity_at\`.
 - \`GET /projects/:id\` → \`{project, missions, needs_you (items with
   mission_num), recent_milestones (5), sessions_by_box}\`. A merged project
   answers with the project it was merged into plus \`merged_from\`.
