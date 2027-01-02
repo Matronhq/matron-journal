@@ -7854,10 +7854,11 @@ lanes after them; within each group the list's own order holds. That covers
 `GET /projects`, the week reads, `GET /timeline/projects`, `/timeline/quiet`
 and `/timeline/long`. Nothing is hidden and every total still counts lanes.
 In a written week a story whose main project is a lane is not returned as a
-story: the lane is listed last under `also` instead (with `moved` 0 when it did
-not move that week). The mark is read live, so
-setting or clearing it reorders past weeks too. Any device that may edit a
-project may set it; a merge keeps the surviving project's own mark.
+story: the lane is listed last under `also` instead, and so is any other project only
+that story named (`moved` is 0 for one that did not move that week). The mark
+is read live, so setting or clearing it reorders past weeks too. Any device
+that may edit a project may set it; a merge keeps the surviving project's own
+mark.
 
 There is no project marker: the apps read `GET /projects` again on any
 `mission` marker while a screen shows the whole list.

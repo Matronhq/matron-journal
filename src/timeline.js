@@ -271,13 +271,16 @@ export const refOf = (p) => ({ id: p.id, num: p.num, title: p.title })
 // A lane's mark on a row the Coordinator reads; a goal's row has no key.
 const laneMark = (p) => (p.lane ? { lane: true } : {})
 
-// The projects that moved, goals before lanes, then most moves first (ties by
-// number), as [{ project, moved }]; projects the caller cannot see as rows are
-// dropped.
+// A week's order for [{ project, moved }]: goals before lanes, then most moves
+// first, ties by number.
+const byMoves = (a, b) => byLane(a.project, b.project) || (b.moved - a.moved) || (a.project.num - b.project.num)
+
+// The projects that moved, in that order; projects the caller cannot see as
+// rows are dropped.
 function ranked(moves, byId) {
   return [...moves].filter(([id, n]) => n > 0 && byId.has(id))
     .map(([id, moved]) => ({ project: byId.get(id), moved }))
-    .sort((a, b) => byLane(a.project, b.project) || (b.moved - a.moved) || (a.project.num - b.project.num))
+    .sort(byMoves)
 }
 
 function weekSentence(moved) {
@@ -560,13 +563,15 @@ function cardStatements(db, excludePrivateOwned, reader) {
 // map): one card per main project, the first story wins; a story left with no
 // project the caller may see is not shown. Nor is one whose main project is a
 // lane (read now, not when the week was written): the stories open the page, and
-// a lane belongs after every goal, so weekFrame lists it last under `also`;
-// `lanes` is those, each once.
+// a lane belongs after every goal, so weekFrame lists it last under `also`.
+// `dropped` is every project those stories name.
 function shownStories(stored, projects) {
   const mains = new Set()
-  const kept = stored.stories.map((story) => ({ story, rows: storyProjects(story, projects) }))
-    .filter(({ rows }) => rows.length && !mains.has(rows[0].id) && mains.add(rows[0].id))
-  return { shown: kept.filter(({ rows }) => !rows[0].lane), lanes: kept.map(({ rows }) => rows[0]).filter((p) => p.lane) }
+  const told = stored.stories.map((story) => ({ story, rows: storyProjects(story, projects) })).filter(({ rows }) => rows.length)
+  return {
+    shown: told.filter(({ rows }) => !rows[0].lane && !mains.has(rows[0].id) && mains.add(rows[0].id)),
+    dropped: told.filter(({ rows }) => rows[0].lane).flatMap(({ rows }) => rows),
+  }
 }
 
 // What one week's page is built from, for a caller: the week, every project
@@ -574,8 +579,8 @@ function shownStories(stored, projects) {
 // ranked), the stored week (null when unwritten) with the stories it shows
 // (`shown`), and `also`, the moving projects the page has no card for, in
 // rank order: for an unwritten week those past TIMELINE.storiesMax, for a
-// written one those no shown story names, then any lane the week was written
-// about that did not move (`moved` 0). weekDetail's `also` and
+// written one those no shown story names, with any project only a dropped
+// lane's story named, which may not have moved (`moved` 0). weekDetail's `also` and
 // weekProjects' pages are both this list. null when `weekKey` is not a week
 // key.
 function weekFrame(db, userId, weekKey, excludePrivateOwned, reader) {
@@ -588,12 +593,13 @@ function weekFrame(db, userId, weekKey, excludePrivateOwned, reader) {
   const stored = writtenWeek(db, userId, weekKey)
   if (!stored) return { tz, start, end, byId, moved, stored, shown: null, also: moved.slice(TIMELINE.storiesMax) }
   const projects = survivingProjects(db, userId, [...new Set(stored.stories.flatMap((s) => s.project_ids))], byId)
-  const { shown, lanes } = shownStories(stored, projects)
+  const { shown, dropped } = shownStories(stored, projects)
   const named = new Set(shown.flatMap(({ rows }) => rows.map((p) => p.id)))
-  // A week may be written about a project that did not move in it: as a lane
-  // it has no story and no move to list it by, so it is added here.
-  const still = lanes.filter((p) => !moved.some(({ project }) => project.id === p.id)).map((project) => ({ project, moved: 0 }))
-  return { tz, start, end, byId, moved, stored, shown, also: [...moved, ...still].filter(({ project }) => !named.has(project.id)) }
+  // A week may be written about a project that did not move in it. Without its
+  // story nothing else would list it, so it is added here.
+  const rows = new Map([...dropped.map((project) => ({ project, moved: 0 })), ...moved].map((r) => [r.project.id, r]))
+  const also = [...rows.values()].filter(({ project }) => !named.has(project.id)).sort(byMoves)
+  return { tz, start, end, byId, moved, stored, shown, also }
 }
 
 // One week's page: a story per project that moved, most moves first, at most

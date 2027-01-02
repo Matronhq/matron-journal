@@ -2178,6 +2178,12 @@ test('a written story about a lane that did not move that week is listed last un
   assert.equal(page.total, 4); assert.deepEqual(titles(page.projects), ['P3', 'P2', 'P1', 'Still'])
   lane(db, ps[2].p)
   assert.deepEqual(read().also.map((x) => x.title), ['P2', 'P1', 'P3', 'Still'], 'after the lanes that moved')
+  // Every project only a dropped story named is kept, in the list's own order.
+  const calm = project(db, 'Calm'); const late = project(db, 'Late')
+  lane(db, late)
+  put(db, -1, { lede: 'L.', stories: [tale({ project_ids: [late.id] }), tale({ project_ids: [still.id, calm.id] })] })
+  assert.deepEqual(read().stories, [])
+  assert.deepEqual(read().also.map((x) => [x.title, x.moved]), [['P2', 2], ['P1', 1], ['Calm', 0], ['P3', 3], ['Still', 0], ['Late', 0]])
 })
 
 test("the weeks list's computed sentence names goals before lanes", () => {
